@@ -17,6 +17,7 @@
 #include "photo_sync.h"
 #include "bibi_wifi.h"
 #include "pixel_dog.h"
+#include "haptics.h"
 
 I2cMasterBus i2c_dev(ESP32_SCL_NUM,ESP32_SDA_NUM,0);
 LcdTouchPanel touch_dev(i2c_dev,TOUCH_ADDR);
@@ -305,7 +306,13 @@ static void draw_star(lv_event_t *event) {
 
 static lv_obj_t *settings_panel;
 static lv_obj_t *volume_label;
+static lv_obj_t *volume_bar;
 static lv_obj_t *sensor_status_label;
+static lv_obj_t *settings_pages[3];
+static lv_obj_t *settings_tabs[3];
+static lv_obj_t *vibration_levels[4];
+static lv_obj_t *vibration_test;
+static lv_obj_t *vibration_status;
 static bool settings_open;
 static lv_obj_t *pairing_panel;
 static bool pairing_open;
@@ -608,7 +615,8 @@ static void bmi160_tick(lv_timer_t *) {
             }
             bmi160_ok = init_bmi160();
             if (sensor_status_label && bmi160_ok) {
-                lv_label_set_text(sensor_status_label, "BMI160: OK | SHT40: ...\nCharacter memory: OK");
+                lv_label_set_text_fmt(sensor_status_label, "BMI160: OK  |  SHT40: %s",
+                                      environment_ok ? "OK" : "...");
                 lv_obj_set_style_text_color(sensor_status_label, lv_color_hex(0x68F59A), 0);
             }
         }
@@ -822,6 +830,7 @@ static void personality_tick(lv_timer_t *) {
 
 void user_app_init(void) {
     load_personality();
+    haptics_init();
     photo_sync_init();
     gpio_config_t power_cfg = {};
     power_cfg.pin_bit_mask = 1ULL << SYS_POWER_IO_PIN;
@@ -908,10 +917,8 @@ static void settings_tick(lv_timer_t *) {
     screen_asleep = timeout;
     set_brightness(timeout ? 0 : 255);
     if (settings_open && sensor_status_label) {
-        lv_label_set_text_fmt(sensor_status_label,
-            "BMI160: %s | SHT40: %s\nMood %d  Energy %d\nCuriosity %d  Irritation %d",
-            bmi160_ok ? "OK" : "ERROR", environment_ok ? "OK" : "...",
-            mood, energy, curiosity, irritation);
+        lv_label_set_text_fmt(sensor_status_label, "BMI160: %s  |  SHT40: %s",
+                              bmi160_ok ? "OK" : "ERROR", environment_ok ? "OK" : "...");
         lv_obj_set_style_text_color(sensor_status_label,
             lv_color_hex(bmi160_ok ? 0x68F59A : 0xFF5B5B), 0);
     }
@@ -951,10 +958,54 @@ static void photo_button_tick(lv_timer_t *) {
     }
 }
 
-static void volume_action(lv_event_t *event) {
+static constexpr uint32_t menu_bg = 0x100F1B;
+static constexpr uint32_t card_bg = 0x211F35;
+static constexpr uint32_t pill_bg = 0x34304A;
+static constexpr uint32_t accent = 0xB6A0F9;
+static constexpr uint32_t muted = 0xB1ABC7;
+static constexpr uint32_t text_color = 0xFFF7EF;
+
+static void skin_button(lv_obj_t *button, bool selected) {
+    lv_obj_set_style_bg_color(button, lv_color_hex(selected ? accent : pill_bg), LV_PART_MAIN);
+    auto *label = lv_obj_get_child(button, 0);
+    if (label) lv_obj_set_style_text_color(label, lv_color_hex(selected ? menu_bg : text_color), 0);
+}
+
+static void select_settings_page(unsigned selected) {
+    for (unsigned i = 0; i < 3; ++i) {
+        lv_obj_set_hidden(settings_pages[i], i != selected);
+        skin_button(settings_tabs[i], i == selected);
+    }
+}
+
+static void refresh_vibration_settings() {
+    const unsigned level = haptics_level();
+    for (unsigned i = 0; i < 4; ++i) skin_button(vibration_levels[i], i == level);
+    const bool available = haptics_available();
+    if (available && level) lv_obj_remove_state(vibration_test, LV_STATE_DISABLED);
+    else lv_obj_add_state(vibration_test, LV_STATE_DISABLED);
+    lv_label_set_text(vibration_status, !available ? "Motor output not configured" :
+                      level ? "Buzz on new photos" : "Vibration is off");
+}
+
+static void settings_action(lv_event_t *event) {
     if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
     const auto action = reinterpret_cast<intptr_t>(lv_event_get_user_data(event));
     last_activity = lv_tick_get();
+    if (action >= 200 && action <= 202) {
+        select_settings_page(action - 200);
+        return;
+    }
+    if (action >= 300 && action <= 303) {
+        const bool saved = haptics_set_level(action - 300);
+        refresh_vibration_settings();
+        if (!saved) lv_label_set_text(vibration_status, "Could not save level");
+        return;
+    }
+    if (action == 304) {
+        haptics_pulse();
+        return;
+    }
     if (action == 0) {
         start_speaker_test();
         return;
@@ -970,8 +1021,7 @@ static void volume_action(lv_event_t *event) {
     if (action == 101) {
         char password[9];
         bibi_wifi_begin_setup(password);
-        lv_label_set_text_fmt(wifi_setup_label,
-                              "Wi-Fi setup\n\nJoin BIBI-Setup\nPassword: %s\n\nOpen in Safari:\nhttp://192.168.4.1\n\nPress PWR when done", password);
+        lv_label_set_text(wifi_setup_label, password);
         settings_open = false;
         wifi_setup_open = true;
         wifi_setup_started = last_activity;
@@ -989,16 +1039,98 @@ static void volume_action(lv_event_t *event) {
     volume = LV_CLAMP(0, volume + action, 100);
     set_speaker_volume(volume);
     lv_label_set_text_fmt(volume_label, "%d%%", volume);
+    lv_bar_set_value(volume_bar, volume, LV_ANIM_OFF);
 }
 
-static void add_settings_button(const char *text, int x, int y, int width, intptr_t action) {
-    auto *button = lv_button_create(settings_panel);
-    lv_obj_set_size(button, width, 52);
+static lv_obj_t *menu_button(lv_obj_t *parent, const char *text, int x, int y,
+                             int width, int height, intptr_t action) {
+    auto *button = lv_button_create(parent);
+    lv_obj_remove_style_all(button);
+    lv_obj_set_size(button, width, height);
     lv_obj_align(button, LV_ALIGN_CENTER, x, y);
-    lv_obj_add_event_cb(button, volume_action, LV_EVENT_CLICKED, reinterpret_cast<void *>(action));
+    lv_obj_set_style_radius(button, height / 2, 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_60, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(button, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_set_style_text_font(button, &lv_font_montserrat_16, 0);
+    lv_obj_add_event_cb(button, settings_action, LV_EVENT_CLICKED, reinterpret_cast<void *>(action));
     auto *label = lv_label_create(button);
     lv_label_set_text(label, text);
     lv_obj_center(label);
+    skin_button(button, false);
+    return button;
+}
+
+static lv_obj_t *menu_label(lv_obj_t *parent, const char *text, const lv_font_t *font,
+                            uint32_t color, int y) {
+    auto *label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(label, LV_ALIGN_CENTER, 0, y);
+    return label;
+}
+
+static lv_obj_t *menu_card(lv_obj_t *parent, int width, int height, int y) {
+    auto *card = lv_obj_create(parent);
+    lv_obj_remove_style_all(card);
+    lv_obj_set_size(card, width, height);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, y);
+    lv_obj_set_style_radius(card, 30, 0);
+    lv_obj_set_style_bg_color(card, lv_color_hex(card_bg), 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_scrollable(card, false);
+    lv_obj_set_clickable(card, false);
+    return card;
+}
+
+static void build_settings(lv_obj_t *screen) {
+    settings_panel = lv_obj_create(screen);
+    lv_obj_remove_style_all(settings_panel);
+    lv_obj_set_size(settings_panel, lv_pct(100), lv_pct(100));
+    lv_obj_set_scrollable(settings_panel, false);
+    lv_obj_set_style_bg_color(settings_panel, lv_color_hex(menu_bg), 0);
+    lv_obj_set_style_bg_opa(settings_panel, LV_OPA_COVER, 0);
+    menu_label(settings_panel, "Settings", &lv_font_montserrat_26, text_color, -142);
+    const char *tabs[] = {"Sound", "Vibration", "Device"};
+    for (unsigned i = 0; i < 3; ++i)
+        settings_tabs[i] = menu_button(settings_panel, tabs[i], (static_cast<int>(i) - 1) * 101,
+                                       -85, 94, 44, 200 + i);
+    for (auto &page : settings_pages) page = menu_card(settings_panel, 324, 196, 43);
+    auto *sound = settings_pages[0];
+    menu_label(sound, "Speaker volume", &lv_font_montserrat_16, muted, -66);
+    volume_label = menu_label(sound, "", &lv_font_montserrat_26, text_color, -23);
+    lv_label_set_text_fmt(volume_label, "%d%%", volume);
+    menu_button(sound, "-", -95, -23, 56, 44, -5);
+    menu_button(sound, "+", 95, -23, 56, 44, 5);
+    volume_bar = lv_bar_create(sound);
+    lv_obj_set_size(volume_bar, 214, 6);
+    lv_obj_align(volume_bar, LV_ALIGN_CENTER, 0, 13);
+    lv_obj_set_style_bg_color(volume_bar, lv_color_hex(pill_bg), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(volume_bar, lv_color_hex(accent), LV_PART_INDICATOR);
+    lv_bar_set_value(volume_bar, volume, LV_ANIM_OFF);
+    menu_button(sound, "Test sound", 0, 54, 150, 44, 0);
+
+    auto *vibe = settings_pages[1];
+    menu_label(vibe, "Vibration strength", &lv_font_montserrat_16, muted, -64);
+    const char *levels[] = {"Off", "Low", "Mid", "High"};
+    for (unsigned i = 0; i < 4; ++i)
+        vibration_levels[i] = menu_button(vibe, levels[i], static_cast<int>(i) * 70 - 105,
+                                          -23, 64, 44, 300 + i);
+    vibration_test = menu_button(vibe, "Test vibration", 0, 28, 166, 44, 304);
+    vibration_status = menu_label(vibe, "", &lv_font_montserrat_16, muted, 67);
+    refresh_vibration_settings();
+
+    auto *device = settings_pages[2];
+    menu_button(device, "Dog / Eyes", 0, -63, 244, 44, 102);
+    menu_button(device, "Wi-Fi setup", 0, -13, 244, 44, 101);
+    menu_button(device, "Pair phone", 0, 37, 244, 44, 100);
+    sensor_status_label = menu_label(device, "", &lv_font_montserrat_16, muted, 74);
+    menu_label(settings_panel, "PWR to close", &lv_font_montserrat_16, muted, 164);
+    select_settings_page(0);
+    lv_obj_set_hidden(settings_panel, true);
+    lv_timer_create(settings_tick, 20, nullptr);
 }
 
 static lv_obj_t *rounded_shape(lv_obj_t *parent, int width, int height, uint32_t color) {
@@ -1072,38 +1204,7 @@ void user_ui_init(void) {
     lv_obj_add_event_cb(touch_area, bibi_touch, LV_EVENT_ALL, nullptr);
 
     lv_timer_create(photo_button_tick, 20, nullptr);
-    settings_panel = lv_obj_create(screen);
-    lv_obj_remove_style_all(settings_panel);
-    lv_obj_set_size(settings_panel, lv_pct(100), lv_pct(100));
-    lv_obj_center(settings_panel);
-    lv_obj_set_scrollable(settings_panel, false);
-    lv_obj_set_clickable(settings_panel, true);
-    lv_obj_set_style_bg_color(settings_panel, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(settings_panel, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(settings_panel, lv_color_white(), 0);
-    auto *title = lv_label_create(settings_panel);
-    lv_label_set_text(title, "Speaker volume");
-    lv_obj_align(title, LV_ALIGN_CENTER, 0, -70);
-    volume_label = lv_label_create(settings_panel);
-    lv_obj_set_style_text_font(volume_label, &lv_font_montserrat_26, 0);
-    lv_label_set_text_fmt(volume_label, "%d%%", volume);
-    lv_obj_align(volume_label, LV_ALIGN_CENTER, 0, -12);
-    add_settings_button("-", -88, -12, 55, -5);
-    add_settings_button("+", 88, -12, 55, 5);
-    add_settings_button("Test sound", -75, 54, 136, 0);
-    add_settings_button("Dog / Eyes", 75, 54, 136, 102);
-    add_settings_button("Pair phone", -75, 118, 136, 100);
-    add_settings_button("Wi-Fi setup", 75, 118, 136, 101);
-    sensor_status_label = lv_label_create(settings_panel);
-    lv_obj_set_style_text_font(sensor_status_label, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_align(sensor_status_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(sensor_status_label, bmi160_ok ?
-        "BMI160: OK | SHT40: ...\nCharacter memory: OK" : "BMI160: ERROR");
-    lv_obj_set_style_text_color(sensor_status_label,
-        lv_color_hex(bmi160_ok ? 0x68F59A : 0xFF5B5B), 0);
-    lv_obj_align(sensor_status_label, LV_ALIGN_BOTTOM_MID, 0, -24);
-    lv_obj_set_hidden(settings_panel, true);
-    lv_timer_create(settings_tick, 20, nullptr);
+    build_settings(screen);
 
     pairing_panel = lv_obj_create(screen);
     lv_obj_remove_style_all(pairing_panel);
@@ -1149,13 +1250,16 @@ void user_ui_init(void) {
     lv_obj_remove_style_all(wifi_setup_panel);
     lv_obj_set_size(wifi_setup_panel, lv_pct(100), lv_pct(100));
     lv_obj_set_scrollable(wifi_setup_panel, false);
-    lv_obj_set_style_bg_color(wifi_setup_panel, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(wifi_setup_panel, lv_color_hex(menu_bg), 0);
     lv_obj_set_style_bg_opa(wifi_setup_panel, LV_OPA_COVER, 0);
-    wifi_setup_label = lv_label_create(wifi_setup_panel);
-    lv_obj_set_style_text_font(wifi_setup_label, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(wifi_setup_label, lv_color_white(), 0);
-    lv_obj_set_style_text_align(wifi_setup_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_center(wifi_setup_label);
+    menu_label(wifi_setup_panel, "Wi-Fi setup", &lv_font_montserrat_26, text_color, -132);
+    menu_label(wifi_setup_panel, "Join this network on your phone", &lv_font_montserrat_16, muted, -84);
+    auto *network_card = menu_card(wifi_setup_panel, 282, 102, -11);
+    menu_label(network_card, "BIBI-Setup", &lv_font_montserrat_20, text_color, -24);
+    wifi_setup_label = menu_label(network_card, "", &lv_font_montserrat_26, accent, 21);
+    menu_label(wifi_setup_panel, "Open in your browser", &lv_font_montserrat_16, muted, 71);
+    menu_label(wifi_setup_panel, "http://192.168.4.1", &lv_font_montserrat_20, text_color, 103);
+    menu_label(wifi_setup_panel, "PWR when done", &lv_font_montserrat_16, muted, 153);
     lv_obj_set_hidden(wifi_setup_panel, true);
 
     last_activity = lv_tick_get();

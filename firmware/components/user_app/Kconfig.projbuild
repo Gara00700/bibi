@@ -1,0 +1,9 @@
+menu "BIBI hardware accessories"
+    config BIBI_HAPTIC_GPIO
+        int "PWM output for the external vibration motor driver"
+        range -1 48
+        default -1
+        help
+            Leave at -1 until a free output is confirmed for the board revision.
+            The pin drives a transistor or external driver, never the motor itself.
+endmenu

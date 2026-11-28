@@ -1,5 +1,6 @@
 #include "photo_sync.h"
 #include "bibi_wifi.h"
+#include "haptics.h"
 
 #include <cstring>
 #include <cstdlib>
@@ -368,9 +369,11 @@ static void sync_task(void *) {
                     if (ok) {
                         spare->version = version;
                         if (incoming) {
+                            const bool new_delivery = latest_photo != nullptr;
                             latest_photo = spare;
                             requested_photo = 0;
                             show_photo(spare);
+                            if (new_delivery) haptics_pulse();
                         } else if (photo_sync_is_open() && requested_photo == version) {
                             requested_photo = 0;
                             show_photo(spare);
