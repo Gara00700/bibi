@@ -9,6 +9,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -75,6 +76,13 @@ static int32_t photo_side = photo_closed_side;
 static uint16_t *photo_preview_pixels = nullptr;
 static lv_image_dsc_t photo_preview = {};
 static bool photo_folding = false;
+static lv_timer_t *photo_transition_timer = nullptr;
+static int32_t photo_start_side;
+static int32_t photo_target_side;
+static int32_t photo_transition_step;
+static int32_t photo_transition_steps;
+static unsigned photo_frames;
+static int64_t photo_transition_started;
 
 /* d8c50000-7c63-4a74-9b2a-38f9b7452100 */
 static const ble_uuid128_t service_uuid = BLE_UUID128_INIT(
@@ -290,14 +298,15 @@ static void render_photo_at(int32_t side) {
     lv_obj_center(photo_image);
 }
 
-static void set_photo_side(void *, int32_t side) {
+static bool set_photo_side(int32_t side) {
     const int32_t even_side = side & ~1;
-    if (even_side == photo_side) return;
+    if (even_side == photo_side) return false;
     photo_side = even_side;
     render_photo_at(photo_side);
+    return true;
 }
 
-static void finish_photo_transition(lv_anim_t *) {
+static void finish_photo_transition() {
     if (!photo_folding) return;
     photo_folding = false;
     lv_obj_set_hidden(photo_panel, true);
@@ -305,29 +314,46 @@ static void finish_photo_transition(lv_anim_t *) {
     bibi_photo_visibility_changed(false);
 }
 
+static void photo_transition_tick(lv_timer_t *timer) {
+    const int32_t t = (++photo_transition_step * 1024) / photo_transition_steps;
+    const int32_t eased = t * t * (3072 - 2 * t) / (1024 * 1024);
+    const int32_t side = photo_start_side + (photo_target_side - photo_start_side) * eased / 1024;
+    const bool changed = set_photo_side(side);
+    const bool done = photo_transition_step >= photo_transition_steps;
+    const bool closing = photo_folding;
+    if (done) {
+        lv_timer_pause(timer);
+        finish_photo_transition();
+    }
+    if (changed || (done && closing)) {
+        // Present each size before advancing. A slow full-screen flush should
+        // extend the animation instead of jumping over intermediate sizes.
+        lv_refr_now(lv_display_get_default());
+        ++photo_frames;
+    }
+    if (done) {
+        ESP_LOGI(TAG, "Photo %s: %u frames in %lld ms", closing ? "close" : "open",
+                 photo_frames, static_cast<long long>((esp_timer_get_time() - photo_transition_started) / 1000));
+    }
+}
+
 static void animate_photo(bool fold) {
-    lv_anim_delete(photo_image, set_photo_side);
     photo_folding = fold;
-    const int32_t target = fold ? photo_closed_side : photo_full_side;
-    if (photo_side == target) {
-        finish_photo_transition(nullptr);
+    photo_target_side = fold ? photo_closed_side : photo_full_side;
+    if (photo_side == photo_target_side || !photo_transition_timer) {
+        if (photo_transition_timer) lv_timer_pause(photo_transition_timer);
+        set_photo_side(photo_target_side);
+        finish_photo_transition();
         return;
     }
-
-    lv_anim_t animation;
-    lv_anim_init(&animation);
-    lv_anim_set_var(&animation, photo_image);
-    lv_anim_set_exec_cb(&animation, set_photo_side);
-    lv_anim_set_values(&animation, photo_side, target);
-    const int32_t duration = 550 * std::abs(target - photo_side) /
-                             (photo_full_side - photo_closed_side);
-    lv_anim_set_duration(&animation, LV_MAX(85, duration));
-    lv_anim_set_path_cb(&animation, lv_anim_path_ease_in_out);
-    lv_anim_set_completed_cb(&animation, finish_photo_transition);
-    if (!lv_anim_start(&animation)) {
-        set_photo_side(photo_image, target);
-        finish_photo_transition(nullptr);
-    }
+    photo_start_side = photo_side;
+    photo_transition_step = 0;
+    photo_transition_steps = LV_MAX(5, 32 * std::abs(photo_target_side - photo_side) /
+                                       (photo_full_side - photo_closed_side));
+    photo_frames = 0;
+    photo_transition_started = esp_timer_get_time();
+    lv_timer_reset(photo_transition_timer);
+    lv_timer_resume(photo_transition_timer);
 }
 
 // Gallery state is accessed under the LVGL lock. Only the sync task writes
@@ -496,6 +522,8 @@ void photo_sync_ui_init(void) {
     lv_obj_remove_flag(photo_image, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(photo_image);
     lv_obj_set_hidden(photo_panel, true);
+    photo_transition_timer = lv_timer_create(photo_transition_tick, 22, nullptr);
+    if (photo_transition_timer) lv_timer_pause(photo_transition_timer);
 }
 
 void photo_sync_init(void) {
