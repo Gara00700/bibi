@@ -1,0 +1,21 @@
+[Unit]
+Description=BIBI protected photo API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bibi-api
+Group=bibi-api
+EnvironmentFile=/etc/bibi-api.env
+ExecStart=/usr/bin/python3 /opt/bibi-api/app.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/bibi-api
+
+[Install]
+WantedBy=multi-user.target

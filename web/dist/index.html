@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#17131f">
+  <title>BIBI — питомец для двоих</title>
+  <meta name="description" content="Интерактивный прототип BIBI — общий питомец и фоторамка для пары.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="ambient ambient-one"></div>
+  <div class="ambient ambient-two"></div>
+
+  <main class="workspace">
+    <section class="phone" aria-label="Прототип приложения BIBI">
+      <header class="topbar">
+        <div class="brand"><span class="brand-mark">✶</span> BIBI</div>
+        <button class="avatar-button" id="profileButton" aria-label="Профиль">И</button>
+      </header>
+
+      <div class="screens">
+        <section class="screen active" data-screen="home">
+          <div class="couple-row">
+            <div>
+              <p class="eyebrow">Ваш общий малыш</p>
+              <h1>Биби скучал</h1>
+            </div>
+            <div class="couple-pill"><span>И</span><i>♥</i><span>Л</span></div>
+          </div>
+
+          <article class="pet-card" id="petCard">
+            <div class="sparkle s1">✦</div><div class="sparkle s2">✦</div><div class="sparkle s3">·</div>
+            <div class="pet-shadow"></div>
+            <div class="pet" id="pet" role="img" aria-label="Общий питомец Биби">
+              <div class="pet-face">
+                <div class="eye"><div class="pupil"><b></b></div></div>
+                <div class="eye"><div class="pupil"><b></b></div></div>
+              </div>
+            </div>
+            <div class="speech" id="speech">Покажем мне что-нибудь новое?</div>
+          </article>
+
+          <div class="stats" aria-label="Состояние питомца">
+            <div class="stat"><span>Настроение</span><strong id="moodValue">78%</strong><i><b id="moodBar" style="width:78%"></b></i></div>
+            <div class="stat"><span>Энергия</span><strong id="energyValue">64%</strong><i><b id="energyBar" style="width:64%"></b></i></div>
+            <div class="stat"><span>Близость</span><strong id="bondValue">12</strong><i><b id="bondBar" style="width:52%"></b></i></div>
+          </div>
+
+          <div class="actions">
+            <button class="action" data-care="feed"><span>🍓</span><b>Угостить</b></button>
+            <button class="action primary" id="openCamera"><span>📸</span><b>Фото</b></button>
+            <button class="action" data-care="play"><span>🎈</span><b>Играть</b></button>
+          </div>
+
+          <section class="today-card">
+            <div class="section-head"><div><p class="eyebrow">Сегодня</p><h2>Ваша маленькая цель</h2></div><span id="goalCount">1/3</span></div>
+            <button class="goal done"><i>✓</i><span><b>Пожелать доброго утра</b><small>Лера сделала это в 09:14</small></span></button>
+            <button class="goal" id="goalPhoto"><i></i><span><b>Поделиться моментом</b><small>Отправьте хотя бы одно фото</small></span></button>
+            <button class="goal" id="goalCare"><i></i><span><b>Позаботиться вместе</b><small>Поиграйте оба с Биби</small></span></button>
+          </section>
+        </section>
+
+        <section class="screen" data-screen="moments">
+          <div class="page-heading"><p class="eyebrow">Только для вас двоих</p><h1>Моменты</h1><button class="round-add" id="momentsAdd">+</button></div>
+          <article class="moment hero-moment" id="heroMoment">
+            <div class="placeholder-photo"><span>☁️</span><b>Наша первая прогулка</b></div>
+            <div class="moment-meta"><div><strong>Лера</strong><span>Сегодня, 12:42</span></div><button class="heart-button">♥ <span>3</span></button></div>
+          </article>
+          <div class="moment-grid" id="momentGrid">
+            <article class="mini-moment violet"><span>🍜</span><small>Вчера</small></article>
+            <article class="mini-moment blue"><span>🌌</span><small>18 ноября</small></article>
+            <article class="mini-moment coral"><span>🎂</span><small>12 ноября</small></article>
+            <article class="mini-moment mint"><span>🌿</span><small>3 ноября</small></article>
+          </div>
+        </section>
+
+        <section class="screen" data-screen="device">
+          <div class="page-heading"><p class="eyebrow">Устройство на связи</p><h1>Мой BIBI</h1><span class="online-dot">Онлайн</span></div>
+          <div class="device-stage">
+            <div class="device-star">
+              <div class="device-screen" id="deviceScreen">
+                <div class="device-eyes"><i></i><i></i></div>
+                <img id="devicePhoto" alt="Фотография на экране BIBI">
+              </div>
+            </div>
+            <p>Последняя синхронизация только что</p>
+          </div>
+          <div class="device-info">
+            <div><span>Заряд</span><strong>83%</strong></div>
+            <div><span>Wi‑Fi</span><strong>Home ♥</strong></div>
+            <div><span>Память</span><strong>7 моментов</strong></div>
+          </div>
+          <button class="wide-button" id="testDelivery">Проверить доставку фото</button>
+          <button class="wide-button bluetooth-button" id="wifiSetupButton">Настроить Wi‑Fi через Bluetooth</button>
+          <button class="ghost-button" id="pairDeviceButton">Привязать другой BIBI по QR</button>
+          <button class="ghost-button" id="inviteButton">Пригласить партнёра</button>
+        </section>
+      </div>
+
+      <nav class="tabbar" aria-label="Основная навигация">
+        <button class="active" data-tab="home"><span>✦</span><b>Биби</b></button>
+        <button data-tab="moments"><span>▣</span><b>Моменты</b></button>
+        <button data-tab="device"><span>◉</span><b>Устройство</b></button>
+      </nav>
+    </section>
+
+    <aside class="concept-panel">
+      <div class="panel-badge">Интерактивный прототип</div>
+      <h2>Вы далеко.<br><em>Биби рядом.</em></h2>
+      <p>Общий питомец для двоих живёт в двух маленьких устройствах. Делитесь моментами, заботьтесь о нём и чувствуйте присутствие друг друга.</p>
+      <div class="flow-list">
+        <div><span>01</span><p><b>Привяжите BIBI</b><small>Bluetooth для настройки, Wi‑Fi для моментов.</small></p></div>
+        <div><span>02</span><p><b>Найдите пару</b><small>Один инвайт связывает два питомца.</small></p></div>
+        <div><span>03</span><p><b>Растите вместе</b><small>Фото, реакции и забота формируют его характер.</small></p></div>
+      </div>
+      <button class="demo-button" id="restartDemo">Пройти регистрацию заново</button>
+    </aside>
+  </main>
+
+  <div class="sheet-backdrop" id="photoSheet" aria-hidden="true">
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="photoTitle">
+      <button class="sheet-close" data-close aria-label="Закрыть">×</button>
+      <p class="eyebrow">Момент для двоих</p>
+      <h2 id="photoTitle">Отправить фото Лере</h2>
+      <label class="photo-drop" id="photoDrop">
+        <input type="file" id="photoInput" accept="image/*">
+        <span>🖼️</span><b>Выбрать фотографию</b><small>Мы обрежем её под круглый экран</small>
+        <img id="photoPreview" alt="Предпросмотр фото">
+      </label>
+      <div class="caption-wrap"><label for="caption">Подпись</label><input id="caption" maxlength="48" placeholder="Смотри, как красиво 💜"></div>
+      <button class="wide-button" id="sendPhoto" disabled>Отправить на BIBI</button>
+    </section>
+  </div>
+
+  <div class="sheet-backdrop" id="inviteSheet" aria-hidden="true">
+    <section class="sheet compact" role="dialog" aria-modal="true" aria-labelledby="inviteTitle">
+      <button class="sheet-close" data-close aria-label="Закрыть">×</button>
+      <div class="invite-icon">♥</div><h2 id="inviteTitle">Пригласить в пару</h2>
+      <p>Отправь код партнёру. После принятия ваши BIBI будут связаны.</p>
+      <button class="invite-code" id="copyCode"><span>BIBI‑LOVE‑927</span><small>Нажать, чтобы скопировать</small></button>
+    </section>
+  </div>
+
+  <div class="sheet-backdrop" id="wifiSheet" aria-hidden="true">
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="wifiTitle">
+      <button class="sheet-close" data-close aria-label="Закрыть">×</button>
+      <p class="eyebrow">Настройка устройства</p>
+      <h2 id="wifiTitle">Подключить BIBI к Wi‑Fi</h2>
+      <div class="ble-state" id="bleState"><i></i><span><b>BIBI ещё не подключён</b><small>Держи устройство рядом с телефоном</small></span></div>
+      <form class="wifi-form" id="wifiForm">
+        <label for="wifiSsid">Название сети</label>
+        <input id="wifiSsid" autocomplete="off" maxlength="32" placeholder="Например, Home Wi‑Fi" required>
+        <label for="wifiPassword">Пароль</label>
+        <input id="wifiPassword" type="password" autocomplete="current-password" maxlength="63" placeholder="Пароль сети">
+        <button class="wide-button" id="connectBibi" type="button">Найти BIBI по Bluetooth</button>
+        <button class="wide-button" id="sendWifi" type="submit" disabled>Передать Wi‑Fi на BIBI</button>
+      </form>
+      <p class="ble-help">Bluetooth используется только для первичной настройки. Пароль остаётся внутри устройства.</p>
+    </section>
+  </div>
+
+  <div class="onboarding" id="onboarding" aria-hidden="true">
+    <div class="onboarding-card">
+      <button class="skip" id="skipOnboarding">Пропустить</button>
+      <div class="onboard-art" id="onboardArt"><div class="mini-device"><div class="mini-face"><i></i><i></i></div></div></div>
+      <p class="eyebrow" id="onboardStep">Шаг 1 из 3</p>
+      <h2 id="onboardTitle">Питомец, которого вы растите вместе</h2>
+      <p id="onboardText">Ваши касания, фотографии и забота постепенно создают его характер.</p>
+      <div class="onboard-dots"><i class="active"></i><i></i><i></i></div>
+      <button class="wide-button" id="nextOnboarding">Продолжить</button>
+    </div>
+  </div>
+
+  <div class="registration" id="registration" aria-hidden="true">
+    <section class="registration-card" aria-live="polite">
+      <div class="registration-progress"><i class="active"></i><i></i><i></i><i></i></div>
+
+      <div class="registration-step active" data-register-step="welcome">
+        <div class="welcome-orbit">
+          <div class="mini-device register-device"><div class="mini-face"><i></i><i></i></div></div>
+          <span class="orbit-dot one"></span><span class="orbit-dot two"></span>
+        </div>
+        <p class="eyebrow">Добро пожаловать</p>
+        <h2>Познакомься со своим BIBI</h2>
+        <p>Включи устройство. На его круглом экране появится персональный QR‑код — так мы безопасно привяжем его к твоему профилю.</p>
+        <button class="wide-button" id="startRegistration">Начать регистрацию</button>
+        <button class="text-button" id="existingAccount">У меня уже есть аккаунт</button>
+      </div>
+
+      <div class="registration-step" data-register-step="scan">
+        <button class="registration-back" data-register-back aria-label="Назад">‹</button>
+        <p class="eyebrow">Подключение устройства</p>
+        <h2>Отсканируй код с BIBI</h2>
+        <p>Наведи камеру телефона на QR‑код, который появился на экране устройства.</p>
+        <div class="scanner" id="scanner">
+          <video id="scannerVideo" playsinline muted></video>
+          <div class="scanner-empty" id="scannerEmpty"><span>⌗</span><b>Камера ещё не включена</b><small>Мы запросим доступ только для сканирования</small></div>
+          <div class="scanner-frame"><i></i><i></i><i></i><i></i><span></span></div>
+          <div class="scan-success" id="scanSuccess"><b>✓</b><span>BIBI найден</span></div>
+        </div>
+        <button class="wide-button" id="startScanner">Включить камеру</button>
+        <button class="demo-scan" id="demoScan">Демо: считать код с BIBI</button>
+        <button class="text-button" id="manualToggle">Ввести код вручную</button>
+        <form class="manual-code" id="manualCode">
+          <label for="deviceCode">Код подключения</label>
+          <div><input id="deviceCode" autocomplete="one-time-code" placeholder="BIBI-7K2P9" maxlength="12"><button>Проверить</button></div>
+          <small id="codeError"></small>
+        </form>
+      </div>
+
+      <div class="registration-step" data-register-step="profile">
+        <button class="registration-back" data-register-back aria-label="Назад">‹</button>
+        <div class="linked-device"><span>✦</span><div><b>BIBI найден</b><small>Устройство BIBI‑C6 · рядом</small></div><i>✓</i></div>
+        <p class="eyebrow">Твой профиль</p>
+        <h2>Как BIBI будет тебя называть?</h2>
+        <form id="profileForm" class="profile-form">
+          <label for="registerName">Имя</label>
+          <input id="registerName" required maxlength="24" placeholder="Например, Игорь" value="Игорь">
+          <label for="registerEmail">Почта</label>
+          <input id="registerEmail" required type="email" autocomplete="email" placeholder="you@example.com">
+          <label class="consent"><input id="registerConsent" type="checkbox" required><span>Я принимаю условия и разрешаю синхронизацию моментов между моими устройствами.</span></label>
+          <button class="wide-button">Создать аккаунт</button>
+        </form>
+      </div>
+
+      <div class="registration-step success-step" data-register-step="success">
+        <div class="success-ring"><div class="mini-device"><div class="mini-face"><i></i><i></i></div></div><b>✓</b></div>
+        <p class="eyebrow">Всё получилось</p>
+        <h2>BIBI теперь твой</h2>
+        <p>Аккаунт создан, устройство подключено. Теперь пригласи своего человека и растите питомца вместе.</p>
+        <div class="success-details"><span><i>◉</i><b>BIBI‑C6</b><small>Подключён</small></span><span><i>⌁</i><b>Wi‑Fi</b><small>Готов к настройке</small></span></div>
+        <button class="wide-button" id="finishRegistration">Открыть приложение</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+  <script src="app.js"></script>
+</body>
+</html>

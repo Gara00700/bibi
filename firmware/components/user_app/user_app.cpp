@@ -1,0 +1,1149 @@
+#include <stdio.h>
+#include <cmath>
+#include "freertos/FreeRTOS.h"
+#include "i2c_bsp.h"
+#include "lcd_touch_bsp.h"
+#include "driver/gpio.h"
+#include "user_config.h"
+#include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "user_app.h"
+#include "lvgl_port_bsp.h"
+#include "lvgl.h"
+#include "esp_adc/adc_oneshot.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "nvs_flash.h"
+#include "nvs.h"
+#include "photo_sync.h"
+
+I2cMasterBus i2c_dev(ESP32_SCL_NUM,ESP32_SDA_NUM,0);
+LcdTouchPanel touch_dev(i2c_dev,TOUCH_ADDR);
+
+LcdTouchPanel Custom_GetLcdTouchPanel(void) {
+	return touch_dev;
+}
+
+struct Eye {
+    lv_obj_t *lid;
+    lv_obj_t *pupil;
+    lv_obj_t *depth;
+    lv_obj_t *glints[2];
+    lv_obj_t *star;
+    lv_obj_t *smile;
+    lv_obj_t *sleep_lid;
+};
+
+struct Expression {
+    int height[2];
+    int width[2];
+    int pupil[2];
+    uint32_t white[2];
+    uint32_t iris;
+    int look_x;
+    int look_y;
+    int roundness;
+};
+
+static constexpr Expression normal = {{170, 170}, {146, 146}, {82, 82},
+    {0xB9DDFF, 0xB9DDFF}, 0x123D83, 0, -2, 73};
+static constexpr Expression alien = {{145, 145}, {125, 125}, {0, 0},
+    {0x9FF7CB, 0xA5F4FF}, 0x06262C, 0, 0, 65};
+static constexpr Expression excited = {{172, 172}, {152, 152}, {113, 113},
+    {0xFFF9FF, 0xFFF9FF}, 0x33104D, 0, 0, 76};
+static constexpr Expression happy = {{72, 72}, {146, 146}, {0, 0},
+    {0xFFF5DB, 0xFFF5DB}, 0x070605, 0, 0, 73};
+static constexpr Expression sleepy = {{83, 83}, {150, 150}, {75, 75},
+    {0xDEC2FF, 0xDEC2FF}, 0x39205A, 0, 9, 28};
+static constexpr Expression curious = {{160, 82}, {151, 139}, {79, 73},
+    {0xC9ECFF, 0xC9ECFF}, 0x071526, 24, 0, 75};
+static constexpr Expression angry = {{92, 92}, {164, 164}, {68, 68},
+    {0xFFB7A8, 0xFFB7A8}, 0x4A0500, 0, 8, 24};
+static constexpr Expression surprised = {{184, 184}, {154, 154}, {62, 62},
+    {0xE8FAFF, 0xE8FAFF}, 0x123D83, 0, 0, 78};
+static constexpr Expression secret = {{174, 174}, {150, 150}, {92, 92},
+    {0xFFD1F5, 0xC8FFF1}, 0x7A156E, 0, -1, 78};
+static constexpr int closed_eye_height = 12;
+static constexpr uint32_t idle_timeout_ms = 20000;
+static constexpr uint32_t sleep_fade_ms = 2500;
+static constexpr uint32_t sleep_start_ms = idle_timeout_ms - sleep_fade_ms;
+static constexpr uint32_t eyelid_close_ms = 1950;
+static constexpr uint32_t battery_interval_ms = 10000;
+static constexpr uint32_t moment_duration_ms = 1850;
+static Eye eyes[2];
+static lv_obj_t *battery_label;
+static adc_oneshot_unit_handle_t battery_adc;
+static adc_cali_handle_t battery_cali;
+static uint32_t last_activity;
+static uint32_t last_battery_read;
+static uint32_t last_blink;
+static uint32_t next_blink_delay;
+static int touch_x;
+static int touch_y;
+static const Expression *moment;
+static uint32_t moment_started;
+static uint32_t moment_delay;
+static int moment_look_x;
+static int moment_look_y;
+static bool first_glance;
+static int shown_x;
+static int shown_y;
+static bool tracking_touch;
+static bool screen_asleep;
+static uint8_t screen_brightness = 255;
+static bool waking_up;
+static uint32_t wake_started;
+static uint8_t wake_brightness;
+static int sleep_amount;
+static int sleep_blink;
+static int battery_shown = -1;
+static i2c_master_dev_handle_t bmi160_device;
+static bool bmi160_ok;
+static uint32_t angry_until;
+static uint32_t forced_until;
+static uint32_t forced_started;
+static const Expression *forced_expression;
+static int inertial_x;
+static int inertial_y;
+static int tilt_x;
+static int tilt_y;
+static int mood = 62;
+static int energy = 72;
+static int curiosity = 68;
+static int irritation = 8;
+static bool personality_dirty;
+static uint32_t last_personality_tick;
+static uint32_t last_personality_save;
+static uint32_t last_environment_read;
+static uint32_t last_environment_reaction;
+static double ambient_temperature = 23.0;
+static double ambient_humidity = 45.0;
+static bool environment_ok;
+static uint32_t touch_pressed_at;
+static uint32_t last_tap_at;
+static bool hold_handled;
+static int secret_step;
+static uint32_t secret_step_at;
+static bool face_down;
+static uint32_t face_down_since;
+static uint32_t calm_since;
+
+enum BibiSound {
+    SOUND_TOUCH = 0,
+    SOUND_HAPPY,
+    SOUND_SURPRISE,
+    SOUND_ANGRY,
+    SOUND_SLEEP,
+    SOUND_SECRET,
+    SOUND_CURIOUS,
+};
+
+void start_bibi_sound(int sound);
+
+static void change_personality(int mood_delta, int energy_delta, int curiosity_delta, int irritation_delta) {
+    mood = LV_CLAMP(0, mood + mood_delta, 100);
+    energy = LV_CLAMP(0, energy + energy_delta, 100);
+    curiosity = LV_CLAMP(0, curiosity + curiosity_delta, 100);
+    irritation = LV_CLAMP(0, irritation + irritation_delta, 100);
+    personality_dirty = true;
+}
+
+static void force_emotion(const Expression *expression, uint32_t duration_ms, int sound = -1) {
+    forced_expression = expression;
+    forced_started = lv_tick_get();
+    forced_until = forced_started + duration_ms;
+    moment = nullptr;
+    if (sound >= 0) start_bibi_sound(sound);
+}
+
+static void load_personality() {
+    esp_err_t init = nvs_flash_init();
+    if (init == ESP_ERR_NVS_NO_FREE_PAGES || init == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        init = nvs_flash_init();
+    }
+    if (init != ESP_OK) return;
+    nvs_handle_t handle;
+    if (nvs_open("bibi", NVS_READONLY, &handle) != ESP_OK) return;
+    uint8_t value;
+    if (nvs_get_u8(handle, "mood", &value) == ESP_OK) mood = value;
+    if (nvs_get_u8(handle, "energy", &value) == ESP_OK) energy = value;
+    if (nvs_get_u8(handle, "curiosity", &value) == ESP_OK) curiosity = value;
+    if (nvs_get_u8(handle, "irritation", &value) == ESP_OK) irritation = value;
+    nvs_close(handle);
+}
+
+static void save_personality() {
+    if (!personality_dirty) return;
+    nvs_handle_t handle;
+    if (nvs_open("bibi", NVS_READWRITE, &handle) != ESP_OK) return;
+    nvs_set_u8(handle, "mood", mood);
+    nvs_set_u8(handle, "energy", energy);
+    nvs_set_u8(handle, "curiosity", curiosity);
+    nvs_set_u8(handle, "irritation", irritation);
+    nvs_commit(handle);
+    nvs_close(handle);
+    personality_dirty = false;
+}
+
+static int battery_percent() {
+    int total_mv = 0;
+    for (int i = 0; i < 8; ++i) {
+        int raw = 0;
+        int millivolts = 0;
+        if (adc_oneshot_read(battery_adc, ADC_CHANNEL_3, &raw) != ESP_OK ||
+            adc_cali_raw_to_voltage(battery_cali, raw, &millivolts) != ESP_OK) return -1;
+        total_mv += millivolts;
+    }
+    int percent = (((total_mv / 8) * 2) - 3200) * 100 / 1000;
+    return percent < 0 ? 0 : (percent > 100 ? 100 : percent);
+}
+
+static void update_battery(uint32_t now) {
+    last_battery_read = now;
+    const int percent = battery_percent();
+    if (percent >= 0 && (battery_shown < 0 || percent - battery_shown >= 2 || battery_shown - percent >= 2)) {
+        battery_shown = percent;
+        lv_label_set_text_fmt(battery_label, "%d%%", percent);
+    }
+}
+
+static int ease_toward(int value, int target) {
+    const int delta = target - value;
+    return value + (delta > 0 ? (delta + 3) / 4 : (delta - 3) / 4);
+}
+
+static void set_brightness(uint8_t brightness) {
+    if (brightness == screen_brightness) return;
+    Lcd_SetBacklight(brightness);
+    screen_brightness = brightness;
+}
+
+// Smoothstep with a fixed-point range of 0–1000.
+static int smooth_progress(uint32_t elapsed, uint32_t duration) {
+    if (elapsed >= duration) return 1000;
+    const int progress = static_cast<int>(elapsed * 1000 / duration);
+    return progress * progress * (3000 - 2 * progress) / 1000000;
+}
+
+static int blend(int from, int to, int progress) {
+    return from + (to - from) * progress / 1000;
+}
+
+static void start_awake_cycle(uint32_t now) {
+    moment = nullptr;
+    moment_started = now;
+    moment_delay = lv_rand(1100, 2100);
+    first_glance = true;
+    last_blink = now - 210;
+    next_blink_delay = lv_rand(600, 1000);
+}
+
+static void update_moment(uint32_t now, uint32_t idle_ms) {
+    const uint32_t age = now - moment_started;
+    if (moment && age >= moment_duration_ms) moment = nullptr;
+    if (age < moment_delay || idle_ms + moment_duration_ms >= sleep_start_ms) return;
+
+    // Glances and pauses are more common than big reactions.
+    const uint32_t choice = first_glance ? 0 : lv_rand(0, 99);
+    first_glance = false;
+    if (choice < 22) moment = &normal;
+    else if (choice < 22 + curiosity / 3) moment = &curious;
+    else if (choice < 42 + mood / 3) moment = &happy;
+    else if (choice < 52 + energy / 3) moment = &excited;
+    else if (choice < 90) moment = irritation > 55 ? &angry : &alien;
+    else moment = nullptr;
+
+    // Pick a point on the whole 360-degree viewing circle instead of only left/right.
+    const float angle = static_cast<float>(lv_rand(0, 359)) * 0.0174532925f;
+    moment_look_x = static_cast<int>(std::cos(angle) * 24.0f);
+    moment_look_y = static_cast<int>(std::sin(angle) * 17.0f);
+    if (moment == &curious) moment_look_x = 8;
+    moment_started = now;
+    moment_delay = (moment ? moment_duration_ms : 0) + lv_rand(2500, 5100);
+}
+
+static void draw_smile(lv_event_t *event) {
+    lv_area_t area;
+    lv_obj_get_coords(lv_event_get_current_target_obj(event), &area);
+    lv_draw_arc_dsc_t arc;
+    lv_draw_arc_dsc_init(&arc);
+    arc.center = {area.x1 + 76, area.y1 + 79};
+    arc.radius = 73;
+    arc.width = 29;
+    arc.start_angle = 199;
+    arc.end_angle = 341;
+    arc.rounded = true;
+    arc.color = lv_color_hex(0xFFF5DB);
+    arc.opa = lv_obj_get_style_opa(lv_event_get_current_target_obj(event), LV_PART_MAIN);
+    lv_draw_arc(lv_event_get_layer(event), &arc);
+}
+
+static void draw_star(lv_event_t *event) {
+    lv_obj_t *star = lv_event_get_current_target_obj(event);
+    lv_area_t area;
+    lv_obj_get_coords(star, &area);
+    const int x = area.x1 + 18, y = area.y1 + 18;
+    static constexpr int points[][2] = {
+        {0,-17}, {5,-6}, {16,-5}, {8,3}, {10,15},
+        {0,9}, {-10,15}, {-8,3}, {-16,-5}, {-5,-6}
+    };
+    lv_draw_triangle_dsc_t triangle;
+    lv_draw_triangle_dsc_init(&triangle);
+    triangle.color = lv_color_white();
+    triangle.opa = lv_obj_get_style_opa(star, LV_PART_MAIN);
+    triangle.p[0] = {x, y};
+    for (unsigned i = 0; i < 10; ++i) {
+        const auto &a = points[i];
+        const auto &b = points[(i + 1) % 10];
+        triangle.p[1] = {x + a[0], y + a[1]};
+        triangle.p[2] = {x + b[0], y + b[1]};
+        lv_draw_triangle(lv_event_get_layer(event), &triangle);
+    }
+}
+
+static lv_obj_t *climate_panel;
+static lv_obj_t *climate_values;
+static bool climate_open;
+static lv_obj_t *settings_panel;
+static lv_obj_t *volume_label;
+static lv_obj_t *sensor_status_label;
+static bool settings_open;
+static lv_obj_t *pairing_panel;
+static bool pairing_open;
+static int volume = 65;
+static constexpr gpio_num_t settings_key = GPIO_NUM_17; // PWR sense; GPIO18 holds power.
+static constexpr char pairing_code[] = "BIBI-7K2P9";
+
+static void animate_eyes(lv_timer_t *) {
+    if (climate_open || settings_open || pairing_open) return;
+    const uint32_t now = lv_tick_get();
+    if (screen_asleep) return;
+    const uint32_t idle_ms = tracking_touch ? 0 : now - last_activity;
+    if (idle_ms >= idle_timeout_ms) {
+        set_brightness(0);
+        sleep_amount = 1000;
+        sleep_blink = 1000;
+        screen_asleep = true;
+        return;
+    }
+    if (now - last_battery_read >= battery_interval_ms) update_battery(now);
+
+    const Expression *pose = &normal;
+    int amount = 0;
+    int blink = 0;
+    int gaze_x = 0;
+    int gaze_y = 0;
+    if (idle_ms >= sleep_start_ms) {
+        const uint32_t elapsed = idle_ms - sleep_start_ms;
+        pose = &sleepy;
+        amount = smooth_progress(elapsed, 900);
+        blink = elapsed > 900 ? smooth_progress(elapsed - 900, eyelid_close_ms - 900) : 0;
+        sleep_amount = amount;
+        sleep_blink = blink;
+        const int fade = smooth_progress(elapsed, sleep_fade_ms);
+        set_brightness(1 + 254 * (1000 - fade) / 1000);
+        gaze_y = 12;
+    } else if (waking_up) {
+        const int progress = smooth_progress(now - wake_started, 320);
+        pose = &sleepy;
+        amount = blend(sleep_amount, 0, progress);
+        blink = blend(sleep_blink, 0, progress);
+        set_brightness(blend(wake_brightness, 255, progress));
+        waking_up = progress < 1000;
+    } else {
+        if (idle_ms + 210 < sleep_start_ms && now - last_blink >= next_blink_delay) {
+            last_blink = now;
+            next_blink_delay = lv_rand(2400, 4400);
+        }
+        const uint32_t blink_ms = now - last_blink;
+        if (blink_ms < 90) blink = smooth_progress(blink_ms, 90);
+        else if (blink_ms < 210) blink = 1000 - smooth_progress(blink_ms - 90, 120);
+
+        const bool angry_active = static_cast<int32_t>(angry_until - now) > 0;
+        const bool forced_active = forced_expression && static_cast<int32_t>(forced_until - now) > 0;
+        if (!angry_active && !forced_active) update_moment(now, idle_ms);
+        if (angry_active) {
+            pose = &angry;
+            const uint32_t remaining = angry_until - now;
+            const uint32_t elapsed = 1450 - LV_MIN(1450u, remaining);
+            const int enter = smooth_progress(elapsed, 140);
+            const int leave = remaining < 260 ? smooth_progress(260 - remaining, 260) : 0;
+            amount = enter * (1000 - leave) / 1000;
+            gaze_y = 8;
+            blink = 0;
+        } else if (forced_active) {
+            pose = forced_expression;
+            const uint32_t remaining = forced_until - now;
+            const int enter = smooth_progress(now - forced_started, 150);
+            const int leave = remaining < 260 ? smooth_progress(260 - remaining, 260) : 0;
+            amount = enter * (1000 - leave) / 1000;
+            blink = blink * (1000 - amount) / 1000;
+        } else if (moment) {
+            const uint32_t age = now - moment_started;
+            const int weight = age < 350 ? smooth_progress(age, 350) :
+                age < 1250 ? 1000 : 1000 - smooth_progress(age - 1250, moment_duration_ms - 1250);
+            pose = moment;
+            amount = pose == &normal ? 0 : weight;
+            gaze_x = blend(0, moment_look_x, weight);
+            gaze_y = blend(0, moment_look_y, weight);
+            blink = blink * (1000 - amount) / 1000;
+        }
+
+        // The accelerometer moves a virtual eyeball with inertia. The opposite
+        // direction feels like a loose, three-dimensional eye inside the case.
+        if (!tracking_touch && !angry_active) {
+            gaze_x += inertial_x;
+            gaze_y += inertial_y;
+        }
+
+        if (tracking_touch || idle_ms < 850) {
+            const int release = tracking_touch ? 0 : smooth_progress(idle_ms, 850);
+            gaze_x = blend(touch_x - blend(0, pose->look_x, amount), gaze_x, release);
+            gaze_y = blend(touch_y - blend(normal.look_y, pose->look_y, amount), gaze_y, release);
+        }
+    }
+    const int x = ease_toward(shown_x, LV_CLAMP(-27, gaze_x + blend(0, pose->look_x, amount), 27));
+    const int y = ease_toward(shown_y, gaze_y + blend(normal.look_y, pose->look_y, amount));
+    static int previous_amount = -1, previous_blink = -1;
+    static const Expression *previous_pose;
+    if (amount == previous_amount && blink == previous_blink && pose == previous_pose &&
+        x == shown_x && y == shown_y) return;
+
+    const int smile_strength = pose == &happy ? amount : 0;
+    const int star_strength = pose == &excited ? amount : 0;
+    for (int i = 0; i < 2; ++i) {
+        const Eye &eye = eyes[i];
+        const int width = blend(normal.width[i], pose->width[i], amount);
+        const int open_height = blend(normal.height[i], pose->height[i], amount);
+        const int height = blend(open_height, closed_eye_height, blink);
+        const int pupil = blend(normal.pupil[i], pose->pupil[i], amount);
+        // A circle projected near the edge of a sphere becomes an ellipse. This
+        // small perspective deformation is what makes the eye feel three-dimensional.
+        const int x_perspective = LV_CLAMP(0, LV_ABS(x) * 1000 / 27, 1000);
+        const int y_perspective = LV_CLAMP(0, LV_ABS(y) * 1000 / 25, 1000);
+        const int pupil_width = pupil * (1000 - 270 * x_perspective / 1000) / 1000;
+        const int pupil_height = pupil * height / open_height *
+            (1000 - 180 * y_perspective / 1000) / 1000;
+        const auto eye_color = lv_color_mix(lv_color_hex(pose->white[i]),
+            lv_color_hex(normal.white[i]), blend(0, 255, amount));
+        lv_obj_set_size(eye.lid, width, height);
+        lv_obj_set_style_radius(eye.lid, blend(normal.roundness, pose->roundness, amount), 0);
+        lv_obj_set_style_bg_color(eye.lid, eye_color, 0);
+        lv_obj_set_style_opa(eye.lid, blend(255, 0, smile_strength), 0);
+        lv_obj_set_hidden(eye.lid, smile_strength == 1000);
+        lv_obj_set_hidden(eye.smile, smile_strength == 0);
+        lv_obj_set_style_opa(eye.smile, blend(0, 255, smile_strength), 0);
+        lv_obj_set_hidden(eye.pupil, pupil_width < 4 || pupil_height < 14);
+        lv_obj_set_size(eye.pupil, pupil_width, pupil_height);
+        lv_obj_set_style_bg_color(eye.pupil, lv_color_mix(lv_color_hex(pose->iris),
+            lv_color_hex(normal.iris), blend(0, 255, amount)), 0);
+        lv_obj_set_style_bg_color(eye.depth, lv_color_mix(lv_color_hex(pose->iris),
+            lv_color_hex(0x245AA8), blend(0, 190, amount)), 0);
+        const int x_limit = LV_MAX(0, (width - pupil_width) / 2 - 6);
+        const int y_limit = LV_MAX(0, (height - pupil_height) / 2 - 6);
+        lv_obj_align(eye.pupil, LV_ALIGN_CENTER, LV_CLAMP(-x_limit, x, x_limit),
+            LV_CLAMP(-y_limit, y * height / open_height, y_limit));
+        lv_obj_set_size(eye.depth, LV_MAX(4, pupil_width * 72 / 100),
+            LV_MAX(4, pupil_height * 72 / 100));
+        lv_obj_align(eye.depth, LV_ALIGN_CENTER, -x / 7 - 5, -y / 7 - 6);
+        const int droop = pose == &sleepy ? amount : 0;
+        const int gleam = LV_MIN(1000 - LV_MAX(star_strength, droop),
+            LV_CLAMP(0, (pupil_height - 24) * 22, 1000));
+        for (lv_obj_t *glint : eye.glints) lv_obj_set_style_bg_opa(glint, blend(0, 255, gleam), 0);
+        lv_obj_set_hidden(eye.star, star_strength == 0 || pupil_height < 42);
+        lv_obj_set_style_opa(eye.star, blend(0, 255, star_strength), 0);
+        lv_obj_set_hidden(eye.sleep_lid, droop == 0 || height < 30);
+        lv_obj_set_height(eye.sleep_lid, LV_MAX(1, height * droop * 46 / 100000));
+        lv_obj_set_style_bg_opa(eye.sleep_lid, blend(0, 255, droop), 0);
+    }
+    previous_amount = amount;
+    previous_blink = blink;
+    previous_pose = pose;
+    shown_x = x;
+    shown_y = y;
+}
+
+void start_speaker_test();
+
+static void bibi_touch(lv_event_t *event) {
+    const auto code = lv_event_get_code(event);
+    if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING &&
+        code != LV_EVENT_RELEASED && code != LV_EVENT_PRESS_LOST) return;
+    const uint32_t now = lv_tick_get();
+    if (code == LV_EVENT_PRESSED) {
+        touch_pressed_at = now;
+        hold_handled = false;
+        start_bibi_sound(SOUND_TOUCH);
+    }
+
+    last_activity = now;
+    tracking_touch = code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING;
+    const bool waking = screen_asleep || screen_brightness < 255 || waking_up;
+    if (waking && !waking_up) {
+        waking_up = true;
+        wake_started = last_activity;
+        wake_brightness = screen_brightness;
+        start_awake_cycle(last_activity);
+    }
+    if (screen_asleep) {
+        screen_asleep = false;
+        update_battery(last_activity);
+    }
+    if (code == LV_EVENT_PRESSING && !hold_handled && now - touch_pressed_at >= 850) {
+        hold_handled = true;
+        change_personality(5, -1, 0, -10);
+        force_emotion(&happy, 1500, SOUND_HAPPY);
+    }
+    if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && !hold_handled) {
+        if (now - last_tap_at < 430) {
+            change_personality(8, 2, 2, -4);
+            force_emotion(&excited, 1700, SOUND_HAPPY);
+            last_tap_at = 0;
+        } else {
+            last_tap_at = now;
+            change_personality(1, 0, 1, -1);
+            if (secret_step == 3 && now - secret_step_at < 3500) {
+                secret_step = 0;
+                change_personality(12, 4, 8, -12);
+                force_emotion(&secret, 2800, SOUND_SECRET);
+            }
+        }
+    }
+    if (!tracking_touch) return;
+    lv_point_t point;
+    lv_indev_get_point(lv_indev_active(), &point);
+    touch_x = (LV_CLAMP(0, point.x, LCD_H_RES - 1) - LCD_H_RES / 2) / 10;
+    touch_y = (LV_CLAMP(0, point.y, LCD_V_RES - 1) - LCD_V_RES / 2) / 17;
+}
+
+static void log_memory(lv_timer_t *) {
+    const uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    ESP_LOGI("BIBI", "Free heap: internal=%zu bytes, PSRAM=%zu bytes",
+             heap_caps_get_free_size(internal), heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+}
+
+[[maybe_unused]] static void check_bmi160() {
+    bool found = false;
+    const auto bus = i2c_dev.Get_I2cBusHandle();
+    for (uint16_t address = 0x68; address <= 0x69; ++address) {
+        auto result = i2c_master_probe(bus, address, 50);
+        if (result != ESP_OK) {
+            ESP_LOGW("BMI160", "I2C 0x%02X: %s", address, esp_err_to_name(result));
+            continue;
+        }
+        i2c_device_config_t config = {};
+        config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+        config.device_address = address;
+        config.scl_speed_hz = 100000;
+        i2c_master_dev_handle_t device = nullptr;
+        result = i2c_master_bus_add_device(bus, &config, &device);
+        if (result != ESP_OK) {
+            ESP_LOGW("BMI160", "I2C 0x%02X setup: %s", address, esp_err_to_name(result));
+            continue;
+        }
+        const uint8_t reg = 0x00;
+        uint8_t id = 0;
+        result = i2c_master_transmit_receive(device, &reg, 1, &id, 1, 50);
+        i2c_master_bus_rm_device(device);
+        const bool match = result == ESP_OK && id == 0xD1;
+        found |= match;
+        ESP_LOGI("BMI160", "I2C 0x%02X: %s, chip ID 0x%02X%s",
+                 address, esp_err_to_name(result), id, match ? " (BMI160 confirmed)" : "");
+    }
+    if (!found) ESP_LOGW("BMI160", "BMI160 not confirmed");
+}
+
+static bool init_bmi160() {
+    const auto bus = i2c_dev.Get_I2cBusHandle();
+    uint16_t address = 0;
+    for (uint16_t candidate = 0x68; candidate <= 0x69; ++candidate) {
+        if (i2c_master_probe(bus, candidate, 50) == ESP_OK) {
+            address = candidate;
+            break;
+        }
+    }
+    if (!address) return false;
+    i2c_device_config_t config = {};
+    config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+    config.device_address = address;
+    config.scl_speed_hz = 100000;
+    if (i2c_master_bus_add_device(bus, &config, &bmi160_device) != ESP_OK) return false;
+    const uint8_t chip_reg = 0x00;
+    uint8_t chip_id = 0;
+    if (i2c_master_transmit_receive(bmi160_device, &chip_reg, 1, &chip_id, 1, 50) != ESP_OK || chip_id != 0xD1) {
+        i2c_master_bus_rm_device(bmi160_device);
+        bmi160_device = nullptr;
+        return false;
+    }
+    // Accelerometer normal mode; default range remains +/-2 g.
+    const uint8_t normal_mode[] = {0x7E, 0x11};
+    if (i2c_master_transmit(bmi160_device, normal_mode, sizeof(normal_mode), 50) != ESP_OK) {
+        i2c_master_bus_rm_device(bmi160_device);
+        bmi160_device = nullptr;
+        return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(10) + 1);
+    ESP_LOGI("BMI160", "Ready at I2C 0x%02X; shake reaction enabled", address);
+    return true;
+}
+
+static void bmi160_tick(lv_timer_t *) {
+    const uint32_t now = lv_tick_get();
+    if (!bmi160_ok || !bmi160_device) {
+        static uint32_t last_retry = 0;
+        if (now - last_retry >= 2000) {
+            last_retry = now;
+            if (bmi160_device) {
+                i2c_master_bus_rm_device(bmi160_device);
+                bmi160_device = nullptr;
+            }
+            bmi160_ok = init_bmi160();
+            if (sensor_status_label && bmi160_ok) {
+                lv_label_set_text(sensor_status_label, "BMI160: OK | SHT40: ...\nCharacter memory: OK");
+                lv_obj_set_style_text_color(sensor_status_label, lv_color_hex(0x68F59A), 0);
+            }
+        }
+        return;
+    }
+    const uint8_t accel_reg = 0x12;
+    uint8_t data[6] = {};
+    if (i2c_master_transmit_receive(bmi160_device, &accel_reg, 1, data, sizeof(data), 25) != ESP_OK) {
+        bmi160_ok = false;
+        i2c_master_bus_rm_device(bmi160_device);
+        bmi160_device = nullptr;
+        if (sensor_status_label) {
+            lv_label_set_text(sensor_status_label, "BMI160: ERROR");
+            lv_obj_set_style_text_color(sensor_status_label, lv_color_hex(0xFF5B5B), 0);
+        }
+        return;
+    }
+    const int16_t x = static_cast<int16_t>((data[1] << 8) | data[0]);
+    const int16_t y = static_cast<int16_t>((data[3] << 8) | data[2]);
+    const int16_t z = static_cast<int16_t>((data[5] << 8) | data[4]);
+    static int16_t previous_x = x, previous_y = y, previous_z = z;
+    static uint32_t last_shake = 0;
+    const int jerk = abs(static_cast<int>(x) - previous_x) +
+        abs(static_cast<int>(y) - previous_y) + abs(static_cast<int>(z) - previous_z);
+    previous_x = x;
+    previous_y = y;
+    previous_z = z;
+    // Low-pass gravity vector, then a second slower filter for physical-looking inertia.
+    tilt_x += (static_cast<int>(x) - tilt_x) / 5;
+    tilt_y += (static_cast<int>(y) - tilt_y) / 5;
+    const int target_x = LV_CLAMP(-20, -tilt_x / 700, 20);
+    const int target_y = LV_CLAMP(-14, tilt_y / 950, 14);
+    inertial_x += (target_x - inertial_x) / 4;
+    inertial_y += (target_y - inertial_y) / 4;
+
+    if (jerk > 23000 && now - last_shake > 1700) {
+        last_shake = now;
+        angry_until = now + 1450;
+        change_personality(-4, -2, 0, 12);
+        start_bibi_sound(SOUND_ANGRY);
+        last_activity = now;
+        tracking_touch = false;
+        moment = nullptr;
+        if (screen_asleep) {
+            screen_asleep = false;
+            set_brightness(255);
+        }
+        ESP_LOGI("BMI160", "Shake detected (jerk=%d)", jerk);
+    }
+
+    // Pick-up / sudden movement without a full shake.
+    static uint32_t last_pickup = 0;
+    if (jerk > 8500 && jerk <= 23000 && now - last_pickup > 2500 &&
+        static_cast<int32_t>(angry_until - now) <= 0) {
+        last_pickup = now;
+        last_activity = now;
+        change_personality(1, 1, 4, 0);
+        force_emotion(&surprised, 1250, SOUND_SURPRISE);
+        if (screen_asleep) {
+            screen_asleep = false;
+            waking_up = true;
+            wake_started = now;
+            wake_brightness = screen_brightness;
+        }
+    }
+
+    // Learn which Z direction means screen-up on this particular mounting.
+    static int screen_up_sign = 0;
+    static int orientation_samples = 0;
+    if (!screen_up_sign && abs(static_cast<int>(z)) > 9000 && ++orientation_samples >= 8)
+        screen_up_sign = z >= 0 ? 1 : -1;
+    // Face-down is an intentional sleep gesture; turning back wakes BIBI.
+    const bool now_face_down = screen_up_sign && static_cast<int>(z) * screen_up_sign < -10500;
+    if (now_face_down && !face_down && !face_down_since) face_down_since = now;
+    if (now_face_down && !face_down && now - face_down_since > 650) {
+        face_down = true;
+        change_personality(0, 3, 0, -3);
+        start_bibi_sound(SOUND_SLEEP);
+        set_brightness(0);
+        screen_asleep = true;
+        waking_up = false;
+    } else if (!now_face_down && face_down) {
+        face_down = false;
+        face_down_since = 0;
+        screen_asleep = false;
+        waking_up = true;
+        wake_started = now;
+        wake_brightness = 0;
+        last_activity = now;
+        force_emotion(&surprised, 1100, SOUND_SURPRISE);
+    } else if (!now_face_down) face_down_since = 0;
+
+    // Resting peacefully for a while lowers irritation and makes BIBI content.
+    if (jerk < 500 && screen_up_sign && static_cast<int>(z) * screen_up_sign > 10500) {
+        if (!calm_since) calm_since = now;
+        if (now - calm_since > 9000 && now - last_pickup > 9000) {
+            calm_since = now;
+            change_personality(2, 1, 0, -3);
+        }
+    } else calm_since = 0;
+
+    // Secret gesture: left -> right -> left, then tap the screen.
+    const int side = tilt_x < -8500 ? -1 : tilt_x > 8500 ? 1 : 0;
+    static int previous_side = 0;
+    if (side && side != previous_side) {
+        if (now - secret_step_at > 3000) secret_step = 0;
+        const int expected = secret_step == 0 ? -1 : secret_step == 1 ? 1 : -1;
+        secret_step = side == expected ? secret_step + 1 : (side == -1 ? 1 : 0);
+        secret_step_at = now;
+        previous_side = side;
+        if (secret_step < 3 && now - last_pickup > 900) {
+            force_emotion(&curious, 650, SOUND_CURIOUS);
+            last_pickup = now;
+        }
+    } else if (!side) previous_side = 0;
+}
+
+static uint8_t sht_crc(const uint8_t *data) {
+    uint8_t crc = 0xff;
+    for (int i = 0; i < 2; ++i) {
+        crc ^= data[i];
+        for (int j = 0; j < 8; ++j)
+            crc = (crc << 1) ^ ((crc & 0x80) ? 0x31 : 0);
+    }
+    return crc;
+}
+
+static bool read_sht40(double &temperature, double &humidity) {
+    const auto bus = i2c_dev.Get_I2cBusHandle();
+    for (uint16_t address = 0x44; address <= 0x46; ++address) {
+        auto result = i2c_master_probe(bus, address, 50);
+        if (result != ESP_OK) {
+            ESP_LOGW("SHT40", "I2C 0x%02X: %s", address, esp_err_to_name(result));
+            continue;
+        }
+        i2c_device_config_t config = {};
+        config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+        config.device_address = address;
+        config.scl_speed_hz = 100000;
+        i2c_master_dev_handle_t device = nullptr;
+        result = i2c_master_bus_add_device(bus, &config, &device);
+        if (result != ESP_OK) continue;
+        const uint8_t command = 0xfd;
+        uint8_t data[6] = {};
+        result = i2c_master_transmit(device, &command, 1, 50);
+        if (result == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(20) + 1);
+            result = i2c_master_receive(device, data, sizeof(data), 50);
+        }
+        i2c_master_bus_rm_device(device);
+        if (result != ESP_OK || sht_crc(data) != data[2] || sht_crc(data + 3) != data[5]) {
+            ESP_LOGW("SHT40", "I2C 0x%02X: invalid measurement (%s)", address, esp_err_to_name(result));
+            continue;
+        }
+        const double temp = -45.0 + 175.0 * ((data[0] << 8) | data[1]) / 65535.0;
+        const double rh = -6.0 + 125.0 * ((data[3] << 8) | data[4]) / 65535.0;
+        // One-point comparison: SHT40 25.9 C / 49.7 %RH, reference 23.7 C / 41.0 %RH.
+        constexpr double temperature_offset_c = -2.2;
+        constexpr double humidity_offset_points = -8.7;
+        temperature = temp + temperature_offset_c;
+        const double corrected_rh = rh + humidity_offset_points;
+        humidity = corrected_rh < 0 ? 0.0 : corrected_rh > 100 ? 100.0 : corrected_rh;
+        return true;
+    }
+    return false;
+}
+
+static void personality_tick(lv_timer_t *) {
+    const uint32_t now = lv_tick_get();
+    // Slow evolution makes two sessions feel connected without wearing flash out.
+    if (now - last_personality_tick >= 60000) {
+        last_personality_tick = now;
+        change_personality(screen_asleep ? 0 : -1, screen_asleep ? 2 : -1,
+            screen_asleep ? 0 : 1, irritation > 0 ? -1 : 0);
+    }
+    if (personality_dirty && now - last_personality_save >= 120000) {
+        save_personality();
+        last_personality_save = now;
+    }
+    if (now - last_environment_read < 15000) return;
+    last_environment_read = now;
+    double temperature, humidity;
+    if (!read_sht40(temperature, humidity)) {
+        environment_ok = false;
+        return;
+    }
+    const double previous_temperature = ambient_temperature;
+    ambient_temperature = temperature;
+    ambient_humidity = humidity;
+    const bool first = !environment_ok;
+    environment_ok = true;
+    if (first || now - last_environment_reaction < 60000 || climate_open || settings_open) return;
+    if (temperature >= 28.0) {
+        change_personality(-2, -4, 0, 2);
+        force_emotion(&sleepy, 1800, SOUND_SLEEP);
+        last_environment_reaction = now;
+    } else if (temperature <= 18.0) {
+        change_personality(-1, -2, 1, 1);
+        force_emotion(&surprised, 1500, SOUND_SURPRISE);
+        last_environment_reaction = now;
+    } else if (humidity >= 70.0) {
+        change_personality(0, -1, 5, 0);
+        force_emotion(&alien, 1900, SOUND_CURIOUS);
+        last_environment_reaction = now;
+    } else if (std::fabs(temperature - previous_temperature) >= 2.0) {
+        change_personality(1, 0, 4, 0);
+        force_emotion(&curious, 1500, SOUND_CURIOUS);
+        last_environment_reaction = now;
+    }
+}
+
+void user_app_init(void) {
+    load_personality();
+    photo_sync_init();
+    gpio_config_t power_cfg = {};
+    power_cfg.pin_bit_mask = 1ULL << SYS_POWER_IO_PIN;
+    power_cfg.mode = GPIO_MODE_OUTPUT;
+    ESP_ERROR_CHECK(gpio_config(&power_cfg));
+    ESP_ERROR_CHECK(gpio_set_level((gpio_num_t)SYS_POWER_IO_PIN, 1));
+    adc_oneshot_unit_init_cfg_t unit_cfg = {};
+    unit_cfg.unit_id = ADC_UNIT_1;
+    ESP_ERROR_CHECK(adc_oneshot_new_unit(&unit_cfg, &battery_adc));
+    adc_oneshot_chan_cfg_t channel_cfg = {};
+    channel_cfg.bitwidth = ADC_BITWIDTH_12;
+    channel_cfg.atten = ADC_ATTEN_DB_12;
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(battery_adc, ADC_CHANNEL_3, &channel_cfg));
+    adc_cali_curve_fitting_config_t cal_cfg = {};
+    cal_cfg.unit_id = ADC_UNIT_1;
+    cal_cfg.atten = ADC_ATTEN_DB_12;
+    cal_cfg.bitwidth = ADC_BITWIDTH_12;
+    ESP_ERROR_CHECK(adc_cali_create_scheme_curve_fitting(&cal_cfg, &battery_cali));
+    gpio_config_t boot_cfg = {};
+    boot_cfg.pin_bit_mask = 1ULL << GPIO_NUM_0;
+    boot_cfg.mode = GPIO_MODE_INPUT;
+    boot_cfg.pull_up_en = GPIO_PULLUP_ENABLE;
+    ESP_ERROR_CHECK(gpio_config(&boot_cfg));
+    boot_cfg.pin_bit_mask = 1ULL << settings_key;
+    ESP_ERROR_CHECK(gpio_config(&boot_cfg));
+    bmi160_ok = init_bmi160();
+    ESP_LOGI("BMI160", "Self-test: %s", bmi160_ok ? "OK" : "FAILED");
+}
+
+void set_speaker_volume(int value);
+
+static void close_pairing_screen() {
+    if (!pairing_open) return;
+    pairing_open = false;
+    lv_obj_set_hidden(pairing_panel, true);
+    start_awake_cycle(lv_tick_get());
+}
+
+static void settings_tick(lv_timer_t *) {
+    static bool raw = false, stable = false;
+    static uint32_t edge = 0;
+    const uint32_t now = lv_tick_get();
+    const bool pressed = gpio_get_level(settings_key) == 0;
+    bool toggle = false;
+    if (raw != pressed) {
+        raw = pressed;
+        edge = now;
+    } else if (stable != raw && now - edge >= 40) {
+        stable = raw;
+        toggle = stable;
+    }
+    if (!toggle && !settings_open && !pairing_open) return;
+    if (toggle && pairing_open) {
+        close_pairing_screen();
+        return;
+    }
+    const bool timeout = !toggle && now - last_activity >= idle_timeout_ms;
+    if (!toggle && !timeout) {
+        const auto age = now - last_activity;
+        const int target = age < sleep_start_ms ? 255 :
+            1 + 254 * (idle_timeout_ms - age) / sleep_fade_ms;
+        if (target != screen_brightness) set_brightness(target);
+        return;
+    }
+    settings_open = !settings_open;
+    climate_open = false;
+    lv_obj_set_hidden(climate_panel, true);
+    lv_obj_set_hidden(settings_panel, !settings_open);
+    last_activity = now;
+    tracking_touch = false;
+    waking_up = false;
+    screen_asleep = timeout;
+    set_brightness(timeout ? 0 : 255);
+    if (settings_open && sensor_status_label) {
+        lv_label_set_text_fmt(sensor_status_label,
+            "BMI160: %s | SHT40: %s\nMood %d  Energy %d\nCuriosity %d  Irritation %d",
+            bmi160_ok ? "OK" : "ERROR", environment_ok ? "OK" : "...",
+            mood, energy, curiosity, irritation);
+        lv_obj_set_style_text_color(sensor_status_label,
+            lv_color_hex(bmi160_ok ? 0x68F59A : 0xFF5B5B), 0);
+    }
+    if (!settings_open) start_awake_cycle(now);
+}
+
+static void climate_tick(lv_timer_t *) {
+    static bool sampled_pressed = false;
+    static bool stable_pressed = false;
+    static uint32_t changed_at = 0;
+    static uint32_t opened_at = 0;
+    static uint32_t last_read = 0;
+    const auto now = lv_tick_get();
+    const bool pressed = gpio_get_level(GPIO_NUM_0) == 0;
+    bool toggle = false;
+    if (pressed != sampled_pressed) {
+        sampled_pressed = pressed;
+        changed_at = now;
+    } else if (stable_pressed != pressed && now - changed_at >= 40) {
+        stable_pressed = pressed;
+        toggle = pressed && !settings_open;
+    }
+    if (toggle || (climate_open && now - opened_at >= idle_timeout_ms)) {
+        const bool timed_out = !toggle;
+        climate_open = !climate_open;
+        lv_obj_set_hidden(climate_panel, !climate_open);
+        last_activity = now;
+        tracking_touch = false;
+        waking_up = false;
+        screen_asleep = timed_out;
+        set_brightness(timed_out ? 0 : 255);
+        if (climate_open) {
+            opened_at = now;
+            last_read = now - 1000;
+        } else {
+            start_awake_cycle(now);
+        }
+    }
+    if (!climate_open) return;
+    const auto age = now - opened_at;
+    if (age >= sleep_start_ms)
+        set_brightness(1 + 254 * (idle_timeout_ms - age) / sleep_fade_ms);
+    if (now - last_read < 1000) return;
+    last_read = now;
+    double temperature, humidity;
+    if (read_sht40(temperature, humidity)) {
+        char values[80];
+        snprintf(values, sizeof(values), "%.1f °C\n\n%.1f %% RH", temperature, humidity);
+        lv_label_set_text(climate_values, values);
+        ESP_LOGI("SHT40", "%.2f C, %.2f %%RH (CRC OK)", temperature, humidity);
+    } else {
+        lv_label_set_text(climate_values, "No sensor data");
+    }
+}
+
+static void volume_action(lv_event_t *event) {
+    if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
+    const auto action = reinterpret_cast<intptr_t>(lv_event_get_user_data(event));
+    last_activity = lv_tick_get();
+    if (action == 0) {
+        start_speaker_test();
+        return;
+    }
+    if (action == 100) {
+        settings_open = false;
+        pairing_open = true;
+        lv_obj_set_hidden(settings_panel, true);
+        lv_obj_set_hidden(pairing_panel, false);
+        set_brightness(255);
+        return;
+    }
+    volume = LV_CLAMP(0, volume + action, 100);
+    set_speaker_volume(volume);
+    lv_label_set_text_fmt(volume_label, "%d%%", volume);
+}
+
+static void add_settings_button(const char *text, int x, int y, int width, intptr_t action) {
+    auto *button = lv_button_create(settings_panel);
+    lv_obj_set_size(button, width, 52);
+    lv_obj_align(button, LV_ALIGN_CENTER, x, y);
+    lv_obj_add_event_cb(button, volume_action, LV_EVENT_CLICKED, reinterpret_cast<void *>(action));
+    auto *label = lv_label_create(button);
+    lv_label_set_text(label, text);
+    lv_obj_center(label);
+}
+
+static lv_obj_t *rounded_shape(lv_obj_t *parent, int width, int height, uint32_t color) {
+    lv_obj_t *shape = lv_obj_create(parent);
+    lv_obj_remove_style_all(shape);
+    lv_obj_set_scrollable(shape, false);
+    lv_obj_set_clickable(shape, false);
+    lv_obj_set_size(shape, width, height);
+    lv_obj_set_style_radius(shape, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(shape, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(shape, LV_OPA_COVER, 0);
+    return shape;
+}
+
+void user_ui_init(void) {
+    lv_obj_t *screen = lv_screen_active();
+#if LV_USE_PERF_MONITOR
+    // The round panel clips the debug FPS text, leaving stray white pixels.
+    lv_sysmon_hide_performance(lv_display_get_default());
+#endif
+    lv_obj_set_scrollable(screen, false);
+    lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+
+    for (int i = 0; i < 2; ++i) {
+        Eye &eye = eyes[i];
+        const int offset = i == 0 ? -78 : 78;
+        eye.lid = rounded_shape(screen, normal.width[i], normal.height[i], normal.white[i]);
+        lv_obj_align(eye.lid, LV_ALIGN_CENTER, offset, 0);
+        const int pupil = normal.pupil[i];
+        eye.pupil = rounded_shape(eye.lid, pupil, pupil, normal.iris);
+        lv_obj_center(eye.pupil);
+        eye.depth = rounded_shape(eye.pupil, pupil * 72 / 100, pupil * 72 / 100, 0x245AA8);
+        lv_obj_set_style_bg_opa(eye.depth, 105, 0);
+        lv_obj_align(eye.depth, LV_ALIGN_CENTER, -5, -6);
+        eye.glints[0] = rounded_shape(eye.pupil, 24, 24, 0xFFFFFF);
+        lv_obj_align(eye.glints[0], LV_ALIGN_CENTER, -17, -18);
+        eye.glints[1] = rounded_shape(eye.pupil, 10, 10, 0xFFFFFF);
+        lv_obj_align(eye.glints[1], LV_ALIGN_CENTER, 18, 14);
+
+        eye.star = rounded_shape(eye.pupil, 37, 37, 0);
+        lv_obj_set_style_bg_opa(eye.star, LV_OPA_TRANSP, 0);
+        lv_obj_align(eye.star, LV_ALIGN_CENTER, 13, -13);
+        lv_obj_add_event_cb(eye.star, draw_star, LV_EVENT_DRAW_MAIN, nullptr);
+        lv_obj_set_hidden(eye.star, true);
+
+        eye.sleep_lid = rounded_shape(eye.lid, lv_pct(100), 1, 0xB795E4);
+        lv_obj_align(eye.sleep_lid, LV_ALIGN_TOP_MID, 0, 0);
+        lv_obj_set_hidden(eye.sleep_lid, true);
+
+        eye.smile = rounded_shape(screen, 152, 96, 0);
+        lv_obj_set_style_bg_opa(eye.smile, LV_OPA_TRANSP, 0);
+        lv_obj_align(eye.smile, LV_ALIGN_CENTER, offset, 3);
+        lv_obj_add_event_cb(eye.smile, draw_smile, LV_EVENT_DRAW_MAIN, nullptr);
+        lv_obj_set_hidden(eye.smile, true);
+    }
+
+    battery_label = lv_label_create(screen);
+    lv_obj_set_style_text_font(battery_label, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(battery_label, lv_color_white(), 0);
+    lv_obj_align(battery_label, LV_ALIGN_TOP_RIGHT, -90, 90);
+
+    // One transparent touch target covers the whole face and battery indicator.
+    lv_obj_t *touch_area = lv_obj_create(screen);
+    lv_obj_remove_style_all(touch_area);
+    lv_obj_set_size(touch_area, lv_pct(100), lv_pct(100));
+    lv_obj_center(touch_area);
+    lv_obj_set_scrollable(touch_area, false);
+    lv_obj_set_clickable(touch_area, true);
+    lv_obj_add_event_cb(touch_area, bibi_touch, LV_EVENT_ALL, nullptr);
+
+    climate_panel = lv_obj_create(screen);
+    lv_obj_remove_style_all(climate_panel);
+    lv_obj_set_size(climate_panel, lv_pct(100), lv_pct(100));
+    lv_obj_center(climate_panel);
+    lv_obj_set_scrollable(climate_panel, false);
+    lv_obj_set_clickable(climate_panel, true);
+    lv_obj_add_event_cb(climate_panel, [](lv_event_t *) { start_speaker_test(); }, LV_EVENT_PRESSED, nullptr);
+    lv_obj_set_style_bg_color(climate_panel, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(climate_panel, LV_OPA_COVER, 0);
+    climate_values = lv_label_create(climate_panel);
+    lv_obj_set_style_text_font(climate_values, &lv_font_montserrat_26, 0);
+    lv_obj_set_style_text_color(climate_values, lv_color_white(), 0);
+    lv_obj_set_style_text_align(climate_values, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(climate_values);
+    lv_obj_set_hidden(climate_panel, true);
+    lv_timer_create(climate_tick, 20, nullptr);
+    settings_panel = lv_obj_create(screen);
+    lv_obj_remove_style_all(settings_panel);
+    lv_obj_set_size(settings_panel, lv_pct(100), lv_pct(100));
+    lv_obj_center(settings_panel);
+    lv_obj_set_scrollable(settings_panel, false);
+    lv_obj_set_clickable(settings_panel, true);
+    lv_obj_set_style_bg_color(settings_panel, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(settings_panel, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(settings_panel, lv_color_white(), 0);
+    auto *title = lv_label_create(settings_panel);
+    lv_label_set_text(title, "Speaker volume");
+    lv_obj_align(title, LV_ALIGN_CENTER, 0, -70);
+    volume_label = lv_label_create(settings_panel);
+    lv_obj_set_style_text_font(volume_label, &lv_font_montserrat_26, 0);
+    lv_label_set_text_fmt(volume_label, "%d%%", volume);
+    lv_obj_align(volume_label, LV_ALIGN_CENTER, 0, -12);
+    add_settings_button("-", -88, -12, 55, -5);
+    add_settings_button("+", 88, -12, 55, 5);
+    add_settings_button("Test sound", 0, 54, 148, 0);
+    add_settings_button("Pair phone", 0, 118, 148, 100);
+    sensor_status_label = lv_label_create(settings_panel);
+    lv_obj_set_style_text_font(sensor_status_label, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_align(sensor_status_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(sensor_status_label, bmi160_ok ?
+        "BMI160: OK | SHT40: ...\nCharacter memory: OK" : "BMI160: ERROR");
+    lv_obj_set_style_text_color(sensor_status_label,
+        lv_color_hex(bmi160_ok ? 0x68F59A : 0xFF5B5B), 0);
+    lv_obj_align(sensor_status_label, LV_ALIGN_BOTTOM_MID, 0, -24);
+    lv_obj_set_hidden(settings_panel, true);
+    lv_timer_create(settings_tick, 20, nullptr);
+
+    pairing_panel = lv_obj_create(screen);
+    lv_obj_remove_style_all(pairing_panel);
+    lv_obj_set_size(pairing_panel, lv_pct(100), lv_pct(100));
+    lv_obj_center(pairing_panel);
+    lv_obj_set_scrollable(pairing_panel, false);
+    lv_obj_set_clickable(pairing_panel, true);
+    lv_obj_set_style_bg_color(pairing_panel, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(pairing_panel, LV_OPA_COVER, 0);
+    lv_obj_add_event_cb(pairing_panel, [](lv_event_t *event) {
+        if (lv_event_get_code(event) == LV_EVENT_CLICKED) close_pairing_screen();
+    }, LV_EVENT_CLICKED, nullptr);
+
+    auto *pair_title = lv_label_create(pairing_panel);
+    lv_label_set_text(pair_title, "SCAN WITH BIBI APP");
+    lv_obj_set_style_text_font(pair_title, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(pair_title, lv_color_white(), 0);
+    lv_obj_align(pair_title, LV_ALIGN_TOP_MID, 0, 46);
+
+    auto *qr = lv_qrcode_create(pairing_panel);
+    lv_qrcode_set_size(qr, 214);
+    lv_qrcode_set_dark_color(qr, lv_color_black());
+    lv_qrcode_set_light_color(qr, lv_color_white());
+    lv_qrcode_set_quiet_zone(qr, true);
+    lv_qrcode_set_data(qr, pairing_code);
+    lv_obj_align(qr, LV_ALIGN_CENTER, 0, -7);
+
+    auto *pair_code_label = lv_label_create(pairing_panel);
+    lv_label_set_text(pair_code_label, pairing_code);
+    lv_obj_set_style_text_font(pair_code_label, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(pair_code_label, lv_color_hex(0xB9DDFF), 0);
+    lv_obj_set_style_text_letter_space(pair_code_label, 2, 0);
+    lv_obj_align(pair_code_label, LV_ALIGN_BOTTOM_MID, 0, -69);
+
+    auto *pair_hint = lv_label_create(pairing_panel);
+    lv_label_set_text(pair_hint, "Tap screen to close");
+    lv_obj_set_style_text_font(pair_hint, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(pair_hint, lv_color_hex(0x85808B), 0);
+    lv_obj_align(pair_hint, LV_ALIGN_BOTTOM_MID, 0, -39);
+    lv_obj_set_hidden(pairing_panel, true);
+
+    last_activity = lv_tick_get();
+    last_personality_tick = last_activity;
+    last_personality_save = last_activity;
+    last_environment_read = last_activity - 15000;
+    start_awake_cycle(last_activity);
+    lv_label_set_text(battery_label, "--");
+    update_battery(last_activity);
+    lv_timer_create(animate_eyes, 25, nullptr);
+    lv_timer_create(bmi160_tick, 40, nullptr);
+    lv_timer_create(personality_tick, 1000, nullptr);
+    lv_timer_t *memory_timer = lv_timer_create(log_memory, 1800, nullptr);
+    lv_timer_set_repeat_count(memory_timer, 1);
+    photo_sync_ui_init();
+}

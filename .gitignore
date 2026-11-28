@@ -1,0 +1,22 @@
+# Local deployment credentials
+server-access/
+.platformio/
+.pio-venv/
+bibi-device-api/
+bibi-site-server/
+sites/
+waveshare-reference/
+firmware-stages/
+/*.bin
+.DS_Store
+*.env
+.env*
+**/.pio/
+**/build/
+**/__pycache__/
+firmware/managed_components/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/vendor/esp_codec_dev/.component_hash
+firmware/vendor/esp_codec_dev/.vscode/
+web/dist/server/
