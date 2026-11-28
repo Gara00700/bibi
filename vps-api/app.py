@@ -3,6 +3,7 @@ import hmac
 import json
 import os
 import tempfile
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,6 +21,46 @@ DATA_DIR = Path(os.environ.get("BIBI_DATA_DIR", "/var/lib/bibi-api"))
 PHOTO_BYTES = 466 * 466 * 2
 PHOTO_PATH = DATA_DIR / "latest.rgb565"
 META_PATH = DATA_DIR / "latest.json"
+ALBUM_DIR = DATA_DIR / "album"
+ALBUM_WINDOW = 32
+ALBUM_LOCK = threading.Lock()
+
+
+def album_versions() -> list[int]:
+    return sorted(
+        int(path.stem) for path in ALBUM_DIR.glob("*.rgb565")
+        if path.stem.isascii() and path.stem.isdecimal()
+    )
+
+
+def import_latest() -> None:
+    if not PHOTO_PATH.exists():
+        return
+    try:
+        version = int(json.loads(META_PATH.read_text())["version"])
+        if not 0 < version < 2**64:
+            raise ValueError("invalid version")
+    except (OSError, ValueError, KeyError, TypeError):
+        version = PHOTO_PATH.stat().st_mtime_ns
+    destination = ALBUM_DIR / f"{version}.rgb565"
+    if not destination.exists():
+        os.link(PHOTO_PATH, destination)
+
+
+def save_photo(body: bytes) -> int:
+    with ALBUM_LOCK:
+        versions = album_versions()
+        version = max(time.time_ns(), versions[-1] + 1 if versions else 1)
+        fd, temp_name = tempfile.mkstemp(prefix=".incoming-", dir=ALBUM_DIR)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(body)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_name, ALBUM_DIR / f"{version}.rgb565")
+        finally:
+            Path(temp_name).unlink(missing_ok=True)
+        return version
 
 
 def same_secret(value: str | None, expected: str) -> bool:
@@ -82,22 +123,37 @@ class Handler(BaseHTTPRequestHandler):
             if not (self.authorized_device() or self.authorized_upload()):
                 self.json_response(401, {"ok": False, "error": "unauthorized"})
                 return
-            payload = {"ok": True, "code": DEVICE_CODE, "hasPhoto": PHOTO_PATH.exists()}
-            if META_PATH.exists():
-                try:
-                    payload.update(json.loads(META_PATH.read_text()))
-                except (OSError, json.JSONDecodeError):
-                    pass
+            versions = album_versions()
+            payload = {"ok": True, "code": DEVICE_CODE, "hasPhoto": bool(versions)}
+            if versions:
+                payload.update(version=str(versions[-1]), bytes=PHOTO_BYTES)
             self.json_response(200, payload)
             return
-        if self.valid_device_path("photo"):
+        if self.valid_device_path("album"):
             if not self.authorized_device():
                 self.json_response(401, {"ok": False, "error": "unauthorized"})
                 return
-            if not PHOTO_PATH.exists():
+            body = "".join(f"{version}\n" for version in album_versions()[-ALBUM_WINDOW:])
+            self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
+            return
+        photo_prefix = f"/api/devices/{DEVICE_CODE}/photo/"
+        if self.valid_device_path("photo") or path.startswith(photo_prefix):
+            if not self.authorized_device():
+                self.json_response(401, {"ok": False, "error": "unauthorized"})
+                return
+            if path.startswith(photo_prefix):
+                version = path[len(photo_prefix):]
+                if not (version.isascii() and version.isdecimal() and len(version) <= 20):
+                    self.json_response(404, {"ok": False, "error": "no_photo"})
+                    return
+            else:
+                versions = album_versions()
+                version = str(versions[-1]) if versions else ""
+            try:
+                body = (ALBUM_DIR / f"{version}.rgb565").read_bytes()
+            except FileNotFoundError:
                 self.json_response(404, {"ok": False, "error": "no_photo"})
                 return
-            body = PHOTO_PATH.read_bytes()
             self.finish_response(200, body, "application/x-bibi-rgb565")
             return
         self.json_response(404, {"ok": False, "error": "not_found"})
@@ -123,23 +179,12 @@ class Handler(BaseHTTPRequestHandler):
         if len(body) != PHOTO_BYTES:
             self.json_response(400, {"ok": False, "error": "incomplete_upload"})
             return
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        fd, temp_name = tempfile.mkstemp(prefix="photo-", dir=DATA_DIR)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(body)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temp_name, PHOTO_PATH)
-        finally:
-            if os.path.exists(temp_name):
-                os.unlink(temp_name)
-        version = str(time.time_ns())
-        META_PATH.write_text(json.dumps({"version": version}))
-        self.json_response(200, {"ok": True, "version": version, "bytes": PHOTO_BYTES})
+        version = save_photo(body)
+        self.json_response(200, {"ok": True, "version": str(version), "bytes": PHOTO_BYTES})
 
 
 if __name__ == "__main__":
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    ALBUM_DIR.mkdir(parents=True, exist_ok=True)
+    import_latest()
     server = ThreadingHTTPServer(("127.0.0.1", 8787), Handler)
     server.serve_forever()

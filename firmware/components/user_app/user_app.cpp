@@ -301,9 +301,6 @@ static void draw_star(lv_event_t *event) {
     }
 }
 
-static lv_obj_t *climate_panel;
-static lv_obj_t *climate_values;
-static bool climate_open;
 static lv_obj_t *settings_panel;
 static lv_obj_t *volume_label;
 static lv_obj_t *sensor_status_label;
@@ -315,7 +312,7 @@ static constexpr gpio_num_t settings_key = GPIO_NUM_17; // PWR sense; GPIO18 hol
 static constexpr char pairing_code[] = "BIBI-7K2P9";
 
 static void animate_eyes(lv_timer_t *) {
-    if (climate_open || settings_open || pairing_open) return;
+    if (photo_sync_is_open() || settings_open || pairing_open) return;
     const uint32_t now = lv_tick_get();
     if (screen_asleep) return;
     const uint32_t idle_ms = tracking_touch ? 0 : now - last_activity;
@@ -588,6 +585,7 @@ static bool init_bmi160() {
 }
 
 static void bmi160_tick(lv_timer_t *) {
+    if (photo_sync_is_open()) return;
     const uint32_t now = lv_tick_get();
     if (!bmi160_ok || !bmi160_device) {
         static uint32_t last_retry = 0;
@@ -791,7 +789,7 @@ static void personality_tick(lv_timer_t *) {
     ambient_humidity = humidity;
     const bool first = !environment_ok;
     environment_ok = true;
-    if (first || now - last_environment_reaction < 60000 || climate_open || settings_open) return;
+    if (first || now - last_environment_reaction < 60000 || photo_sync_is_open() || settings_open) return;
     if (temperature >= 28.0) {
         change_personality(-2, -4, 0, 2);
         force_emotion(&sleepy, 1800, SOUND_SLEEP);
@@ -864,6 +862,7 @@ static void settings_tick(lv_timer_t *) {
         stable = raw;
         toggle = stable;
     }
+    if (photo_sync_is_open()) return;
     if (!toggle && !settings_open && !pairing_open) return;
     if (toggle && pairing_open) {
         close_pairing_screen();
@@ -878,8 +877,6 @@ static void settings_tick(lv_timer_t *) {
         return;
     }
     settings_open = !settings_open;
-    climate_open = false;
-    lv_obj_set_hidden(climate_panel, true);
     lv_obj_set_hidden(settings_panel, !settings_open);
     last_activity = now;
     tracking_touch = false;
@@ -897,52 +894,35 @@ static void settings_tick(lv_timer_t *) {
     if (!settings_open) start_awake_cycle(now);
 }
 
-static void climate_tick(lv_timer_t *) {
-    static bool sampled_pressed = false;
-    static bool stable_pressed = false;
-    static uint32_t changed_at = 0;
-    static uint32_t opened_at = 0;
-    static uint32_t last_read = 0;
-    const auto now = lv_tick_get();
-    const bool pressed = gpio_get_level(GPIO_NUM_0) == 0;
-    bool toggle = false;
-    if (pressed != sampled_pressed) {
-        sampled_pressed = pressed;
-        changed_at = now;
-    } else if (stable_pressed != pressed && now - changed_at >= 40) {
-        stable_pressed = pressed;
-        toggle = pressed && !settings_open;
-    }
-    if (toggle || (climate_open && now - opened_at >= idle_timeout_ms)) {
-        const bool timed_out = !toggle;
-        climate_open = !climate_open;
-        lv_obj_set_hidden(climate_panel, !climate_open);
-        last_activity = now;
-        tracking_touch = false;
-        waking_up = false;
-        screen_asleep = timed_out;
-        set_brightness(timed_out ? 0 : 255);
-        if (climate_open) {
-            opened_at = now;
-            last_read = now - 1000;
-        } else {
-            start_awake_cycle(now);
-        }
-    }
-    if (!climate_open) return;
-    const auto age = now - opened_at;
-    if (age >= sleep_start_ms)
-        set_brightness(1 + 254 * (idle_timeout_ms - age) / sleep_fade_ms);
-    if (now - last_read < 1000) return;
-    last_read = now;
-    double temperature, humidity;
-    if (read_sht40(temperature, humidity)) {
-        char values[80];
-        snprintf(values, sizeof(values), "%.1f °C\n\n%.1f %% RH", temperature, humidity);
-        lv_label_set_text(climate_values, values);
-        ESP_LOGI("SHT40", "%.2f C, %.2f %%RH (CRC OK)", temperature, humidity);
+void bibi_photo_visibility_changed(bool open) {
+    const uint32_t now = lv_tick_get();
+    if (open) {
+        if (settings_open) lv_obj_set_hidden(settings_panel, true);
+        if (pairing_open) lv_obj_set_hidden(pairing_panel, true);
+        settings_open = false;
+        pairing_open = false;
     } else {
-        lv_label_set_text(climate_values, "No sensor data");
+        start_awake_cycle(now);
+    }
+    last_activity = now;
+    tracking_touch = false;
+    waking_up = false;
+    screen_asleep = false;
+    set_brightness(255);
+}
+
+static void photo_button_tick(lv_timer_t *) {
+    static bool sampled = false;
+    static bool stable = false;
+    static uint32_t changed_at = 0;
+    const uint32_t now = lv_tick_get();
+    const bool pressed = gpio_get_level(GPIO_NUM_0) == 0;
+    if (pressed != sampled) {
+        sampled = pressed;
+        changed_at = now;
+    } else if (stable != sampled && now - changed_at >= 40) {
+        stable = sampled;
+        if (stable) photo_sync_toggle();
     }
 }
 
@@ -1046,22 +1026,7 @@ void user_ui_init(void) {
     lv_obj_set_clickable(touch_area, true);
     lv_obj_add_event_cb(touch_area, bibi_touch, LV_EVENT_ALL, nullptr);
 
-    climate_panel = lv_obj_create(screen);
-    lv_obj_remove_style_all(climate_panel);
-    lv_obj_set_size(climate_panel, lv_pct(100), lv_pct(100));
-    lv_obj_center(climate_panel);
-    lv_obj_set_scrollable(climate_panel, false);
-    lv_obj_set_clickable(climate_panel, true);
-    lv_obj_add_event_cb(climate_panel, [](lv_event_t *) { start_speaker_test(); }, LV_EVENT_PRESSED, nullptr);
-    lv_obj_set_style_bg_color(climate_panel, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(climate_panel, LV_OPA_COVER, 0);
-    climate_values = lv_label_create(climate_panel);
-    lv_obj_set_style_text_font(climate_values, &lv_font_montserrat_26, 0);
-    lv_obj_set_style_text_color(climate_values, lv_color_white(), 0);
-    lv_obj_set_style_text_align(climate_values, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_center(climate_values);
-    lv_obj_set_hidden(climate_panel, true);
-    lv_timer_create(climate_tick, 20, nullptr);
+    lv_timer_create(photo_button_tick, 20, nullptr);
     settings_panel = lv_obj_create(screen);
     lv_obj_remove_style_all(settings_panel);
     lv_obj_set_size(settings_panel, lv_pct(100), lv_pct(100));

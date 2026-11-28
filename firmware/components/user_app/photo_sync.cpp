@@ -28,7 +28,7 @@
 static const char *TAG = "BIBI_SYNC";
 static constexpr char DEVICE_NAME[] = "BIBI-7K2P9";
 static constexpr char PHOTO_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/photo";
-static constexpr char STATUS_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/status";
+static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album";
 // Per-device prototype key. The web client has a separate upload-only key.
 static constexpr char DEVICE_API_KEY[] = BIBI_DEVICE_API_KEY;
 static constexpr size_t PHOTO_BYTES = 466 * 466 * 2;
@@ -58,9 +58,17 @@ static char wifi_status[64] = "not-configured";
 static bool wifi_ready = false;
 static bool wifi_started = false;
 static uint8_t own_addr_type;
-static char last_version[40] = {};
-
-static uint8_t *photo_pixels = nullptr;
+static constexpr size_t ALBUM_CAPACITY = 32;
+struct PhotoFrame {
+    uint64_t version = 0;
+    uint8_t *pixels = nullptr;
+};
+static PhotoFrame buffers[3];
+static PhotoFrame *latest_photo = nullptr;
+static PhotoFrame *current_photo = nullptr;
+static uint64_t album[ALBUM_CAPACITY];
+static size_t album_count = 0;
+static uint64_t requested_photo = 0;
 static lv_obj_t *photo_panel = nullptr;
 static lv_obj_t *photo_image = nullptr;
 static lv_obj_t *sync_badge = nullptr;
@@ -260,107 +268,182 @@ static esp_http_client_handle_t http_client(const char *url) {
     config.buffer_size = 4096;
     config.buffer_size_tx = 1024;
     esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client) return nullptr;
     esp_http_client_set_header(client, "X-BIBI-Device-Key", DEVICE_API_KEY);
     esp_http_client_set_header(client, "Cache-Control", "no-store");
     return client;
 }
 
-static bool newest_version(char *version, size_t capacity) {
-    char json[512] = {};
-    auto client = http_client(STATUS_URL);
+static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &received) {
+    auto client = http_client(url);
     if (!client) return false;
-    esp_err_t open_result = esp_http_client_open(client, 0);
-    if (open_result != ESP_OK) {
-        ESP_LOGW(TAG, "Status open failed: %s", esp_err_to_name(open_result));
-        esp_http_client_cleanup(client);
-        return false;
+    const esp_err_t opened = esp_http_client_open(client, 0);
+    bool ok = false;
+    received = 0;
+    if (opened == ESP_OK) {
+        const int64_t length = esp_http_client_fetch_headers(client);
+        if (esp_http_client_get_status_code(client) == 200 &&
+            length >= 0 && static_cast<uint64_t>(length) <= capacity) {
+            while (received < static_cast<size_t>(length)) {
+                const int count = esp_http_client_read(
+                    client, reinterpret_cast<char *>(dest + received), length - received);
+                if (count <= 0) break;
+                received += count;
+            }
+            ok = received == static_cast<size_t>(length);
+        }
+        esp_http_client_close(client);
     }
-    const int64_t content_length = esp_http_client_fetch_headers(client);
-    const int status = esp_http_client_get_status_code(client);
-    int received = 0;
-    while (received < static_cast<int>(sizeof(json) - 1)) {
-        const int count = esp_http_client_read(client, json + received, sizeof(json) - 1 - received);
-        if (count <= 0) break;
-        received += count;
-    }
-    esp_http_client_close(client);
     esp_http_client_cleanup(client);
-    ESP_LOGI(TAG, "Status response: HTTP %d, length=%lld, read=%d", status,
-             static_cast<long long>(content_length), received);
-    if (status != 200) {
-        ESP_LOGW(TAG, "Status error body: %.300s", json);
+    if (!ok) ESP_LOGW(TAG, "Album request failed: %s", url);
+    return ok;
+}
+
+static bool read_album(uint64_t *versions, size_t &count) {
+    char list[ALBUM_CAPACITY * 21 + 1] = {};
+    size_t received;
+    count = 0;
+    if (!read_bytes(ALBUM_URL, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received)) {
         return false;
     }
-    const char *start = std::strstr(json, "\"version\":\"");
-    if (!start) {
-        ESP_LOGW(TAG, "No photo version in response: %.180s", json);
-        return false;
+    for (char *line = list; *line && count < ALBUM_CAPACITY;) {
+        char *end;
+        const uint64_t version = std::strtoull(line, &end, 10);
+        if (end == line || *end != '\n' || !version ||
+            (count && version <= versions[count - 1])) return false;
+        versions[count++] = version;
+        line = end + 1;
     }
-    start += 11;
-    const char *end = std::strchr(start, '"');
-    if (!end || static_cast<size_t>(end - start) >= capacity) return false;
-    std::memcpy(version, start, end - start);
-    version[end - start] = '\0';
     return true;
 }
 
-static bool download_photo() {
-    if (!photo_pixels) photo_pixels = static_cast<uint8_t *>(heap_caps_malloc(PHOTO_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!photo_pixels) return false;
-    auto client = http_client(PHOTO_URL);
-    if (!client) return false;
-    esp_err_t open_result = esp_http_client_open(client, 0);
-    if (open_result != ESP_OK) {
-        ESP_LOGW(TAG, "Photo open failed: %s", esp_err_to_name(open_result));
-        esp_http_client_cleanup(client);
-        return false;
-    }
-    const int64_t content_length = esp_http_client_fetch_headers(client);
-    const int status = esp_http_client_get_status_code(client);
-    size_t received = 0;
-    while (received < PHOTO_BYTES) {
-        const int count = esp_http_client_read(client, reinterpret_cast<char *>(photo_pixels + received), PHOTO_BYTES - received);
-        if (count <= 0) break;
-        received += count;
-    }
-    esp_http_client_close(client);
-    esp_http_client_cleanup(client);
-    ESP_LOGI(TAG, "Photo response: HTTP %d, length=%lld, read=%u/%u", status,
-             static_cast<long long>(content_length), static_cast<unsigned>(received),
-             static_cast<unsigned>(PHOTO_BYTES));
-    return status == 200 && received == PHOTO_BYTES;
-}
-
-static void show_photo() {
-    if (!photo_panel || !photo_image || !photo_pixels) return;
-    if (!lvgl_lock(1000)) return;
+// Gallery state is accessed under the LVGL lock. Only the sync task writes
+// into the spare buffer, which is never the on-screen or newest photo.
+static void show_photo(PhotoFrame *frame) {
+    if (!photo_panel || !frame) return;
+    current_photo = frame;
+    lv_image_cache_drop(&photo_dsc);
     photo_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     photo_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
     photo_dsc.header.w = 466;
     photo_dsc.header.h = 466;
+    photo_dsc.header.stride = 466 * 2;
     photo_dsc.data_size = PHOTO_BYTES;
-    photo_dsc.data = photo_pixels;
+    photo_dsc.data = frame->pixels;
     lv_image_set_src(photo_image, &photo_dsc);
     lv_obj_set_hidden(sync_badge, true);
     lv_obj_set_hidden(photo_panel, false);
     lv_obj_move_foreground(photo_panel);
     lv_obj_invalidate(photo_image);
-    lvgl_unlock();
+    bibi_photo_visibility_changed(true);
+    ESP_LOGI(TAG, "Photo displayed: %llu", static_cast<unsigned long long>(frame->version));
+}
+
+bool photo_sync_is_open(void) {
+    return photo_panel && !lv_obj_has_flag(photo_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void photo_sync_toggle(void) {
+    requested_photo = 0;
+    if (photo_sync_is_open()) {
+        lv_obj_set_hidden(photo_panel, true);
+        current_photo = nullptr;
+        bibi_photo_visibility_changed(false);
+    } else if (latest_photo) {
+        show_photo(latest_photo);
+    }
+}
+
+static void request_adjacent(bool newer) {
+    if (!current_photo) return;
+    const uint64_t from = requested_photo ? requested_photo : current_photo->version;
+    uint64_t adjacent = 0;
+    for (size_t i = 0; i < album_count; ++i) {
+        if (album[i] > from && newer) {
+            adjacent = album[i];
+            break;
+        }
+        if (album[i] < from && !newer) adjacent = album[i];
+    }
+    if (!adjacent) return;
+    requested_photo = adjacent;
+    for (auto &frame : buffers) {
+        if (frame.version == adjacent) {
+            requested_photo = 0;
+            show_photo(&frame);
+            break;
+        }
+    }
 }
 
 static void sync_task(void *) {
+    TickType_t last_poll = xTaskGetTickCount() - pdMS_TO_TICKS(5000);
     while (true) {
         if (wifi_ready) {
-            char version[40] = {};
-            if (newest_version(version, sizeof(version)) && std::strcmp(version, last_version) != 0) {
-                if (download_photo()) {
-                    std::memcpy(last_version, version, std::strlen(version) + 1);
-                    show_photo();
-                    ESP_LOGI(TAG, "New photo displayed, version=%s", version);
+            const TickType_t now = xTaskGetTickCount();
+            if (now - last_poll >= pdMS_TO_TICKS(5000)) {
+                last_poll = now;
+                uint64_t versions[ALBUM_CAPACITY];
+                size_t count;
+                if (read_album(versions, count) && lvgl_lock(1000)) {
+                    album_count = count;
+                    std::memcpy(album, versions, count * sizeof(versions[0]));
+                    lvgl_unlock();
                 }
             }
+
+            PhotoFrame *spare = nullptr;
+            uint64_t version = 0;
+            bool incoming = false;
+            if (lvgl_lock(1000)) {
+                if (album_count && (!latest_photo || album[album_count - 1] != latest_photo->version)) {
+                    version = album[album_count - 1];
+                    incoming = true;
+                } else {
+                    version = requested_photo;
+                }
+                if (version && photo_panel) {
+                    for (auto &frame : buffers) {
+                        if (&frame != current_photo && &frame != latest_photo) {
+                            spare = &frame;
+                            spare->version = 0;
+                            break;
+                        }
+                    }
+                }
+                lvgl_unlock();
+            }
+            if (spare) {
+                if (!spare->pixels) {
+                    spare->pixels = static_cast<uint8_t *>(
+                        heap_caps_malloc(PHOTO_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                }
+                char url[sizeof(PHOTO_URL) + 22];
+                std::snprintf(url, sizeof(url), "%s/%llu", PHOTO_URL,
+                              static_cast<unsigned long long>(version));
+                size_t received;
+                const bool ok = spare->pixels &&
+                    read_bytes(url, spare->pixels, PHOTO_BYTES, received) && received == PHOTO_BYTES;
+                if (lvgl_lock(1000)) {
+                    if (ok) {
+                        spare->version = version;
+                        if (incoming) {
+                            latest_photo = spare;
+                            requested_photo = 0;
+                            show_photo(spare);
+                        } else if (photo_sync_is_open() && requested_photo == version) {
+                            requested_photo = 0;
+                            show_photo(spare);
+                        }
+                    } else if (!incoming && requested_photo == version) {
+                        requested_photo = 0;
+                    }
+                    lvgl_unlock();
+                }
+                if (!ok) vTaskDelay(pdMS_TO_TICKS(1000));
+            }
         }
-        vTaskDelay(pdMS_TO_TICKS(8000));
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
 
@@ -379,10 +462,18 @@ void photo_sync_ui_init(void) {
     lv_obj_set_style_bg_color(photo_panel, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(photo_panel, LV_OPA_COVER, 0);
     lv_obj_set_clickable(photo_panel, true);
+    lv_obj_set_scrollable(photo_panel, false);
+    lv_obj_remove_flag(photo_panel, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_event_cb(photo_panel, [](lv_event_t *) {
-        lv_obj_set_hidden(photo_panel, true);
-    }, LV_EVENT_CLICKED, nullptr);
+        auto *indev = lv_indev_active();
+        if (!indev) return;
+        const auto direction = lv_indev_get_gesture_dir(indev);
+        if (direction == LV_DIR_LEFT || direction == LV_DIR_RIGHT) {
+            request_adjacent(direction == LV_DIR_LEFT);
+        }
+    }, LV_EVENT_GESTURE, nullptr);
     photo_image = lv_image_create(photo_panel);
+    lv_obj_remove_flag(photo_image, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(photo_image);
     lv_obj_set_hidden(photo_panel, true);
 }
