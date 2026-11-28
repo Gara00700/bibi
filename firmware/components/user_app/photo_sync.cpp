@@ -69,6 +69,10 @@ static lv_obj_t *photo_panel = nullptr;
 static lv_obj_t *photo_image = nullptr;
 static lv_obj_t *sync_badge = nullptr;
 static lv_image_dsc_t photo_dsc = {};
+static constexpr int32_t photo_scale_small = 8;
+static constexpr int32_t photo_scale_full = 256;
+static int32_t photo_scale = photo_scale_small;
+static bool photo_folding = false;
 
 /* d8c50000-7c63-4a74-9b2a-38f9b7452100 */
 static const ble_uuid128_t service_uuid = BLE_UUID128_INIT(
@@ -251,10 +255,49 @@ static bool read_album(uint64_t *versions, size_t &count) {
     return true;
 }
 
+static void set_photo_scale(void *image, int32_t scale) {
+    photo_scale = scale;
+    lv_image_set_scale(static_cast<lv_obj_t *>(image), scale);
+}
+
+static void finish_photo_transition(lv_anim_t *) {
+    if (!photo_folding) return;
+    photo_folding = false;
+    lv_obj_set_hidden(photo_panel, true);
+    current_photo = nullptr;
+    bibi_photo_visibility_changed(false);
+}
+
+static void animate_photo(bool fold) {
+    lv_anim_delete(photo_image, set_photo_scale);
+    photo_folding = fold;
+    const int32_t target = fold ? photo_scale_small : photo_scale_full;
+    if (photo_scale == target) {
+        finish_photo_transition(nullptr);
+        return;
+    }
+
+    lv_anim_t animation;
+    lv_anim_init(&animation);
+    lv_anim_set_var(&animation, photo_image);
+    lv_anim_set_exec_cb(&animation, set_photo_scale);
+    lv_anim_set_values(&animation, photo_scale, target);
+    const int32_t duration = 330 * std::abs(target - photo_scale) /
+                             (photo_scale_full - photo_scale_small);
+    lv_anim_set_duration(&animation, LV_MAX(75, duration));
+    lv_anim_set_path_cb(&animation, lv_anim_path_ease_in_out);
+    lv_anim_set_completed_cb(&animation, finish_photo_transition);
+    if (!lv_anim_start(&animation)) {
+        set_photo_scale(photo_image, target);
+        finish_photo_transition(nullptr);
+    }
+}
+
 // Gallery state is accessed under the LVGL lock. Only the sync task writes
 // into the spare buffer, which is never the on-screen or newest photo.
 static void show_photo(PhotoFrame *frame) {
     if (!photo_panel || !frame) return;
+    const bool unfold = !photo_sync_is_open() || photo_folding;
     current_photo = frame;
     lv_image_cache_drop(&photo_dsc);
     photo_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -265,31 +308,31 @@ static void show_photo(PhotoFrame *frame) {
     photo_dsc.data_size = PHOTO_BYTES;
     photo_dsc.data = frame->pixels;
     lv_image_set_src(photo_image, &photo_dsc);
+    lv_image_set_pivot(photo_image, 233, 233);
     lv_obj_set_hidden(sync_badge, true);
     lv_obj_set_hidden(photo_panel, false);
     lv_obj_move_foreground(photo_panel);
     lv_obj_invalidate(photo_image);
     bibi_photo_visibility_changed(true);
+    if (unfold) animate_photo(false);
     ESP_LOGI(TAG, "Photo displayed: %llu", static_cast<unsigned long long>(frame->version));
 }
 
 bool photo_sync_is_open(void) {
-    return photo_panel && !lv_obj_has_flag(photo_panel, LV_OBJ_FLAG_HIDDEN);
+    return photo_panel && !lv_obj_is_hidden(photo_panel);
 }
 
 void photo_sync_toggle(void) {
     requested_photo = 0;
-    if (photo_sync_is_open()) {
-        lv_obj_set_hidden(photo_panel, true);
-        current_photo = nullptr;
-        bibi_photo_visibility_changed(false);
+    if (photo_sync_is_open() && !photo_folding) {
+        animate_photo(true);
     } else if (latest_photo) {
         show_photo(latest_photo);
     }
 }
 
 static void request_adjacent(bool newer) {
-    if (!current_photo) return;
+    if (!current_photo || photo_folding) return;
     const uint64_t from = requested_photo ? requested_photo : current_photo->version;
     uint64_t adjacent = 0;
     for (size_t i = 0; i < album_count; ++i) {
@@ -402,8 +445,6 @@ void photo_sync_ui_init(void) {
     lv_obj_remove_style_all(photo_panel);
     lv_obj_set_size(photo_panel, 466, 466);
     lv_obj_center(photo_panel);
-    lv_obj_set_style_bg_color(photo_panel, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(photo_panel, LV_OPA_COVER, 0);
     lv_obj_set_clickable(photo_panel, true);
     lv_obj_set_scrollable(photo_panel, false);
     lv_obj_remove_flag(photo_panel, LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -418,6 +459,7 @@ void photo_sync_ui_init(void) {
     photo_image = lv_image_create(photo_panel);
     lv_obj_remove_flag(photo_image, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(photo_image);
+    set_photo_scale(photo_image, photo_scale_small);
     lv_obj_set_hidden(photo_panel, true);
 }
 
