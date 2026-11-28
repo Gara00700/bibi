@@ -15,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "nvs.h"
 #include "lvgl.h"
+#include "src/misc/cache/instance/lv_image_cache.h"
 #include "lvgl_port_bsp.h"
 
 #include "host/ble_hs.h"
