@@ -15,6 +15,8 @@
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "photo_sync.h"
+#include "bibi_wifi.h"
+#include "pixel_dog.h"
 
 I2cMasterBus i2c_dev(ESP32_SCL_NUM,ESP32_SDA_NUM,0);
 LcdTouchPanel touch_dev(i2c_dev,TOUCH_ADDR);
@@ -307,12 +309,17 @@ static lv_obj_t *sensor_status_label;
 static bool settings_open;
 static lv_obj_t *pairing_panel;
 static bool pairing_open;
+static lv_obj_t *wifi_setup_panel;
+static lv_obj_t *wifi_setup_label;
+static bool wifi_setup_open;
+static uint32_t wifi_setup_started;
+static bool dog_visible = true;
 static int volume = 65;
 static constexpr gpio_num_t settings_key = GPIO_NUM_17; // PWR sense; GPIO18 holds power.
 static constexpr char pairing_code[] = "BIBI-7K2P9";
 
 static void animate_eyes(lv_timer_t *) {
-    if (photo_sync_is_open() || settings_open || pairing_open) return;
+    if (photo_sync_is_open() || settings_open || pairing_open || wifi_setup_open) return;
     const uint32_t now = lv_tick_get();
     if (screen_asleep) return;
     const uint32_t idle_ms = tracking_touch ? 0 : now - last_activity;
@@ -398,6 +405,10 @@ static void animate_eyes(lv_timer_t *) {
             gaze_x = blend(touch_x - blend(0, pose->look_x, amount), gaze_x, release);
             gaze_y = blend(touch_y - blend(normal.look_y, pose->look_y, amount), gaze_y, release);
         }
+    }
+    if (dog_visible) {
+        pixel_dog_update(now, pose == &sleepy, tracking_touch || pose == &happy || pose == &excited);
+        return;
     }
     const int x = ease_toward(shown_x, LV_CLAMP(-27, gaze_x + blend(0, pose->look_x, amount), 27));
     const int y = ease_toward(shown_y, gaze_y + blend(normal.look_y, pose->look_y, amount));
@@ -585,7 +596,7 @@ static bool init_bmi160() {
 }
 
 static void bmi160_tick(lv_timer_t *) {
-    if (photo_sync_is_open()) return;
+    if (photo_sync_is_open() || wifi_setup_open) return;
     const uint32_t now = lv_tick_get();
     if (!bmi160_ok || !bmi160_device) {
         static uint32_t last_retry = 0;
@@ -849,6 +860,15 @@ static void close_pairing_screen() {
     start_awake_cycle(lv_tick_get());
 }
 
+static void close_wifi_setup() {
+    if (!wifi_setup_open) return;
+    bibi_wifi_end_setup();
+    wifi_setup_open = false;
+    lv_obj_set_hidden(wifi_setup_panel, true);
+    last_activity = lv_tick_get();
+    start_awake_cycle(last_activity);
+}
+
 static void settings_tick(lv_timer_t *) {
     static bool raw = false, stable = false;
     static uint32_t edge = 0;
@@ -861,6 +881,10 @@ static void settings_tick(lv_timer_t *) {
     } else if (stable != raw && now - edge >= 40) {
         stable = raw;
         toggle = stable;
+    }
+    if (wifi_setup_open) {
+        if (toggle || now - wifi_setup_started >= 180000) close_wifi_setup();
+        return;
     }
     if (photo_sync_is_open()) return;
     if (!toggle && !settings_open && !pairing_open) return;
@@ -897,6 +921,7 @@ static void settings_tick(lv_timer_t *) {
 void bibi_photo_visibility_changed(bool open) {
     const uint32_t now = lv_tick_get();
     if (open) {
+        close_wifi_setup();
         if (settings_open) lv_obj_set_hidden(settings_panel, true);
         if (pairing_open) lv_obj_set_hidden(pairing_panel, true);
         settings_open = false;
@@ -922,7 +947,7 @@ static void photo_button_tick(lv_timer_t *) {
         changed_at = now;
     } else if (stable != sampled && now - changed_at >= 40) {
         stable = sampled;
-        if (stable) photo_sync_toggle();
+        if (stable && !wifi_setup_open) photo_sync_toggle();
     }
 }
 
@@ -940,6 +965,25 @@ static void volume_action(lv_event_t *event) {
         lv_obj_set_hidden(settings_panel, true);
         lv_obj_set_hidden(pairing_panel, false);
         set_brightness(255);
+        return;
+    }
+    if (action == 101) {
+        char password[9];
+        bibi_wifi_begin_setup(password);
+        lv_label_set_text_fmt(wifi_setup_label,
+                              "Wi-Fi setup\n\nJoin BIBI-Setup\nPassword: %s\n\nOpen in Safari:\nhttp://192.168.4.1\n\nPress PWR when done", password);
+        settings_open = false;
+        wifi_setup_open = true;
+        wifi_setup_started = last_activity;
+        lv_obj_set_hidden(settings_panel, true);
+        lv_obj_set_hidden(wifi_setup_panel, false);
+        lv_obj_move_foreground(wifi_setup_panel);
+        set_brightness(255);
+        return;
+    }
+    if (action == 102) {
+        dog_visible = !dog_visible;
+        pixel_dog_set_visible(dog_visible);
         return;
     }
     volume = LV_CLAMP(0, volume + action, 100);
@@ -1012,6 +1056,7 @@ void user_ui_init(void) {
         lv_obj_set_hidden(eye.smile, true);
     }
 
+    pixel_dog_init(screen);
     battery_label = lv_label_create(screen);
     lv_obj_set_style_text_font(battery_label, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(battery_label, lv_color_white(), 0);
@@ -1045,8 +1090,10 @@ void user_ui_init(void) {
     lv_obj_align(volume_label, LV_ALIGN_CENTER, 0, -12);
     add_settings_button("-", -88, -12, 55, -5);
     add_settings_button("+", 88, -12, 55, 5);
-    add_settings_button("Test sound", 0, 54, 148, 0);
-    add_settings_button("Pair phone", 0, 118, 148, 100);
+    add_settings_button("Test sound", -75, 54, 136, 0);
+    add_settings_button("Dog / Eyes", 75, 54, 136, 102);
+    add_settings_button("Pair phone", -75, 118, 136, 100);
+    add_settings_button("Wi-Fi setup", 75, 118, 136, 101);
     sensor_status_label = lv_label_create(settings_panel);
     lv_obj_set_style_text_font(sensor_status_label, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_align(sensor_status_label, LV_TEXT_ALIGN_CENTER, 0);
@@ -1097,6 +1144,19 @@ void user_ui_init(void) {
     lv_obj_set_style_text_color(pair_hint, lv_color_hex(0x85808B), 0);
     lv_obj_align(pair_hint, LV_ALIGN_BOTTOM_MID, 0, -39);
     lv_obj_set_hidden(pairing_panel, true);
+
+    wifi_setup_panel = lv_obj_create(screen);
+    lv_obj_remove_style_all(wifi_setup_panel);
+    lv_obj_set_size(wifi_setup_panel, lv_pct(100), lv_pct(100));
+    lv_obj_set_scrollable(wifi_setup_panel, false);
+    lv_obj_set_style_bg_color(wifi_setup_panel, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(wifi_setup_panel, LV_OPA_COVER, 0);
+    wifi_setup_label = lv_label_create(wifi_setup_panel);
+    lv_obj_set_style_text_font(wifi_setup_label, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(wifi_setup_label, lv_color_white(), 0);
+    lv_obj_set_style_text_align(wifi_setup_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(wifi_setup_label);
+    lv_obj_set_hidden(wifi_setup_panel, true);
 
     last_activity = lv_tick_get();
     last_personality_tick = last_activity;

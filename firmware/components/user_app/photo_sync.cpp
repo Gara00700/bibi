@@ -1,4 +1,5 @@
 #include "photo_sync.h"
+#include "bibi_wifi.h"
 
 #include <cstring>
 #include <cstdlib>
@@ -6,14 +7,10 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "esp_event.h"
 #include "esp_log.h"
-#include "esp_netif.h"
-#include "esp_wifi.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
-#include "nvs.h"
 #include "lvgl.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include "lvgl_port_bsp.h"
@@ -54,10 +51,7 @@ DKrIb2EKk5NpOpE6/XttQYZV/3gilB9l+Cc/DOVwmyg=
 )PEM";
 
 static char pending_ssid[33] = {};
-static char pending_password[64] = {};
-static char wifi_status[64] = "not-configured";
-static bool wifi_ready = false;
-static bool wifi_started = false;
+static char pending_password[65] = {};
 static uint8_t own_addr_type;
 static constexpr size_t ALBUM_CAPACITY = 32;
 struct PhotoFrame {
@@ -101,71 +95,12 @@ static bool copy_mbuf(struct os_mbuf *om, char *dst, size_t capacity) {
     return true;
 }
 
-static void save_wifi_credentials() {
-    nvs_handle_t handle;
-    if (nvs_open("bibi_wifi", NVS_READWRITE, &handle) != ESP_OK) return;
-    nvs_set_str(handle, "ssid", pending_ssid);
-    nvs_set_str(handle, "password", pending_password);
-    nvs_commit(handle);
-    nvs_close(handle);
-}
-
-static bool load_wifi_credentials() {
-    nvs_handle_t handle;
-    if (nvs_open("bibi_wifi", NVS_READONLY, &handle) != ESP_OK) return false;
-    size_t ssid_size = sizeof(pending_ssid);
-    size_t password_size = sizeof(pending_password);
-    const bool ok = nvs_get_str(handle, "ssid", pending_ssid, &ssid_size) == ESP_OK
-        && nvs_get_str(handle, "password", pending_password, &password_size) == ESP_OK
-        && pending_ssid[0] != '\0';
-    nvs_close(handle);
-    return ok;
-}
-
-static void connect_wifi() {
-    if (!pending_ssid[0]) return;
-    wifi_config_t config = {};
-    std::memcpy(config.sta.ssid, pending_ssid, std::strlen(pending_ssid));
-    std::memcpy(config.sta.password, pending_password, std::strlen(pending_password));
-    config.sta.threshold.authmode = pending_password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
-    std::snprintf(wifi_status, sizeof(wifi_status), "connecting:%s", pending_ssid);
-    esp_wifi_disconnect();
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &config));
-    ESP_ERROR_CHECK(esp_wifi_connect());
-}
-
-static void wifi_event(void *, esp_event_base_t base, int32_t id, void *data) {
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        wifi_ready = false;
-        std::snprintf(wifi_status, sizeof(wifi_status), "failed:%s", pending_ssid);
-    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        const auto *event = static_cast<ip_event_got_ip_t *>(data);
-        wifi_ready = true;
-        std::snprintf(wifi_status, sizeof(wifi_status), "connected:%s", pending_ssid);
-        ESP_LOGI(TAG, "Wi-Fi ready, IP=" IPSTR, IP2STR(&event->ip_info.ip));
-    }
-}
-
-static void wifi_init() {
-    ESP_ERROR_CHECK(esp_netif_init());
-    esp_err_t loop_result = esp_event_loop_create_default();
-    if (loop_result != ESP_OK && loop_result != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(loop_result);
-    esp_netif_create_default_wifi_sta();
-    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&init));
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, nullptr));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, nullptr));
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_start());
-    wifi_started = true;
-    if (load_wifi_credentials()) connect_wifi();
-}
-
 static int gatt_access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctxt, void *) {
     const ble_uuid_t *uuid = ctxt->chr->uuid;
     if (ble_uuid_cmp(uuid, &status_uuid.u) == 0 && ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        return os_mbuf_append(ctxt->om, wifi_status, std::strlen(wifi_status)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        char status[80];
+        bibi_wifi_status(status, sizeof(status));
+        return os_mbuf_append(ctxt->om, status, std::strlen(status)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
     }
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     if (ble_uuid_cmp(uuid, &ssid_uuid.u) == 0) {
@@ -178,11 +113,8 @@ static int gatt_access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctxt, void *) {
         uint8_t command = 0;
         uint16_t copied = 0;
         if (ble_hs_mbuf_to_flat(ctxt->om, &command, 1, &copied) != 0 || copied != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-        if (command == 1 && pending_ssid[0] && wifi_started) {
-            save_wifi_credentials();
-            connect_wifi();
-        }
-        return 0;
+        return command == 1 && bibi_wifi_save(pending_ssid, pending_password)
+            ? 0 : BLE_ATT_ERR_UNLIKELY;
     }
     return BLE_ATT_ERR_UNLIKELY;
 }
@@ -379,17 +311,24 @@ static void request_adjacent(bool newer) {
 
 static void sync_task(void *) {
     TickType_t last_poll = xTaskGetTickCount() - pdMS_TO_TICKS(5000);
+    unsigned album_failures = 0;
     while (true) {
-        if (wifi_ready) {
+        if (bibi_wifi_ready()) {
             const TickType_t now = xTaskGetTickCount();
             if (now - last_poll >= pdMS_TO_TICKS(5000)) {
                 last_poll = now;
                 uint64_t versions[ALBUM_CAPACITY];
                 size_t count;
-                if (read_album(versions, count) && lvgl_lock(1000)) {
-                    album_count = count;
-                    std::memcpy(album, versions, count * sizeof(versions[0]));
-                    lvgl_unlock();
+                if (read_album(versions, count)) {
+                    album_failures = 0;
+                    if (lvgl_lock(1000)) {
+                        album_count = count;
+                        std::memcpy(album, versions, count * sizeof(versions[0]));
+                        lvgl_unlock();
+                    }
+                } else if (++album_failures >= 3) {
+                    album_failures = 0;
+                    bibi_wifi_try_next();
                 }
             }
 
@@ -451,7 +390,7 @@ static void sync_task(void *) {
 void photo_sync_ui_init(void) {
     lv_obj_t *screen = lv_screen_active();
     sync_badge = lv_label_create(screen);
-    lv_label_set_text(sync_badge, load_wifi_credentials() ? "Wi-Fi..." : "Open app to set Wi-Fi");
+    lv_label_set_text(sync_badge, bibi_wifi_has_profiles() ? "Wi-Fi..." : "PWR > Wi-Fi setup");
     lv_obj_set_style_text_font(sync_badge, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(sync_badge, lv_color_hex(0x8A8591), 0);
     lv_obj_align(sync_badge, LV_ALIGN_BOTTOM_MID, 0, -42);
@@ -480,7 +419,7 @@ void photo_sync_ui_init(void) {
 }
 
 void photo_sync_init(void) {
-    wifi_init();
+    bibi_wifi_init();
     ble_init();
     xTaskCreate(sync_task, "bibi_photo_sync", 8192, nullptr, 4, nullptr);
 }
