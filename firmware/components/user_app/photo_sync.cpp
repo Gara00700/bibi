@@ -73,6 +73,7 @@ static lv_obj_t *sync_badge = nullptr;
 static lv_image_dsc_t photo_dsc = {};
 static constexpr int32_t photo_closed_side = 2;
 static int32_t photo_side = photo_closed_side;
+static int32_t photo_render_side = photo_closed_side;
 static uint16_t *photo_preview_pixels = nullptr;
 static lv_image_dsc_t photo_preview = {};
 static bool photo_folding = false;
@@ -83,6 +84,8 @@ static int32_t photo_transition_step;
 static int32_t photo_transition_steps;
 static unsigned photo_frames;
 static int64_t photo_transition_started;
+static int64_t photo_resample_us;
+static int64_t photo_refresh_us;
 
 /* d8c50000-7c63-4a74-9b2a-38f9b7452100 */
 static const ble_uuid128_t service_uuid = BLE_UUID128_INIT(
@@ -265,16 +268,31 @@ static bool read_album(uint64_t *versions, size_t &count) {
     return true;
 }
 
+static lv_area_t photo_area(lv_obj_t *object, int32_t side) {
+    lv_area_t bounds;
+    lv_obj_get_coords(object, &bounds);
+    const int32_t offset = (photo_full_side - side) / 2;
+    return {bounds.x1 + offset, bounds.y1 + offset,
+            bounds.x1 + offset + side - 1, bounds.y1 + offset + side - 1};
+}
+
+static void draw_photo(lv_event_t *event) {
+    if (!current_photo) return;
+    const auto area = photo_area(photo_image, photo_render_side);
+    lv_draw_image_dsc_t image;
+    lv_draw_image_dsc_init(&image);
+    image.src = photo_render_side == photo_full_side ? &photo_dsc : &photo_preview;
+    lv_draw_image(lv_event_get_layer(event), &image, &area);
+}
+
 static void render_photo_at(int32_t side) {
     if (!current_photo) return;
     if (side != photo_full_side && !photo_preview_pixels) {
         photo_preview_pixels = static_cast<uint16_t *>(
             heap_caps_malloc(PHOTO_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     }
-    if (side == photo_full_side || !photo_preview_pixels) {
-        lv_image_set_src(photo_image, &photo_dsc);
-        lv_obj_set_size(photo_image, photo_full_side, photo_full_side);
-    } else {
+    if (!photo_preview_pixels) side = photo_full_side;
+    if (side != photo_full_side) {
         // Render each size as a real, untransformed image, always sampling the entire photo.
         lv_image_cache_drop(&photo_preview);
         uint16_t columns[photo_full_side];
@@ -292,10 +310,10 @@ static void render_photo_at(int32_t side) {
         photo_preview.header.stride = side * sizeof(uint16_t);
         photo_preview.data_size = side * side * sizeof(uint16_t);
         photo_preview.data = reinterpret_cast<const uint8_t *>(photo_preview_pixels);
-        lv_image_set_src(photo_image, &photo_preview);
-        lv_obj_set_size(photo_image, side, side);
     }
-    lv_obj_center(photo_image);
+    const auto dirty = photo_area(photo_image, LV_MAX(photo_render_side, side));
+    photo_render_side = side;
+    lv_obj_invalidate_area(photo_image, &dirty);
 }
 
 static bool set_photo_side(int32_t side) {
@@ -318,7 +336,9 @@ static void photo_transition_tick(lv_timer_t *timer) {
     const int32_t t = (++photo_transition_step * 1024) / photo_transition_steps;
     const int32_t eased = t * t * (3072 - 2 * t) / (1024 * 1024);
     const int32_t side = photo_start_side + (photo_target_side - photo_start_side) * eased / 1024;
+    const auto frame_started = esp_timer_get_time();
     const bool changed = set_photo_side(side);
+    photo_resample_us += esp_timer_get_time() - frame_started;
     const bool done = photo_transition_step >= photo_transition_steps;
     const bool closing = photo_folding;
     if (done) {
@@ -328,12 +348,17 @@ static void photo_transition_tick(lv_timer_t *timer) {
     if (changed || (done && closing)) {
         // Present each size before advancing. A slow full-screen flush should
         // extend the animation instead of jumping over intermediate sizes.
+        const auto refresh_started = esp_timer_get_time();
         lv_refr_now(lv_display_get_default());
+        photo_refresh_us += esp_timer_get_time() - refresh_started;
         ++photo_frames;
     }
     if (done) {
-        ESP_LOGI(TAG, "Photo %s: %u frames in %lld ms", closing ? "close" : "open",
-                 photo_frames, static_cast<long long>((esp_timer_get_time() - photo_transition_started) / 1000));
+        ESP_LOGI(TAG, "Photo %s: %u frames in %lld ms (resize %lld ms, refresh %lld ms)",
+                 closing ? "close" : "open", photo_frames,
+                 static_cast<long long>((esp_timer_get_time() - photo_transition_started) / 1000),
+                 static_cast<long long>(photo_resample_us / 1000),
+                 static_cast<long long>(photo_refresh_us / 1000));
     }
 }
 
@@ -351,6 +376,8 @@ static void animate_photo(bool fold) {
     photo_transition_steps = LV_MAX(5, 32 * std::abs(photo_target_side - photo_side) /
                                        (photo_full_side - photo_closed_side));
     photo_frames = 0;
+    photo_resample_us = 0;
+    photo_refresh_us = 0;
     photo_transition_started = esp_timer_get_time();
     lv_timer_reset(photo_transition_timer);
     lv_timer_resume(photo_transition_timer);
@@ -374,7 +401,6 @@ static void show_photo(PhotoFrame *frame) {
     lv_obj_set_hidden(sync_badge, true);
     lv_obj_set_hidden(photo_panel, false);
     lv_obj_move_foreground(photo_panel);
-    lv_obj_invalidate(photo_image);
     bibi_photo_visibility_changed(true);
     if (unfold) animate_photo(false);
     ESP_LOGI(TAG, "Photo displayed: %llu", static_cast<unsigned long long>(frame->version));
@@ -518,9 +544,13 @@ void photo_sync_ui_init(void) {
             request_adjacent(direction == LV_DIR_LEFT);
         }
     }, LV_EVENT_GESTURE, nullptr);
-    photo_image = lv_image_create(photo_panel);
-    lv_obj_remove_flag(photo_image, LV_OBJ_FLAG_CLICKABLE);
+    photo_image = lv_obj_create(photo_panel);
+    lv_obj_remove_style_all(photo_image);
+    lv_obj_set_size(photo_image, photo_full_side, photo_full_side);
+    lv_obj_set_clickable(photo_image, false);
+    lv_obj_set_scrollable(photo_image, false);
     lv_obj_center(photo_image);
+    lv_obj_add_event_cb(photo_image, draw_photo, LV_EVENT_DRAW_MAIN, nullptr);
     lv_obj_set_hidden(photo_panel, true);
     photo_transition_timer = lv_timer_create(photo_transition_tick, 22, nullptr);
     if (photo_transition_timer) lv_timer_pause(photo_transition_timer);
