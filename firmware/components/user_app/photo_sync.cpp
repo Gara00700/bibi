@@ -30,7 +30,8 @@ static constexpr char PHOTO_URL[] = "https://bibi.89.108.79.42.nip.io/api/device
 static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album";
 // Per-device prototype key. The web client has a separate upload-only key.
 static constexpr char DEVICE_API_KEY[] = BIBI_DEVICE_API_KEY;
-static constexpr size_t PHOTO_BYTES = 466 * 466 * 2;
+static constexpr int32_t photo_full_side = 466;
+static constexpr size_t PHOTO_BYTES = photo_full_side * photo_full_side * sizeof(uint16_t);
 
 // Let's Encrypt YE2 intermediate used by the BIBI VPS endpoint.
 static constexpr char SITE_CA_CERT[] = R"PEM(-----BEGIN CERTIFICATE-----
@@ -69,9 +70,10 @@ static lv_obj_t *photo_panel = nullptr;
 static lv_obj_t *photo_image = nullptr;
 static lv_obj_t *sync_badge = nullptr;
 static lv_image_dsc_t photo_dsc = {};
-static constexpr int32_t photo_scale_small = 8;
-static constexpr int32_t photo_scale_full = 256;
-static int32_t photo_scale = photo_scale_small;
+static constexpr int32_t photo_closed_side = 2;
+static int32_t photo_side = photo_closed_side;
+static uint16_t *photo_preview_pixels = nullptr;
+static lv_image_dsc_t photo_preview = {};
 static bool photo_folding = false;
 
 /* d8c50000-7c63-4a74-9b2a-38f9b7452100 */
@@ -255,9 +257,44 @@ static bool read_album(uint64_t *versions, size_t &count) {
     return true;
 }
 
-static void set_photo_scale(void *image, int32_t scale) {
-    photo_scale = scale;
-    lv_image_set_scale(static_cast<lv_obj_t *>(image), scale);
+static void render_photo_at(int32_t side) {
+    if (!current_photo) return;
+    if (side != photo_full_side && !photo_preview_pixels) {
+        photo_preview_pixels = static_cast<uint16_t *>(
+            heap_caps_malloc(PHOTO_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
+    if (side == photo_full_side || !photo_preview_pixels) {
+        lv_image_set_src(photo_image, &photo_dsc);
+        lv_obj_set_size(photo_image, photo_full_side, photo_full_side);
+    } else {
+        // Render each size as a real, untransformed image, always sampling the entire photo.
+        lv_image_cache_drop(&photo_preview);
+        uint16_t columns[photo_full_side];
+        for (int32_t x = 0; x < side; ++x)
+            columns[x] = ((2 * x + 1) * photo_full_side) / (2 * side);
+        const auto *source = reinterpret_cast<const uint16_t *>(photo_dsc.data);
+        for (int32_t y = 0; y < side; ++y) {
+            const auto *row = source + (((2 * y + 1) * photo_full_side) / (2 * side)) * photo_full_side;
+            auto *dest = photo_preview_pixels + y * side;
+            for (int32_t x = 0; x < side; ++x) dest[x] = row[columns[x]];
+        }
+        photo_preview.header = photo_dsc.header;
+        photo_preview.header.w = side;
+        photo_preview.header.h = side;
+        photo_preview.header.stride = side * sizeof(uint16_t);
+        photo_preview.data_size = side * side * sizeof(uint16_t);
+        photo_preview.data = reinterpret_cast<const uint8_t *>(photo_preview_pixels);
+        lv_image_set_src(photo_image, &photo_preview);
+        lv_obj_set_size(photo_image, side, side);
+    }
+    lv_obj_center(photo_image);
+}
+
+static void set_photo_side(void *, int32_t side) {
+    const int32_t even_side = side & ~1;
+    if (even_side == photo_side) return;
+    photo_side = even_side;
+    render_photo_at(photo_side);
 }
 
 static void finish_photo_transition(lv_anim_t *) {
@@ -269,10 +306,10 @@ static void finish_photo_transition(lv_anim_t *) {
 }
 
 static void animate_photo(bool fold) {
-    lv_anim_delete(photo_image, set_photo_scale);
+    lv_anim_delete(photo_image, set_photo_side);
     photo_folding = fold;
-    const int32_t target = fold ? photo_scale_small : photo_scale_full;
-    if (photo_scale == target) {
+    const int32_t target = fold ? photo_closed_side : photo_full_side;
+    if (photo_side == target) {
         finish_photo_transition(nullptr);
         return;
     }
@@ -280,15 +317,15 @@ static void animate_photo(bool fold) {
     lv_anim_t animation;
     lv_anim_init(&animation);
     lv_anim_set_var(&animation, photo_image);
-    lv_anim_set_exec_cb(&animation, set_photo_scale);
-    lv_anim_set_values(&animation, photo_scale, target);
-    const int32_t duration = 330 * std::abs(target - photo_scale) /
-                             (photo_scale_full - photo_scale_small);
-    lv_anim_set_duration(&animation, LV_MAX(75, duration));
+    lv_anim_set_exec_cb(&animation, set_photo_side);
+    lv_anim_set_values(&animation, photo_side, target);
+    const int32_t duration = 550 * std::abs(target - photo_side) /
+                             (photo_full_side - photo_closed_side);
+    lv_anim_set_duration(&animation, LV_MAX(85, duration));
     lv_anim_set_path_cb(&animation, lv_anim_path_ease_in_out);
     lv_anim_set_completed_cb(&animation, finish_photo_transition);
     if (!lv_anim_start(&animation)) {
-        set_photo_scale(photo_image, target);
+        set_photo_side(photo_image, target);
         finish_photo_transition(nullptr);
     }
 }
@@ -302,13 +339,12 @@ static void show_photo(PhotoFrame *frame) {
     lv_image_cache_drop(&photo_dsc);
     photo_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     photo_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-    photo_dsc.header.w = 466;
-    photo_dsc.header.h = 466;
-    photo_dsc.header.stride = 466 * 2;
+    photo_dsc.header.w = photo_full_side;
+    photo_dsc.header.h = photo_full_side;
+    photo_dsc.header.stride = photo_full_side * sizeof(uint16_t);
     photo_dsc.data_size = PHOTO_BYTES;
     photo_dsc.data = frame->pixels;
-    lv_image_set_src(photo_image, &photo_dsc);
-    lv_image_set_pivot(photo_image, 233, 233);
+    render_photo_at(photo_side);
     lv_obj_set_hidden(sync_badge, true);
     lv_obj_set_hidden(photo_panel, false);
     lv_obj_move_foreground(photo_panel);
@@ -459,7 +495,6 @@ void photo_sync_ui_init(void) {
     photo_image = lv_image_create(photo_panel);
     lv_obj_remove_flag(photo_image, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(photo_image);
-    set_photo_scale(photo_image, photo_scale_small);
     lv_obj_set_hidden(photo_panel, true);
 }
 
