@@ -3,7 +3,7 @@
 #include <cstddef>
 
 enum class BibiWifiSetup {
-    starting, waiting, connecting, checking, connected, bad_network, no_internet, save_failed
+    starting, waiting, connecting, connected, bad_network, save_failed
 };
 
 void bibi_wifi_init();
@@ -16,4 +16,4 @@ void bibi_wifi_begin_setup(char (&password)[9]);
 void bibi_wifi_end_setup();
 BibiWifiSetup bibi_wifi_setup_state();
 bool bibi_wifi_setup_phone_joined();
-bool bibi_wifi_cloud_reachable();
+bool bibi_wifi_setup_active();

@@ -92,7 +92,7 @@ input,select,button{width:100%;font:inherit;padding:.8em;margin:.35em 0 .8em;bor
 button{background:#6248aa;color:white;font-weight:700;border:0}button:disabled{opacity:.65}
 .secondary{background:#eee6f8;color:#38276b}details{margin-bottom:.8em}summary{cursor:pointer}
 #status{min-height:3em;font-weight:600} @media(max-width:480px){main{margin:1rem}}</style>
-<main><h1>Подключим БИБИ</h1><p>Выбери домашний Wi-Fi и введи пароль. БИБИ сам проверит подключение.</p>
+<main><h1>Подключим БИБИ</h1><p>Выбери домашний Wi-Fi и введи пароль. После подключения продолжай на экране БИБИ.</p>
 <form id="setup" method="post" action="/save">
 <label for="networks">Сети 2,4 ГГц</label><select id="networks"><option value="">Ищем сети…</option></select>
 <details id="manual"><summary>Ввести название вручную</summary>
@@ -107,13 +107,13 @@ button{background:#6248aa;color:white;font-weight:700;border:0}button:disabled{o
 <script>
 const form=document.querySelector('#setup'), list=document.querySelector('#networks');
 const statusText=document.querySelector('#status'), connect=document.querySelector('#connect'), refresh=document.querySelector('#refresh');
-const messages={connecting:'БИБИ подключается к сети…',checking:'Проверяем интернет…',connected:'Готово! Посмотри на экран БИБИ.',
-bad_network:'Подключиться не получилось. Проверь пароль и выбери сеть 2,4 ГГц.',no_internet:'Wi-Fi подключён, но сервер БИБИ недоступен. Попробуй другую сеть.',
+const messages={connecting:'БИБИ подключается к сети…',connected:'Wi-Fi сохранён. БИБИ подключится к серверу. Посмотри на экран брелока.',
+bad_network:'Подключиться не получилось. Проверь пароль и выбери сеть 2,4 ГГц.',
 save_failed:'Не удалось сохранить сеть. Попробуй ещё раз.'};
 let applying=false, timer;
 function show(state){
  if(messages[state])statusText.textContent=messages[state];
- applying=state==='connecting'||state==='checking';
+ applying=state==='connecting';
  connect.disabled=applying||state==='connected'; refresh.disabled=connect.disabled;
  if(applying)timer=setTimeout(poll,950);
  if(state==='connected')form.elements.password.value='';
@@ -283,10 +283,8 @@ const char *setup_status() {
     switch (setup_state.load()) {
         case BibiWifiSetup::starting: return "starting";
         case BibiWifiSetup::connecting: return "connecting";
-        case BibiWifiSetup::checking: return "checking";
         case BibiWifiSetup::connected: return "connected";
         case BibiWifiSetup::bad_network: return "bad_network";
-        case BibiWifiSetup::no_internet: return "no_internet";
         case BibiWifiSetup::save_failed: return "save_failed";
         default: return "waiting";
     }
@@ -305,8 +303,7 @@ esp_err_t setup_busy(httpd_req_t *req) {
 
 esp_err_t networks_page(httpd_req_t *req) {
     const auto current = setup_state.load();
-    if (current == BibiWifiSetup::connecting || current == BibiWifiSetup::checking ||
-        current == BibiWifiSetup::connected)
+    if (current == BibiWifiSetup::connecting || current == BibiWifiSetup::connected)
         return setup_busy(req);
     wifi_ap_record_t records[12] = {};
     uint16_t count = sizeof(records) / sizeof(records[0]);
@@ -393,8 +390,7 @@ esp_err_t save_form(httpd_req_t *req) {
         return bad_form(req, "invalid_password");
     xSemaphoreTake(state_lock, portMAX_DELAY);
     const auto state = setup_state.load();
-    if (state == BibiWifiSetup::connecting || state == BibiWifiSetup::checking ||
-        state == BibiWifiSetup::connected) {
+    if (state == BibiWifiSetup::connecting || state == BibiWifiSetup::connected) {
         xSemaphoreGive(state_lock);
         return setup_busy(req);
     }
@@ -536,16 +532,14 @@ void connection_task(void *) {
                 if (static_cast<int32_t>(now - deadline) >= 0) setup_requested = false;
             } else if (probing) {
                 if (online) {
-                    setup_state = BibiWifiSetup::checking;
-                    const bool reachable = bibi_wifi_cloud_reachable();
                     probing = false;
-                    if (setup_requested && reachable && bibi_wifi_save(trial.ssid, trial.password, trial_slot)) {
+                    if (setup_requested && bibi_wifi_save(trial.ssid, trial.password, trial_slot)) {
                         setup_state = BibiWifiSetup::connected;
                         setup_completed = true;
                         deadline = xTaskGetTickCount() + pdMS_TO_TICKS(1800);
-                        ESP_LOGI(tag, "Setup verified and saved Wi-Fi profile %d", trial_slot + 1);
+                        ESP_LOGI(tag, "Setup joined Wi-Fi and saved profile %d", trial_slot + 1);
                     } else {
-                        setup_state = reachable ? BibiWifiSetup::save_failed : BibiWifiSetup::no_internet;
+                        setup_state = BibiWifiSetup::save_failed;
                         esp_wifi_disconnect();
                     }
                 } else if (static_cast<int32_t>(now - deadline) >= 0) {
@@ -622,7 +616,7 @@ void bibi_wifi_init() {
     configASSERT(started == pdPASS);
 }
 
-bool bibi_wifi_ready() { return online && !setup_requested; }
+bool bibi_wifi_ready() { return online && !bibi_wifi_setup_active(); }
 
 void bibi_wifi_try_next() {
     xSemaphoreTake(state_lock, portMAX_DELAY);
@@ -688,3 +682,6 @@ void bibi_wifi_begin_setup(char (&password)[9]) {
 void bibi_wifi_end_setup() { setup_requested = false; }
 BibiWifiSetup bibi_wifi_setup_state() { return setup_state.load(); }
 bool bibi_wifi_setup_phone_joined() { return phone_joined.load(); }
+bool bibi_wifi_setup_active() {
+    return setup_requested.load() || esp_netif_is_netif_up(ap_netif);
+}

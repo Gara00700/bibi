@@ -329,6 +329,8 @@ static bool reset_open;
 static char shown_pairing_code[9];
 static bool pairing_open;
 static bool pairing_unlocking;
+static uint32_t pairing_wait_started;
+static bool pairing_wait_notified;
 static lv_obj_t *wifi_setup_panel;
 static lv_obj_t *wifi_setup_label;
 static lv_obj_t *wifi_setup_qr;
@@ -908,8 +910,7 @@ static void refresh_wifi_setup() {
     const auto state = bibi_wifi_setup_state();
     const bool joined = bibi_wifi_setup_phone_joined();
     const bool waiting = state == BibiWifiSetup::waiting;
-    const bool error = state == BibiWifiSetup::bad_network || state == BibiWifiSetup::no_internet ||
-                       state == BibiWifiSetup::save_failed;
+    const bool error = state == BibiWifiSetup::bad_network || state == BibiWifiSetup::save_failed;
     const bool show_qr = waiting || error;
     const bool address_qr = joined && show_qr;
     if (show_qr && (!wifi_qr_visible || wifi_qr_is_url != address_qr)) {
@@ -924,10 +925,8 @@ static void refresh_wifi_setup() {
     lv_label_set_text(wifi_setup_instruction,
         state == BibiWifiSetup::starting ? "Starting the setup network..." :
         state == BibiWifiSetup::connecting ? "Connecting to your network..." :
-        state == BibiWifiSetup::checking ? "Checking internet..." :
-        state == BibiWifiSetup::connected ? "Connected!" :
+        state == BibiWifiSetup::connected ? "Wi-Fi saved!" :
         state == BibiWifiSetup::bad_network ? "Check the Wi-Fi password" :
-        state == BibiWifiSetup::no_internet ? "No internet. Try another network" :
         state == BibiWifiSetup::save_failed ? "Could not save. Try again" :
         joined ? "Open Wi-Fi login or scan again" : "Scan to connect your phone");
     lv_label_set_text(wifi_setup_label, !show_qr ? "" : joined ? "192.168.4.1" : "BIBI-Setup");
@@ -979,9 +978,9 @@ static void settings_tick(lv_timer_t *) {
             shown_joined = joined;
             refresh_wifi_setup();
         }
-        if (state == BibiWifiSetup::connected && bibi_wifi_ready()) {
+        if (state == BibiWifiSetup::connected && !bibi_wifi_setup_active()) {
             close_wifi_setup();
-            if (photo_pairing_locked() && !pairing_open) show_activation_screen();
+            if (photo_pairing_locked()) show_activation_screen();
         } else if (toggle && !photo_pairing_locked() && bibi_wifi_has_profiles()) {
             close_wifi_setup();
         }
@@ -1003,7 +1002,14 @@ static void settings_tick(lv_timer_t *) {
         return;
     }
     if (photo_pairing_locked()) {
-        if (toggle) open_wifi_setup();
+        if (toggle) {
+            open_wifi_setup();
+        } else if (pairing_open && !shown_pairing_code[0] && !pairing_wait_notified &&
+                   now - pairing_wait_started >= 16000) {
+            pairing_wait_notified = true;
+            lv_label_set_text(pairing_instruction, bibi_wifi_ready() ?
+                              "Server not responding. Retrying..." : "Reconnecting to Wi-Fi...");
+        }
         return;
     }
     if (photo_sync_is_open()) return;
@@ -1104,9 +1110,11 @@ static void refresh_vibration_settings() {
 static void show_activation_screen() {
     shown_pairing_code[0] = '\0';
     pairing_open = true;
+    pairing_wait_started = lv_tick_get();
+    pairing_wait_notified = false;
     lv_label_set_text(pairing_title, "2 / 2   Activate BIBI");
     lv_label_set_text(pairing_instruction, photo_pairing_reset_pending() ?
-                      "Resetting the link" : "Getting your activation code");
+                      "Resetting the link" : "Connecting to the BIBI server...");
     lv_obj_set_hidden(pairing_qr_card, true);
     lv_label_set_text(pairing_code_label, "----  ----");
     lv_label_set_text(pairing_hint, "PWR to set up Wi-Fi");

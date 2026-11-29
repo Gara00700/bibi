@@ -77,6 +77,8 @@ static uint64_t requested_photo = 0;
 static lv_obj_t *photo_panel = nullptr;
 static lv_obj_t *photo_image = nullptr;
 static lv_obj_t *sync_badge = nullptr;
+enum class ServerStatus { waiting, ready, retrying };
+static std::atomic<ServerStatus> album_connection{ServerStatus::waiting};
 static lv_image_dsc_t photo_dsc = {};
 static constexpr int32_t photo_closed_side = 2;
 static constexpr int32_t photo_border_only_side = 418;
@@ -221,12 +223,12 @@ static void ble_init() {
     nimble_port_freertos_init(ble_host_task);
 }
 
-static esp_http_client_handle_t http_client(const char *url, int timeout_ms = 12000) {
+static esp_http_client_handle_t http_client(const char *url) {
     esp_http_client_config_t config = {};
     config.url = url;
     config.cert_pem = SITE_CA_CERT;
     config.cert_len = sizeof(SITE_CA_CERT);
-    config.timeout_ms = timeout_ms;
+    config.timeout_ms = 12000;
     config.buffer_size = 4096;
     config.buffer_size_tx = 1024;
     esp_http_client_handle_t client = esp_http_client_init(&config);
@@ -237,8 +239,8 @@ static esp_http_client_handle_t http_client(const char *url, int timeout_ms = 12
 }
 
 static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &received,
-                       const char *reset = nullptr, int timeout_ms = 12000) {
-    auto client = http_client(url, timeout_ms);
+                       const char *reset = nullptr) {
+    auto client = http_client(url);
     if (!client) return false;
     if (reset) {
         esp_http_client_set_method(client, HTTP_METHOD_POST);
@@ -261,18 +263,15 @@ static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &
         }
         esp_http_client_close(client);
     }
+    if (!ok) {
+        int tls_error = 0;
+        int tls_flags = 0;
+        esp_http_client_get_and_clear_last_tls_error(client, &tls_error, &tls_flags);
+        ESP_LOGW(TAG, "Device request failed: %s (%s; HTTP %d; TLS %d/%d)", url,
+                 esp_err_to_name(opened), esp_http_client_get_status_code(client), tls_error, tls_flags);
+    }
     esp_http_client_cleanup(client);
-    if (!ok) ESP_LOGW(TAG, "Device request failed: %s", url);
     return ok;
-}
-
-bool bibi_wifi_cloud_reachable() {
-    constexpr char healthy[] = "{\"ok\":true}";
-    uint8_t response[sizeof(healthy) - 1];
-    size_t received;
-    return read_bytes("https://bibi.89.108.79.42.nip.io/health", response, sizeof(response),
-                      received, nullptr, 4500) &&
-           received == sizeof(response) && std::memcmp(response, healthy, sizeof(response)) == 0;
 }
 
 bool photo_pairing_locked(void) {
@@ -462,6 +461,7 @@ static void finish_photo_transition() {
     if (!photo_folding) return;
     photo_folding = false;
     lv_obj_set_hidden(photo_panel, true);
+    lv_obj_set_hidden(sync_badge, false);
     current_photo = nullptr;
     bibi_photo_visibility_changed(false);
 }
@@ -638,6 +638,7 @@ static void sync_task(void *) {
                 uint64_t versions[ALBUM_CAPACITY];
                 size_t count;
                 if (read_album(versions, count)) {
+                    album_connection = ServerStatus::ready;
                     album_failures = 0;
                     if (lvgl_lock(1000)) {
                         if (!photo_pairing_locked()) {
@@ -646,9 +647,12 @@ static void sync_task(void *) {
                         }
                         lvgl_unlock();
                     }
-                } else if (++album_failures >= 3) {
-                    album_failures = 0;
-                    bibi_wifi_try_next();
+                } else {
+                    album_connection = ServerStatus::retrying;
+                    if (++album_failures >= 3) {
+                        album_failures = 0;
+                        bibi_wifi_try_next();
+                    }
                 }
             }
 
@@ -704,6 +708,8 @@ static void sync_task(void *) {
                 }
                 if (!ok) vTaskDelay(pdMS_TO_TICKS(1000));
             }
+        } else {
+            album_connection = ServerStatus::waiting;
         }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -716,6 +722,15 @@ void photo_sync_ui_init(void) {
     lv_obj_set_style_text_font(sync_badge, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(sync_badge, lv_color_hex(0x8A8591), 0);
     lv_obj_align(sync_badge, LV_ALIGN_BOTTOM_MID, 0, -42);
+    lv_timer_create([](lv_timer_t *) {
+        const auto state = album_connection.load();
+        const char *status = !bibi_wifi_ready() ? "Wi-Fi: connecting..." :
+                             state == ServerStatus::ready ? "BIBI online" :
+                             state == ServerStatus::retrying ? "Server: retrying..." :
+                             "Server: connecting...";
+        if (std::strcmp(lv_label_get_text(sync_badge), status) != 0)
+            lv_label_set_text(sync_badge, status);
+    }, 500, nullptr);
 
     photo_panel = lv_obj_create(screen);
     lv_obj_remove_style_all(photo_panel);
