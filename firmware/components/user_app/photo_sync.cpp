@@ -72,6 +72,8 @@ static lv_obj_t *photo_image = nullptr;
 static lv_obj_t *sync_badge = nullptr;
 static lv_image_dsc_t photo_dsc = {};
 static constexpr int32_t photo_closed_side = 2;
+static constexpr int32_t photo_border_only_side = 418;
+static constexpr int32_t photo_settle_start_side = 358;
 static int32_t photo_side = photo_closed_side;
 static int32_t photo_render_side = photo_closed_side;
 static uint16_t *photo_preview_pixels = nullptr;
@@ -86,6 +88,8 @@ static unsigned photo_frames;
 static int64_t photo_transition_started;
 static int64_t photo_resample_us;
 static int64_t photo_refresh_us;
+static int64_t photo_reveal_started;
+static unsigned photo_reveal_frames;
 
 /* d8c50000-7c63-4a74-9b2a-38f9b7452100 */
 static const ble_uuid128_t service_uuid = BLE_UUID128_INIT(
@@ -279,30 +283,70 @@ static lv_area_t photo_area(lv_obj_t *object, int32_t side) {
 static void draw_photo(lv_event_t *event) {
     if (!current_photo) return;
     const auto area = photo_area(photo_image, photo_render_side);
+    auto *layer = lv_event_get_layer(event);
     lv_draw_image_dsc_t image;
     lv_draw_image_dsc_init(&image);
-    image.src = photo_render_side == photo_full_side ? &photo_dsc : &photo_preview;
-    lv_draw_image(lv_event_get_layer(event), &image, &area);
+    if (photo_render_side < photo_border_only_side) {
+        image.src = &photo_preview;
+        lv_draw_image(layer, &image, &area);
+        return;
+    }
+
+    // The final few percent reveal the edge of the correctly positioned
+    // full-size photo. Pixels already on screen do not have to move again.
+    const auto previous_clip = layer->_clip_area;
+    layer->_clip_area = {LV_MAX(area.x1, previous_clip.x1), LV_MAX(area.y1, previous_clip.y1),
+                         LV_MIN(area.x2, previous_clip.x2), LV_MIN(area.y2, previous_clip.y2)};
+    if (layer->_clip_area.x1 <= layer->_clip_area.x2 && layer->_clip_area.y1 <= layer->_clip_area.y2) {
+        const auto full = photo_area(photo_image, photo_full_side);
+        image.src = &photo_dsc;
+        lv_draw_image(layer, &image, &full);
+    }
+    layer->_clip_area = previous_clip;
 }
 
-static void render_photo_at(int32_t side) {
+static void invalidate_photo_border(int32_t previous_side, int32_t side) {
+    if (previous_side == side) return;
+    const auto outer = photo_area(photo_image, LV_MAX(previous_side, side));
+    const auto inner = photo_area(photo_image, LV_MIN(previous_side, side));
+    const lv_area_t strips[] = {
+        {outer.x1, outer.y1, outer.x2, inner.y1 - 1},
+        {outer.x1, inner.y2 + 1, outer.x2, outer.y2},
+        {outer.x1, inner.y1, inner.x1 - 1, inner.y2},
+        {inner.x2 + 1, inner.y1, outer.x2, inner.y2}
+    };
+    for (const auto &strip : strips) lv_obj_invalidate_area(photo_image, &strip);
+}
+
+static int32_t ease_smooth(int32_t t) {
+    return t * t * (3072 - 2 * t) / (1024 * 1024);
+}
+
+static void render_photo_at(int32_t side, bool new_image = false) {
     if (!current_photo) return;
-    if (side != photo_full_side && !photo_preview_pixels) {
+    if (side < photo_border_only_side && !photo_preview_pixels) {
         photo_preview_pixels = static_cast<uint16_t *>(
             heap_caps_malloc(PHOTO_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     }
     if (!photo_preview_pixels) side = photo_full_side;
-    if (side != photo_full_side) {
-        // Render each size as a real, untransformed image, always sampling the entire photo.
+    const int32_t previous_side = photo_render_side;
+    if (side < photo_border_only_side) {
         lv_image_cache_drop(&photo_preview);
+        const int32_t blend = ease_smooth(LV_CLAMP(0, (side - photo_settle_start_side) * 1024 /
+                                   (photo_border_only_side - photo_settle_start_side), 1024));
+        const int32_t margin = (photo_full_side - side) * blend / 2048;
+        const int32_t span = photo_full_side - 2 * margin;
         uint16_t columns[photo_full_side];
         for (int32_t x = 0; x < side; ++x)
-            columns[x] = ((2 * x + 1) * photo_full_side) / (2 * side);
+            columns[x] = margin + ((2 * x + 1) * span) / (2 * side);
+        alignas(4) uint16_t source_row[photo_full_side];
+        alignas(4) uint16_t scaled_row[photo_full_side];
         const auto *source = reinterpret_cast<const uint16_t *>(photo_dsc.data);
         for (int32_t y = 0; y < side; ++y) {
-            const auto *row = source + (((2 * y + 1) * photo_full_side) / (2 * side)) * photo_full_side;
-            auto *dest = photo_preview_pixels + y * side;
-            for (int32_t x = 0; x < side; ++x) dest[x] = row[columns[x]];
+            const int32_t row = margin + ((2 * y + 1) * span) / (2 * side);
+            std::memcpy(source_row, source + row * photo_full_side, sizeof(source_row));
+            for (int32_t x = 0; x < side; ++x) scaled_row[x] = source_row[columns[x]];
+            std::memcpy(photo_preview_pixels + y * side, scaled_row, side * sizeof(uint16_t));
         }
         photo_preview.header = photo_dsc.header;
         photo_preview.header.w = side;
@@ -311,13 +355,17 @@ static void render_photo_at(int32_t side) {
         photo_preview.data_size = side * side * sizeof(uint16_t);
         photo_preview.data = reinterpret_cast<const uint8_t *>(photo_preview_pixels);
     }
-    const auto dirty = photo_area(photo_image, LV_MAX(photo_render_side, side));
     photo_render_side = side;
-    lv_obj_invalidate_area(photo_image, &dirty);
+    if (!new_image && previous_side >= photo_border_only_side && side >= photo_border_only_side) {
+        invalidate_photo_border(previous_side, side);
+    } else {
+        const auto dirty = photo_area(photo_image, LV_MAX(previous_side, side));
+        lv_obj_invalidate_area(photo_image, &dirty);
+    }
 }
 
 static bool set_photo_side(int32_t side) {
-    const int32_t even_side = side & ~1;
+    const int32_t even_side = side >= photo_border_only_side ? ((side - 2) & ~3) + 2 : side & ~1;
     if (even_side == photo_side) return false;
     photo_side = even_side;
     render_photo_at(photo_side);
@@ -334,10 +382,14 @@ static void finish_photo_transition() {
 
 static void photo_transition_tick(lv_timer_t *timer) {
     const int32_t t = (++photo_transition_step * 1024) / photo_transition_steps;
-    const int32_t eased = t * t * (3072 - 2 * t) / (1024 * 1024);
+    const int32_t eased = ease_smooth(t);
     const int32_t side = photo_start_side + (photo_target_side - photo_start_side) * eased / 1024;
     const auto frame_started = esp_timer_get_time();
     const bool changed = set_photo_side(side);
+    if (!photo_folding && changed && photo_side >= photo_border_only_side) {
+        if (!photo_reveal_started) photo_reveal_started = frame_started;
+        ++photo_reveal_frames;
+    }
     photo_resample_us += esp_timer_get_time() - frame_started;
     const bool done = photo_transition_step >= photo_transition_steps;
     const bool closing = photo_folding;
@@ -359,6 +411,10 @@ static void photo_transition_tick(lv_timer_t *timer) {
                  static_cast<long long>((esp_timer_get_time() - photo_transition_started) / 1000),
                  static_cast<long long>(photo_resample_us / 1000),
                  static_cast<long long>(photo_refresh_us / 1000));
+        if (photo_reveal_started) {
+            ESP_LOGI(TAG, "Photo finish: %u frames in %lld ms", photo_reveal_frames,
+                     static_cast<long long>((esp_timer_get_time() - photo_reveal_started) / 1000));
+        }
     }
 }
 
@@ -378,6 +434,8 @@ static void animate_photo(bool fold) {
     photo_frames = 0;
     photo_resample_us = 0;
     photo_refresh_us = 0;
+    photo_reveal_started = 0;
+    photo_reveal_frames = 0;
     photo_transition_started = esp_timer_get_time();
     lv_timer_reset(photo_transition_timer);
     lv_timer_resume(photo_transition_timer);
@@ -397,7 +455,7 @@ static void show_photo(PhotoFrame *frame) {
     photo_dsc.header.stride = photo_full_side * sizeof(uint16_t);
     photo_dsc.data_size = PHOTO_BYTES;
     photo_dsc.data = frame->pixels;
-    render_photo_at(photo_side);
+    render_photo_at(photo_side, true);
     lv_obj_set_hidden(sync_badge, true);
     lv_obj_set_hidden(photo_panel, false);
     lv_obj_move_foreground(photo_panel);
