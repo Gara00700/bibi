@@ -31,7 +31,7 @@
 static const char *TAG = "BIBI_SYNC";
 static constexpr char DEVICE_NAME[] = "BIBI-7K2P9";
 static constexpr char PHOTO_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/photo";
-static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album";
+static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album?display=1";
 static constexpr char PAIRING_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/pairing";
 static constexpr char RESET_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/reset";
 static constexpr char DEVICE_API_KEY[] = BIBI_DEVICE_API_KEY;
@@ -89,6 +89,9 @@ static uint16_t *photo_preview_pixels = nullptr;
 static lv_image_dsc_t photo_preview = {};
 static bool photo_folding = false;
 static lv_timer_t *photo_transition_timer = nullptr;
+static lv_timer_t *photo_dismiss_timer = nullptr;
+static uint32_t photo_display_seconds = 10;
+static bool auto_dismiss_photo = false;
 static int32_t photo_start_side;
 static int32_t photo_target_side;
 static int32_t photo_transition_step;
@@ -339,14 +342,23 @@ static bool poll_pairing() {
     return true;
 }
 
-static bool read_album(uint64_t *versions, size_t &count) {
-    char list[ALBUM_CAPACITY * 21 + 1] = {};
+static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds) {
+    char list[ALBUM_CAPACITY * 21 + sizeof("SHOW 60\n")] = {};
     size_t received;
     count = 0;
     if (!read_bytes(ALBUM_URL, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received)) {
         return false;
     }
-    for (char *line = list; *line && count < ALBUM_CAPACITY;) {
+    char *line = list;
+    if (std::strncmp(line, "SHOW ", 5) == 0) {
+        char *end;
+        const unsigned long duration = std::strtoul(line + 5, &end, 10);
+        if (*end != '\n' || (duration != 5 && duration != 10 && duration != 30 && duration != 60))
+            return false;
+        seconds = duration;
+        line = end + 1;
+    }
+    for (; *line && count < ALBUM_CAPACITY;) {
         char *end;
         const uint64_t version = std::strtoull(line, &end, 10);
         if (end == line || *end != '\n' || !version ||
@@ -354,7 +366,7 @@ static bool read_album(uint64_t *versions, size_t &count) {
         versions[count++] = version;
         line = end + 1;
     }
-    return true;
+    return !*line;
 }
 
 static lv_area_t photo_area(lv_obj_t *object, int32_t side) {
@@ -410,10 +422,11 @@ static int32_t ease_smooth(int32_t t) {
 static void render_photo_at(int32_t side, bool new_image = false) {
     if (!current_photo) return;
     if (side < photo_border_only_side && !photo_preview_pixels) {
+        constexpr size_t preview_side = photo_border_only_side - 1;
         photo_preview_pixels = static_cast<uint16_t *>(
-            heap_caps_malloc(PHOTO_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            heap_caps_malloc(preview_side * preview_side * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!photo_preview_pixels) side = photo_full_side;
     }
-    if (!photo_preview_pixels) side = photo_full_side;
     const int32_t previous_side = photo_render_side;
     if (side < photo_border_only_side) {
         lv_image_cache_drop(&photo_preview);
@@ -457,8 +470,33 @@ static bool set_photo_side(int32_t side) {
     return true;
 }
 
+static void release_photo_preview() {
+    if (!photo_preview_pixels) return;
+    lv_image_cache_drop(&photo_preview);
+    heap_caps_free(photo_preview_pixels);
+    photo_preview_pixels = nullptr;
+    photo_preview.data = nullptr;
+}
+
+static void cancel_photo_dismiss() {
+    auto_dismiss_photo = false;
+    if (photo_dismiss_timer) lv_timer_pause(photo_dismiss_timer);
+}
+
+static void start_photo_dismiss() {
+    if (auto_dismiss_photo && photo_dismiss_timer) {
+        lv_timer_set_period(photo_dismiss_timer, photo_display_seconds * 1000);
+        lv_timer_reset(photo_dismiss_timer);
+        lv_timer_resume(photo_dismiss_timer);
+    }
+}
+
 static void finish_photo_transition() {
-    if (!photo_folding) return;
+    release_photo_preview();
+    if (!photo_folding) {
+        start_photo_dismiss();
+        return;
+    }
     photo_folding = false;
     lv_obj_set_hidden(photo_panel, true);
     lv_obj_set_hidden(sync_badge, false);
@@ -505,6 +543,7 @@ static void photo_transition_tick(lv_timer_t *timer) {
 }
 
 static void animate_photo(bool fold) {
+    if (fold) cancel_photo_dismiss();
     photo_folding = fold;
     photo_target_side = fold ? photo_closed_side : photo_full_side;
     if (photo_side == photo_target_side || !photo_transition_timer) {
@@ -529,9 +568,11 @@ static void animate_photo(bool fold) {
 
 // Gallery state is accessed under the LVGL lock. Only the sync task writes
 // into the spare buffer, which is never the on-screen or newest photo.
-static void show_photo(PhotoFrame *frame) {
+static void show_photo(PhotoFrame *frame, bool delivered = false) {
     if (!photo_panel || !frame) return;
     const bool unfold = !photo_sync_is_open() || photo_folding;
+    cancel_photo_dismiss();
+    auto_dismiss_photo = delivered;
     current_photo = frame;
     lv_image_cache_drop(&photo_dsc);
     photo_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -547,6 +588,7 @@ static void show_photo(PhotoFrame *frame) {
     lv_obj_move_foreground(photo_panel);
     bibi_photo_visibility_changed(true);
     if (unfold) animate_photo(false);
+    else if (photo_side == photo_full_side) start_photo_dismiss();
     ESP_LOGI(TAG, "Photo displayed: %llu", static_cast<unsigned long long>(frame->version));
 }
 
@@ -582,8 +624,10 @@ bool photo_pairing_request_reset(void) {
     album_count = 0;
     requested_photo = 0;
     lv_timer_pause(photo_transition_timer);
+    cancel_photo_dismiss();
     set_photo_side(photo_closed_side);
     lv_obj_set_hidden(photo_panel, true);
+    release_photo_preview();
     reset_pending.store(true);
     pairing_locked.store(true);
     return true;
@@ -591,6 +635,7 @@ bool photo_pairing_request_reset(void) {
 
 static void request_adjacent(bool newer) {
     if (!current_photo || photo_folding) return;
+    cancel_photo_dismiss();
     const uint64_t from = requested_photo ? requested_photo : current_photo->version;
     uint64_t adjacent = 0;
     for (size_t i = 0; i < album_count; ++i) {
@@ -637,11 +682,13 @@ static void sync_task(void *) {
                 last_poll = now;
                 uint64_t versions[ALBUM_CAPACITY];
                 size_t count;
-                if (read_album(versions, count)) {
+                uint32_t seconds = 0;
+                if (read_album(versions, count, seconds)) {
                     album_connection = ServerStatus::ready;
                     album_failures = 0;
                     if (lvgl_lock(1000)) {
                         if (!photo_pairing_locked()) {
+                            if (seconds) photo_display_seconds = seconds;
                             album_count = count;
                             std::memcpy(album, versions, count * sizeof(versions[0]));
                         }
@@ -695,7 +742,7 @@ static void sync_task(void *) {
                             const bool new_delivery = latest_photo != nullptr;
                             latest_photo = spare;
                             requested_photo = 0;
-                            show_photo(spare);
+                            show_photo(spare, true);
                             if (new_delivery) haptics_pulse();
                         } else if (photo_sync_is_open() && requested_photo == version) {
                             requested_photo = 0;
@@ -757,6 +804,11 @@ void photo_sync_ui_init(void) {
     lv_obj_set_hidden(photo_panel, true);
     photo_transition_timer = lv_timer_create(photo_transition_tick, 22, nullptr);
     if (photo_transition_timer) lv_timer_pause(photo_transition_timer);
+    photo_dismiss_timer = lv_timer_create([](lv_timer_t *) {
+        if (photo_sync_is_open()) animate_photo(true);
+        else cancel_photo_dismiss();
+    }, 10000, nullptr);
+    if (photo_dismiss_timer) lv_timer_pause(photo_dismiss_timer);
 }
 
 void photo_sync_init(void) {

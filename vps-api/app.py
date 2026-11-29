@@ -116,7 +116,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def status(self):
         versions = active_album()
-        payload = {"ok": True, "code": DEVICE_CODE, "hasPhoto": bool(versions)}
+        payload = {"ok": True, "code": DEVICE_CODE, "hasPhoto": bool(versions),
+                   "photoDisplaySeconds": ACCOUNTS.photo_seconds(DEVICE_CODE)}
         if versions:
             payload.update(version=str(versions[-1]), bytes=PHOTO_BYTES)
         self.json_response(200, payload)
@@ -164,6 +165,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self.can_read_device():
                 return
             body = "".join(f"{version}\n" for version in active_album()[-ALBUM_WINDOW:])
+            if urlparse(self.path).query == "display=1":
+                body = f"SHOW {ACCOUNTS.photo_seconds(DEVICE_CODE)}\n" + body
             self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
             return
         photo_prefix = f"/api/devices/{DEVICE_CODE}/photo/"
@@ -227,6 +230,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/app-api/register", "/app-api/login", "/app-api/pair"):
             self.account_action(path)
             return
+        if path == f"/app-api/devices/{DEVICE_CODE}/display":
+            self.set_display()
+            return
         if path != f"/app-api/devices/{DEVICE_CODE}/photo":
             self.error(404, "not_found")
             return
@@ -256,6 +262,23 @@ class Handler(BaseHTTPRequestHandler):
                 return
             version = save_photo(body)
         self.json_response(200, {"ok": True, "version": str(version), "bytes": PHOTO_BYTES})
+
+    def set_display(self):
+        user = ACCOUNTS.session_user(self.session_token())
+        if not user:
+            self.error(403, "pairing_required")
+            return
+        data = self.read_json()
+        seconds = data.get("photoDisplaySeconds") if data else None
+        with ALBUM_LOCK:
+            if user["id"] != ACCOUNTS.owner(DEVICE_CODE):
+                self.error(403, "pairing_required")
+                return
+            if type(seconds) is not int or seconds not in (5, 10, 30, 60):
+                self.error(400, "invalid_duration")
+                return
+            ACCOUNTS.set_photo_seconds(DEVICE_CODE, user["id"], seconds)
+        self.json_response(200, {"ok": True, "photoDisplaySeconds": seconds})
 
     def reset_device(self):
         if not self.authorized_device():
@@ -309,6 +332,9 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     ALBUM_DIR.mkdir(parents=True, exist_ok=True)
+    for incomplete in ALBUM_DIR.glob(".incoming-*"):
+        if incomplete.is_file():
+            incomplete.unlink(missing_ok=True)
     import_latest()
     ACCOUNTS.initialize()
     server = ThreadingHTTPServer(("127.0.0.1", 8787), Handler)

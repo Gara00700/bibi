@@ -14,6 +14,7 @@ SESSION_TTL = 30 * 24 * 60 * 60
 PAIR_TTL = 10 * 60
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 COOKIE_NAME = "__Host-bibi"
+DEFAULT_PHOTO_SECONDS = 10
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 
@@ -62,6 +63,12 @@ class Accounts:
                     token TEXT NOT NULL,
                     cutoff TEXT NOT NULL,
                     UNIQUE(device, token)
+                );
+                CREATE TABLE IF NOT EXISTS device_display_settings (
+                    device TEXT NOT NULL,
+                    owner INTEGER NOT NULL REFERENCES users(id),
+                    photo_seconds INTEGER NOT NULL CHECK (photo_seconds IN (5, 10, 30, 60)),
+                    PRIMARY KEY(device, owner)
                 );
             """)
 
@@ -137,6 +144,21 @@ class Accounts:
                 SELECT cutoff FROM ownership_resets WHERE device=? ORDER BY rowid DESC LIMIT 1
             """, (device,)).fetchone()
         return int(row["cutoff"]) if row else 0
+
+    def photo_seconds(self, device):
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT s.photo_seconds FROM device_display_settings AS s
+                JOIN devices AS d ON d.code=s.device AND d.owner=s.owner WHERE d.code=?
+            """, (device,)).fetchone()
+        return row["photo_seconds"] if row else DEFAULT_PHOTO_SECONDS
+
+    def set_photo_seconds(self, device, owner, seconds):
+        with self.connect() as db:
+            db.execute("""
+                INSERT INTO device_display_settings(device,owner,photo_seconds) VALUES (?,?,?)
+                ON CONFLICT(device,owner) DO UPDATE SET photo_seconds=excluded.photo_seconds
+            """, (device, owner, seconds))
 
     def reset_owner(self, device, token, cutoff):
         with self.connect() as db:

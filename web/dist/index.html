@@ -91,6 +91,16 @@
             <div><span>Wi‑Fi</span><strong>Home ♥</strong></div>
             <div><span>Память</span><strong>7 моментов</strong></div>
           </div>
+          <div class="photo-display-setting">
+            <label for="photoDisplaySeconds">Показ нового фото</label>
+            <select id="photoDisplaySeconds" aria-describedby="photoDisplayStatus" disabled>
+              <option value="5">5 секунд</option>
+              <option value="10" selected>10 секунд</option>
+              <option value="30">30 секунд</option>
+              <option value="60">1 минута</option>
+            </select>
+            <p id="photoDisplayStatus" role="status">Фото из галереи можно смотреть без таймера.</p>
+          </div>
           <button class="wide-button" id="testDelivery">Проверить доставку фото</button>
           <button class="wide-button bluetooth-button" id="wifiSetupButton">Настроить Wi‑Fi через Bluetooth</button>
           <button class="ghost-button" id="signOutButton">Выйти из аккаунта</button>

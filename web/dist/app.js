@@ -218,13 +218,14 @@ $('#photoInput').addEventListener('change', event => {
 });
 
 $('#sendPhoto').addEventListener('click', async () => {
-  if (!state.photo) return;
+  const photo = state.photo;
+  if (!photo) return;
   const sendButton = $('#sendPhoto');
   sendButton.disabled = true;
   sendButton.textContent = 'Отправляем на BIBI…';
 
   try {
-    const rgb565 = await photoToRgb565(state.photo);
+    const rgb565 = await photoToRgb565(photo);
     const response = await fetch(`/app-api/devices/${DEVICE_CODE}/photo`, {
       method: 'POST',
       headers: {
@@ -244,10 +245,10 @@ $('#sendPhoto').addEventListener('click', async () => {
   }
 
   const device = $('#deviceScreen');
-  $('#devicePhoto').src = state.photo;
+  $('#devicePhoto').src = photo;
   device.classList.add('has-photo');
   const hero = $('#heroMoment .placeholder-photo');
-  hero.style.background = `center/cover url("${state.photo}")`;
+  hero.style.background = `center/cover url("${photo}")`;
   hero.innerHTML = '';
   state.mood = Math.min(100, state.mood + 12);
   state.bond += 3;
@@ -261,8 +262,48 @@ $('#sendPhoto').addEventListener('click', async () => {
   setScreen('device');
   toast('Фото сохранено на сервере для BIBI ❤');
   setTimeout(() => petEmotion('happy', 'Новый момент от вас двоих!'), 500);
-  sendButton.disabled = false;
+  if (state.photo === photo) {
+    state.photo = null;
+    $('#photoInput').value = '';
+    $('#photoPreview').removeAttribute('src');
+    $('#photoDrop').classList.remove('loaded');
+  }
+  sendButton.disabled = !state.photo;
   sendButton.textContent = 'Отправить на BIBI';
+});
+
+const photoDisplay = $('#photoDisplaySeconds');
+const photoDisplayStatus = $('#photoDisplayStatus');
+const deviceApi = `devices/${DEVICE_CODE}`;
+let savedPhotoSeconds = photoDisplay.value;
+
+async function loadPhotoDisplay() {
+  photoDisplay.disabled = true;
+  try {
+    const result = await accountRequest(`${deviceApi}/status`);
+    savedPhotoSeconds = String(result.photoDisplaySeconds);
+    photoDisplay.value = savedPhotoSeconds;
+    photoDisplayStatus.textContent = 'Фото из галереи можно смотреть без таймера.';
+  } catch (_) {
+    photoDisplayStatus.textContent = 'Не удалось загрузить настройку. Её можно выбрать заново.';
+  } finally {
+    photoDisplay.disabled = false;
+  }
+}
+
+photoDisplay.addEventListener('change', async () => {
+  photoDisplay.disabled = true;
+  photoDisplayStatus.textContent = 'Сохраняем…';
+  try {
+    const result = await accountRequest(`${deviceApi}/display`, { photoDisplaySeconds: Number(photoDisplay.value) });
+    savedPhotoSeconds = String(result.photoDisplaySeconds);
+    photoDisplayStatus.textContent = 'Сохранено. Применится к следующему фото.';
+  } catch (_) {
+    photoDisplay.value = savedPhotoSeconds;
+    photoDisplayStatus.textContent = 'Не удалось сохранить. Попробуй ещё раз.';
+  } finally {
+    photoDisplay.disabled = false;
+  }
 });
 
 $('#testDelivery').addEventListener('click', async () => {
@@ -360,6 +401,7 @@ function openBibi() {
   workspace.inert = false;
   $('#profileButton').textContent = authenticatedName.slice(0, 1).toUpperCase() || 'Б';
   setScreen('device');
+  loadPhotoDisplay();
 }
 
 async function accountRequest(path, data) {
