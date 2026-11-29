@@ -178,14 +178,23 @@ $('#wifiForm').addEventListener('submit', async event => {
 });
 
 $('#photoInput').addEventListener('change', event => {
-  const file = event.target.files[0];
+  const input = event.currentTarget;
+  const file = input.files[0];
   if (!file) return;
+  state.photo = null;
+  $('#sendPhoto').disabled = true;
+  $('#photoPreview').removeAttribute('src');
+  $('#photoDrop').classList.remove('loaded');
   const reader = new FileReader();
   reader.addEventListener('load', () => {
+    if (input.files[0] !== file) return;
     state.photo = reader.result;
     $('#photoPreview').src = state.photo;
     $('#photoDrop').classList.add('loaded');
     $('#sendPhoto').disabled = false;
+  });
+  reader.addEventListener('error', () => {
+    if (input.files[0] === file) toast('Не удалось прочитать фото');
   });
   reader.readAsDataURL(file);
 });
@@ -284,7 +293,8 @@ $('#testDelivery').addEventListener('click', async () => {
       cache: 'no-store',
     });
     const status = await response.json();
-    if (!response.ok || !status.hasPhoto) {
+    if (!response.ok) throw new Error('status');
+    if (!status.hasPhoto) {
       toast('На сервере пока нет фотографии');
       return;
     }
@@ -308,7 +318,8 @@ const momentPhoto = $('#momentPhoto');
 let moments = [];
 let selectedMoment;
 let renderedMoment;
-let wantedMoment;
+let momentDownload;
+let momentsRequest = 0;
 
 function dateForMoment(version) {
   return momentDate.format(Number(BigInt(version) / 1000000n));
@@ -327,24 +338,30 @@ async function showMoment(photo) {
   $('#replyPhoto').hidden = photo.locked;
   $$('.moment-entry').forEach(button => button.setAttribute('aria-pressed', button.dataset.version === photo.version));
   if (photo.locked) {
+    momentDownload?.controller.abort();
+    momentDownload = null;
     momentPhoto.hidden = true;
     $('#momentStatus').textContent = '';
     return;
   }
   if (renderedMoment === photo.version) {
+    momentDownload?.controller.abort();
+    momentDownload = null;
     momentPhoto.hidden = false;
     $('#momentStatus').textContent = '';
-    wantedMoment = undefined;
     return;
   }
-  if (wantedMoment === photo.version) return;
-  wantedMoment = photo.version;
+  if (momentDownload?.version === photo.version) return;
+  momentDownload?.controller.abort();
+  const controller = new AbortController();
+  momentDownload = {version: photo.version, controller};
   momentPhoto.hidden = true;
   try {
-    const response = await fetch(`/app-api/${deviceApi}/photo/${photo.version}`);
+    const response = await fetch(`/app-api/${deviceApi}/photo/${photo.version}`, {signal: controller.signal});
     if (!response.ok) throw new Error('photo');
     const bytes = new DataView(await response.arrayBuffer());
-    if (selectedMoment !== photo.version) return;
+    if (controller.signal.aborted || selectedMoment !== photo.version) return;
+    if (bytes.byteLength !== DEVICE_IMAGE_SIZE * DEVICE_IMAGE_SIZE * 2) throw new Error('size');
     const ctx = momentPhoto.getContext('2d');
     const pixels = ctx.createImageData(DEVICE_IMAGE_SIZE, DEVICE_IMAGE_SIZE);
     for (let i = 0; i < pixels.data.length; i += 4) {
@@ -359,21 +376,26 @@ async function showMoment(photo) {
     momentPhoto.hidden = false;
     $('#momentStatus').textContent = '';
   } catch (_) {
-    if (selectedMoment === photo.version) $('#momentStatus').textContent = 'Не удалось загрузить фото.';
+    if (!controller.signal.aborted && selectedMoment === photo.version)
+      $('#momentStatus').textContent = 'Не удалось загрузить фото.';
   } finally {
-    if (wantedMoment === photo.version) wantedMoment = undefined;
+    if (momentDownload?.controller === controller) momentDownload = null;
   }
 }
 
 async function loadMoments() {
+  const requestId = ++momentsRequest;
   try {
     const { photos } = await accountRequest(`${deviceApi}/moments`);
+    if (requestId !== momentsRequest) return;
     const unchanged = photos.length === moments.length &&
       photos.every((photo, i) => photo.version === moments[i].version &&
         photo.reaction === moments[i].reaction && photo.locked === moments[i].locked &&
         photo.delivered === moments[i].delivered);
     moments = photos;
     if (!moments.length) {
+      momentDownload?.controller.abort();
+      momentDownload = null;
       $('#heroMoment').hidden = true;
       $('#momentStatus').textContent = 'Здесь появятся ваши фото и реакции.';
       $('#momentGrid').replaceChildren();
@@ -391,7 +413,8 @@ async function loadMoments() {
     }));
     showMoment(moments.find(photo => photo.version === selectedMoment) || moments[0]);
   } catch (_) {
-    $('#momentStatus').textContent = 'Не удалось загрузить моменты. Попробуем снова.';
+    if (requestId === momentsRequest)
+      $('#momentStatus').textContent = 'Не удалось загрузить моменты. Попробуем снова.';
   }
 }
 
@@ -407,8 +430,13 @@ function renderCare(care) {
     : `Сегодня: заботились ${care.people} из 2 · угощений ${care.feed} · игр ${care.play}`;
 }
 
+let togetherRequest = 0;
+let renderedDatesKey;
 function renderDates(dates) {
   const dateLabel = new Intl.DateTimeFormat('ru', {dateStyle: 'medium'});
+  const key = JSON.stringify([dateLabel.format(Date.now()), dates]);
+  if (key === renderedDatesKey) return;
+  renderedDatesKey = key;
   $('#coupleDates').replaceChildren(...dates.map(date => {
     const row = document.createElement('li');
     const text = document.createElement('span');
@@ -421,7 +449,7 @@ function renderDates(dates) {
     remove.className = 'text-button';
     remove.textContent = 'Удалить';
     remove.addEventListener('click', async () => {
-      try { renderDates((await accountRequest(`${deviceApi}/together`, {action: 'remove_date', id: date.id})).dates); }
+      try { renderDates((await changeTogether({action: 'remove_date', id: date.id})).dates); }
       catch (_) { toast('Не удалось удалить дату'); }
     });
     row.append(text, remove);
@@ -430,26 +458,39 @@ function renderDates(dates) {
 }
 
 async function loadTogether() {
+  const requestId = ++togetherRequest;
   try {
     const { care, dates } = await accountRequest(`${deviceApi}/together`);
+    if (togetherRequest !== requestId) return;
     renderCare(care);
     renderDates(dates);
     const { photos } = await accountRequest(`${deviceApi}/moments`);
+    if (togetherRequest !== requestId) return;
     const select = $('#datePhoto');
+    const unlocked = photos.filter(photo => !photo.locked);
+    if (select.options.length === unlocked.length + 1 &&
+        unlocked.every((photo, i) => select.options[i + 1].value === photo.version)) return;
     const selected = select.value;
-    select.replaceChildren(new Option('Без фото', ''), ...photos.filter(photo => !photo.locked)
+    select.replaceChildren(new Option('Без фото', ''), ...unlocked
       .map(photo => new Option(dateForMoment(photo.version), photo.version)));
     if ([...select.options].some(option => option.value === selected)) select.value = selected;
   } catch (_) {
-    $('#dogCareStatus').textContent = 'Не удалось обновить состояние питомца';
+    if (togetherRequest === requestId)
+      $('#dogCareStatus').textContent = 'Не удалось обновить состояние питомца';
   }
+}
+
+async function changeTogether(data) {
+  const response = await accountRequest(`${deviceApi}/together`, data);
+  ++togetherRequest;
+  return response;
 }
 
 $$('[data-care], #thinkingOfYou').forEach(button => button.addEventListener('click', async () => {
   const action = button.dataset.care || 'heart';
   button.disabled = true;
   try {
-    const response = await accountRequest(`${deviceApi}/together`, {action});
+    const response = await changeTogether({action});
     if (response.care) {
       renderCare(response.care);
       petEmotion('happy', action === 'feed' ? 'Спасибо за угощение!' : 'Поиграем ещё?');
@@ -470,7 +511,7 @@ $('#dateForm').addEventListener('submit', async event => {
   const button = $('button', form);
   button.disabled = true;
   try {
-    const response = await accountRequest(`${deviceApi}/together`, {
+    const response = await changeTogether({
       action: 'date', title: $('#dateTitle').value, starts, photo: $('#datePhoto').value,
     });
     renderDates(response.dates);

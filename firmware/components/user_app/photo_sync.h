@@ -16,4 +16,5 @@ bool bibi_pairing_code_changed(const char *code);
 bool bibi_pairing_confirmed(void);
 void bibi_couple_status(unsigned surprises, int days);
 bool bibi_couple_notify(const char *kind);
+bool bibi_photo_auto_ready();
 

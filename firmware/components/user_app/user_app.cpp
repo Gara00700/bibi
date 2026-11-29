@@ -1251,9 +1251,13 @@ void bibi_couple_status(unsigned surprises, int days) {
     lv_obj_align(couple_status_label, LV_ALIGN_CENTER, surprises ? 12 : 0, 145);
 }
 
+bool bibi_photo_auto_ready() {
+    return couple_notice && !settings_open && !wifi_setup_open && !wifi_startup_wait &&
+           !pairing_open && !reset_open && !photo_sync_is_open() && lv_obj_is_hidden(couple_notice);
+}
+
 bool bibi_couple_notify(const char *kind) {
-    if (!couple_notice_timer || settings_open || wifi_setup_open || wifi_startup_wait ||
-        pairing_open || reset_open || photo_sync_is_open() || !lv_obj_is_hidden(couple_notice)) return false;
+    if (!couple_notice_timer || !bibi_photo_auto_ready()) return false;
     const bool dog = std::strcmp(kind, "dog") == 0;
     const bool heart = std::strcmp(kind, "heart") == 0;
     lv_label_set_text(couple_notice_title, dog ? "Пёс рад вам обоим!" :

@@ -3,6 +3,7 @@ import hmac
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -70,8 +71,12 @@ def import_latest() -> None:
         os.link(PHOTO_PATH, destination)
 
 
-def save_photo(body: bytes) -> int:
+def save_photo(body: bytes, reply=None, unlock_at=0) -> int:
     floor = max(max(album_versions(), default=0), ACCOUNTS.album_cutoff(DEVICE_CODE))
+    with ACCOUNTS.connect() as db:
+        last = db.execute("SELECT version FROM moment_details ORDER BY length(version) DESC, version DESC LIMIT 1").fetchone()
+    if last:
+        floor = max(floor, int(last[0]))
     version = max(time.time_ns(), floor + 1)
     fd, temp_name = tempfile.mkstemp(prefix=".incoming-", dir=ALBUM_DIR)
     try:
@@ -79,14 +84,23 @@ def save_photo(body: bytes) -> int:
             stream.write(body)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temp_name, ALBUM_DIR / f"{version}.rgb565")
+        with ACCOUNTS.connect() as db:
+            # Publish metadata before the file. Even if the process stops
+            # between the two, a surprise cannot be exposed as an ordinary photo.
+            db.execute("INSERT INTO moment_details(version,reply_to,unlock_at) VALUES (?,?,?)",
+                       (str(version), reply, unlock_at))
+            try:
+                os.replace(temp_name, ALBUM_DIR / f"{version}.rgb565")
+            except OSError:
+                db.execute("DELETE FROM moment_details WHERE version=?", (str(version),))
+                raise
     finally:
         Path(temp_name).unlink(missing_ok=True)
     return version
 
 
 def same_secret(value: str | None, expected: str) -> bool:
-    return bool(value) and hmac.compare_digest(value, expected)
+    return bool(value) and value.isascii() and hmac.compare_digest(value, expected)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -186,14 +200,19 @@ class Handler(BaseHTTPRequestHandler):
             if not self.can_read_device():
                 return
             DEVICE_HEARTBEAT = time.monotonic()
-            body = "".join(f"{version}\n" for version in active_album()[-ALBUM_WINDOW:])
+            album = active_album()
+            body = "".join(f"{version}\n" for version in album[-ALBUM_WINDOW:])
             query = urlparse(self.path).query
-            if query in ("display=1", "display=2"):
+            if query in ("display=1", "display=2", "display=3"):
                 body = f"SHOW {ACCOUNTS.photo_seconds(DEVICE_CODE)}\n" + body
-            if query == "display=2":
+            if query in ("display=2", "display=3"):
                 cutoff = str(ACCOUNTS.album_cutoff(DEVICE_CODE))
+                available = {str(version) for version in album}
+                present = {str(version) for version in album_versions()}
                 with ACCOUNTS.connect() as db:
-                    pending, count, days = couple.device_state(db, DEVICE_CODE, cutoff)
+                    pending, count, days = couple.device_state(db, DEVICE_CODE, cutoff, available, present)
+                    if query == "display=3":
+                        body = f"NEXT {couple.next_delivery(db, available)}\n" + body
                 if pending:
                     event = f'{pending["id"]} {pending["kind"]} {pending["photo"] or 0}'
                 else:
@@ -360,28 +379,26 @@ class Handler(BaseHTTPRequestHandler):
             if unlock_at and not now < unlock_at <= now + 366 * 86400:
                 self.error(400, "invalid_moment")
                 return
-            version = save_photo(body)
             try:
-                with ACCOUNTS.connect() as db:
-                    db.execute("INSERT INTO moment_details(version,reply_to,unlock_at) VALUES (?,?,?)",
-                               (str(version), reply, unlock_at))
-            except Exception:
-                (ALBUM_DIR / f"{version}.rgb565").unlink(missing_ok=True)
-                raise
+                version = save_photo(body, reply, unlock_at)
+            except (OSError, sqlite3.Error) as error:
+                self.log_error("Could not store the uploaded photo (%s)", type(error).__name__)
+                self.error(503, "storage_error")
+                return
         self.json_response(200, {"ok": True, "version": str(version), "bytes": PHOTO_BYTES})
 
     def acknowledge(self, kind, value):
         with ALBUM_LOCK:
             if not self.can_read_device():
                 return
-            if not re.fullmatch(r"[1-9][0-9]{0,19}", value) or (kind == "delivered" and not self.photo_exists(value)):
+            if not re.fullmatch(r"[1-9][0-9]{0,19}", value):
                 self.error(400, "invalid_ack")
                 return
             with ACCOUNTS.connect() as db:
                 if kind == "seen":
                     db.execute("DELETE FROM device_events WHERE device=? AND CAST(id AS TEXT)=?",
                                (DEVICE_CODE, value))
-                else:
+                elif self.photo_exists(value):
                     db.execute("""
                         INSERT INTO moment_details(version,delivered_at) VALUES (?,?)
                         ON CONFLICT(version) DO UPDATE SET delivered_at=COALESCE(delivered_at,excluded.delivered_at)
@@ -413,6 +430,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "date":
                     title, starts, photo = data.get("title"), data.get("starts"), data.get("photo")
                     if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 38
+                            or any(0xD800 <= ord(c) <= 0xDFFF for c in title)
                             or type(starts) is not int or not int(time.time()) - 86400 < starts < time.time() + 3650 * 86400
                             or (photo and not self.photo_exists(photo)) or len(couple.dates(db, DEVICE_CODE)) >= 8):
                         self.error(400, "invalid_date")
@@ -421,7 +439,13 @@ class Handler(BaseHTTPRequestHandler):
                                (DEVICE_CODE, title.strip(), starts, photo or None))
                     result = {"dates": couple.dates(db, DEVICE_CODE)}
                 elif action == "remove_date" and type(data.get("id")) is int:
+                    if not 0 < data["id"] < 2**63:
+                        self.error(400, "invalid_date")
+                        return
+                    db.execute("BEGIN IMMEDIATE")
                     db.execute("DELETE FROM couple_dates WHERE device=? AND id=?", (DEVICE_CODE, data["id"]))
+                    db.execute("DELETE FROM device_events WHERE device=? AND date_id=?", (DEVICE_CODE, data["id"]))
+                    db.execute("COMMIT")
                     result = {"dates": couple.dates(db, DEVICE_CODE)}
                 else:
                     self.error(400, "invalid_action")

@@ -19,14 +19,33 @@ def initialize(db):
         );
         CREATE TABLE IF NOT EXISTS device_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, kind TEXT NOT NULL,
-            photo TEXT, seen INTEGER NOT NULL DEFAULT 0
+            photo TEXT, seen INTEGER NOT NULL DEFAULT 0, date_id INTEGER
         );
         CREATE INDEX IF NOT EXISTS pending_device_events ON device_events(device, seen, id);
     """)
+    if not any(row["name"] == "date_id" for row in db.execute("PRAGMA table_info(device_events)")):
+        db.execute("ALTER TABLE device_events ADD COLUMN date_id INTEGER")
+        db.execute("""
+            UPDATE device_events AS e SET date_id=(
+                SELECT CASE WHEN COUNT(*)=1 THEN MIN(d.id) END FROM couple_dates AS d
+                WHERE d.device=e.device AND d.photo IS e.photo AND d.announced=1
+            ) WHERE e.kind='date'
+        """)
 
 
-def event(db, device, kind, photo=None):
-    db.execute("INSERT INTO device_events(device,kind,photo) VALUES (?,?,?)", (device, kind, photo))
+def event(db, device, kind, photo=None, date_id=None):
+    db.execute("INSERT INTO device_events(device,kind,photo,date_id) VALUES (?,?,?,?)",
+               (device, kind, photo, date_id))
+
+
+def next_delivery(db, available):
+    for row in db.execute("""
+        SELECT version FROM moment_details WHERE delivered_at IS NULL AND unlock_at=0
+        ORDER BY length(version), version
+    """):
+        if row["version"] in available:
+            return row["version"]
+    return "0"
 
 
 def care(db, device, actor, kind, day):
@@ -61,7 +80,7 @@ def dates(db, device):
     )]
 
 
-def device_state(db, device, cutoff):
+def device_state(db, device, cutoff, available, present):
     now = int(time.time())
     db.execute("BEGIN IMMEDIATE")
     unlocked = db.execute("""
@@ -70,20 +89,30 @@ def device_state(db, device, cutoff):
         ORDER BY unlock_at
     """, (now, cutoff, cutoff, cutoff)).fetchall()
     for photo in unlocked:
-        event(db, device, "surprise", photo["version"])
+        if photo["version"] in available:
+            event(db, device, "surprise", photo["version"])
         db.execute("UPDATE moment_details SET announced=1 WHERE version=?", (photo["version"],))
     for date in db.execute("""
         SELECT id,photo FROM couple_dates WHERE device=? AND announced=0 AND starts BETWEEN ? AND ?
     """, (device, now - 86400 + 1, now)).fetchall():
-        event(db, device, "date", date["photo"])
+        event(db, device, "date", date["photo"] if date["photo"] in available else None, date["id"])
         db.execute("UPDATE couple_dates SET announced=1 WHERE id=?", (date["id"],))
-    pending = db.execute(
-        "SELECT id,kind,photo FROM device_events WHERE device=? AND seen=0 ORDER BY id LIMIT 1", (device,)
-    ).fetchone()
-    scheduled = db.execute("""
-        SELECT COUNT(*) FROM moment_details WHERE unlock_at>?
+    pending = None
+    for row in db.execute(
+        "SELECT id,kind,photo FROM device_events WHERE device=? AND seen=0 ORDER BY id", (device,)
+    ).fetchall():
+        pending = dict(row)
+        if pending["photo"] and pending["photo"] not in available:
+            if pending["kind"] == "surprise":
+                db.execute("DELETE FROM device_events WHERE id=?", (pending["id"],))
+                pending = None
+                continue
+            pending["photo"] = None
+        break
+    scheduled = sum(row["version"] in present for row in db.execute("""
+        SELECT version FROM moment_details WHERE unlock_at>?
         AND (length(version)>length(?) OR (length(version)=length(?) AND version>?))
-    """, (now, cutoff, cutoff, cutoff)).fetchone()[0]
+    """, (now, cutoff, cutoff, cutoff)))
     next_date = db.execute("""
         SELECT MIN(starts) FROM couple_dates WHERE device=? AND starts>?
     """, (device, now - 86400 + 1)).fetchone()[0]

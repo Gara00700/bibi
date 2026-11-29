@@ -34,7 +34,7 @@
 static const char *TAG = "BIBI_SYNC";
 static constexpr char DEVICE_NAME[] = "BIBI-7K2P9";
 static constexpr char PHOTO_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/photo";
-static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album?display=2";
+static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album?display=3";
 static constexpr char DEVICE_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9";
 static constexpr char PAIRING_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/pairing";
 static constexpr char RESET_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/reset";
@@ -363,11 +363,12 @@ struct CoupleSummary {
     int days = -1;
     unsigned long long event = 0;
     unsigned long long photo = 0;
+    uint64_t next = 0;
     char kind[12] = {};
 };
 
 static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, CoupleSummary &summary) {
-    char list[ALBUM_CAPACITY * 21 + 100] = {};
+    char list[ALBUM_CAPACITY * 21 + 128] = {};
     size_t received;
     count = 0;
     if (!read_bytes(ALBUM_URL, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received)) {
@@ -380,6 +381,12 @@ static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, Cou
         *end = '\0';
         if (std::sscanf(line + 5, "%u %d %llu %11s %llu", &summary.surprises, &summary.days,
                         &summary.event, summary.kind, &summary.photo) != 5) return false;
+        line = end + 1;
+    }
+    if (std::strncmp(line, "NEXT ", 5) == 0) {
+        char *end;
+        summary.next = std::strtoull(line + 5, &end, 10);
+        if (end == line + 5 || *end != '\n') return false;
         line = end + 1;
     }
     if (std::strncmp(line, "SHOW ", 5) == 0) {
@@ -704,6 +711,7 @@ bool photo_pairing_request_reset(void) {
     set_photo_side(photo_closed_side);
     lv_obj_set_hidden(photo_panel, true);
     release_photo_preview();
+    bibi_couple_status(0, -1);
     reset_pending.store(true);
     pairing_locked.store(true);
     return true;
@@ -711,8 +719,6 @@ bool photo_pairing_request_reset(void) {
 
 static void request_adjacent(bool newer) {
     if (!current_photo || photo_folding) return;
-    cancel_photo_dismiss();
-    hide_reactions();
     last_gallery_swipe = lv_tick_get();
     const uint64_t from = requested_photo ? requested_photo : current_photo->version;
     uint64_t adjacent = 0;
@@ -724,6 +730,8 @@ static void request_adjacent(bool newer) {
         if (album[i] < from && !newer) adjacent = album[i];
     }
     if (!adjacent) return;
+    cancel_photo_dismiss();
+    hide_reactions();
     requested_photo = adjacent;
     for (auto &frame : buffers) {
         if (frame.version == adjacent) {
@@ -774,7 +782,10 @@ static void sync_task(void *) {
                     return read_bytes(url, reply, sizeof(reply), received, nullptr, true) &&
                            received == sizeof(reply) && std::memcmp(reply, "OK\n", sizeof(reply)) == 0;
                 };
-                if (ack("delivered", to_deliver)) to_deliver = 0;
+                if (ack("delivered", to_deliver)) {
+                    if (summary.next == to_deliver) summary.next = 0;
+                    to_deliver = 0;
+                }
                 if (summary.event && summary.event == seen) ack("seen", seen);
                 uint64_t versions[ALBUM_CAPACITY];
                 size_t count;
@@ -804,22 +815,25 @@ static void sync_task(void *) {
 
             PhotoFrame *spare = nullptr;
             uint64_t version = 0;
-            bool incoming = false;
-            bool special = false;
+            enum class Download { cache, incoming, event, manual };
+            Download purpose = Download::cache;
             if (lvgl_lock(1000)) {
                 const bool pending_event = summary.event && summary.event != seen;
-                if (pending_event && summary.photo && !photo_sync_is_open()) {
-                    version = summary.photo;
-                    special = true;
-                } else if (pending_event && !summary.photo && bibi_couple_notify(summary.kind)) {
-                    seen = summary.event;
-                }
-                if (!version && album_count && (!pending_event || summary.photo != album[album_count - 1]) &&
-                    (!latest_photo || album[album_count - 1] != latest_photo->version)) {
-                    version = album[album_count - 1];
-                    incoming = true;
-                } else if (!version) {
+                const bool may_show = !to_deliver && bibi_photo_auto_ready();
+                if (requested_photo && photo_sync_is_open()) {
                     version = requested_photo;
+                    purpose = Download::manual;
+                } else if (may_show && pending_event && summary.photo) {
+                    version = summary.photo;
+                    purpose = Download::event;
+                } else if (may_show && pending_event && !summary.photo && bibi_couple_notify(summary.kind)) {
+                    seen = summary.event;
+                } else if (may_show && summary.next) {
+                    version = summary.next;
+                    purpose = Download::incoming;
+                } else if (album_count && (!latest_photo || album[album_count - 1] != latest_photo->version)) {
+                    const uint64_t newest = album[album_count - 1];
+                    if (newest != summary.next && (!pending_event || newest != summary.photo)) version = newest;
                 }
                 if (version && photo_panel) {
                     for (auto &frame : buffers) {
@@ -846,24 +860,20 @@ static void sync_task(void *) {
                 if (lvgl_lock(1000)) {
                     if (ok && !photo_pairing_locked()) {
                         spare->version = version;
-                        if (special) {
-                            if (album_count && album[album_count - 1] == version) latest_photo = spare;
-                            requested_photo = 0;
-                            show_photo(spare, true);
-                            seen = summary.event;
-                            to_deliver = version;
-                        } else if (incoming) {
-                            const bool new_delivery = latest_photo != nullptr;
-                            latest_photo = spare;
-                            requested_photo = 0;
+                        if (album_count && album[album_count - 1] == version) latest_photo = spare;
+                        if ((purpose == Download::event || purpose == Download::incoming) &&
+                            bibi_photo_auto_ready()) {
                             show_photo(spare, true);
                             to_deliver = version;
-                            if (new_delivery) haptics_pulse();
-                        } else if (photo_sync_is_open() && requested_photo == version) {
+                            if (purpose == Download::event) seen = summary.event;
+                            haptics_pulse();
+                        } else if (purpose == Download::manual && photo_sync_is_open() &&
+                                   !photo_folding && requested_photo == version) {
                             requested_photo = 0;
                             show_photo(spare);
+                            if (!to_deliver) to_deliver = version;
                         }
-                    } else if (!incoming && requested_photo == version) {
+                    } else if (purpose == Download::manual && requested_photo == version) {
                         requested_photo = 0;
                     }
                     lvgl_unlock();
