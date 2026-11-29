@@ -2,7 +2,9 @@
 
 #include <cstddef>
 
-enum class BibiWifiSetup { waiting, connecting, checking, connected, bad_network, no_internet, save_failed };
+enum class BibiWifiSetup {
+    starting, waiting, connecting, checking, connected, bad_network, no_internet, save_failed
+};
 
 void bibi_wifi_init();
 bool bibi_wifi_ready();

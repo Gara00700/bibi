@@ -922,13 +922,14 @@ static void refresh_wifi_setup() {
     lv_obj_set_hidden(wifi_setup_qr_card, !show_qr);
     lv_label_set_text(wifi_setup_title, photo_pairing_locked() ? "1 / 2   Wi-Fi" : "Wi-Fi setup");
     lv_label_set_text(wifi_setup_instruction,
+        state == BibiWifiSetup::starting ? "Starting the setup network..." :
         state == BibiWifiSetup::connecting ? "Connecting to your network..." :
         state == BibiWifiSetup::checking ? "Checking internet..." :
         state == BibiWifiSetup::connected ? "Connected!" :
         state == BibiWifiSetup::bad_network ? "Check the Wi-Fi password" :
         state == BibiWifiSetup::no_internet ? "No internet. Try another network" :
         state == BibiWifiSetup::save_failed ? "Could not save. Try again" :
-        joined ? "Scan to choose your Wi-Fi" : "Scan to connect your phone");
+        joined ? "Open Wi-Fi login or scan again" : "Scan to connect your phone");
     lv_label_set_text(wifi_setup_label, !show_qr ? "" : joined ? "192.168.4.1" : "BIBI-Setup");
     lv_label_set_text(wifi_setup_hint, !show_qr ? "Follow the progress here" :
                       joined ? "Or open the address in your browser" : wifi_setup_password);

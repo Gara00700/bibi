@@ -18,6 +18,7 @@
 namespace {
 constexpr char tag[] = "BIBI_WIFI";
 constexpr char setup_ssid[] = "BIBI-Setup";
+constexpr char portal_url[] = "http://192.168.4.1/";
 constexpr TickType_t attempt_timeout = pdMS_TO_TICKS(12000);
 
 struct Profile {
@@ -55,6 +56,7 @@ void wifi_event(void *, esp_event_base_t base, int32_t id, void *) {
         online = true;
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
         phone_joined = true;
+        ESP_LOGI(tag, "Phone joined the setup access point");
     } else if (base == WIFI_EVENT && (id == WIFI_EVENT_AP_STADISCONNECTED || id == WIFI_EVENT_AP_STOP)) {
         phone_joined = false;
     }
@@ -185,14 +187,88 @@ bool decode_field(const char *input, char *out, size_t capacity) {
     return true;
 }
 
+esp_err_t redirect_to_setup(httpd_req_t *req) {
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", portal_url);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, "Open the BIBI Wi-Fi setup page");
+}
+
 esp_err_t form_page(httpd_req_t *req) {
+    char host[32];
+    if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK &&
+        std::strcmp(host, "192.168.4.1") != 0 && std::strcmp(host, "192.168.4.1:80") != 0)
+        return redirect_to_setup(req);
+    ESP_LOGI(tag, "Phone opened the setup page");
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, page, HTTPD_RESP_USE_STRLEN);
 }
 
+esp_err_t portal_not_found(httpd_req_t *req, httpd_err_code_t) {
+    return redirect_to_setup(req);
+}
+
+int start_captive_dns(const esp_netif_ip_info_t &ip) {
+    const int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd < 0) return -1;
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(53);
+    address.sin_addr.s_addr = ip.ip.addr;
+    if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, &ap_interface, sizeof(ap_interface)) != 0 ||
+        bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) {
+        close(fd);
+        return -1;
+    }
+
+    esp_netif_dns_info_t dns = {};
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+    dns.ip.u_addr.ip4 = ip.ip;
+    uint8_t offer = 1;
+    esp_netif_dhcps_stop(ap_netif);
+    esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns);
+    esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
+    esp_netif_dhcps_start(ap_netif);
+    return fd;
+}
+
+// Answer simple IPv4 DNS queries on the setup access point so the phone can
+// open its built-in captive portal. The setup network does not route traffic.
+void serve_captive_dns(int fd, uint32_t address) {
+    if (fd < 0) return;
+    uint8_t packet[528];
+    sockaddr_in client = {};
+    socklen_t client_len = sizeof(client);
+    const int length = recvfrom(fd, packet, 512, MSG_DONTWAIT,
+                                reinterpret_cast<sockaddr *>(&client), &client_len);
+    if (length < 17 || (packet[2] & 0xf8) || packet[4] || packet[5] != 1) return;
+    size_t end = 12;
+    while (end < static_cast<size_t>(length) && packet[end]) {
+        if (packet[end] > 63) return;
+        end += packet[end] + 1;
+    }
+    if (end + 5 > static_cast<size_t>(length)) return;
+    const bool answer = packet[end + 1] == 0 && packet[end + 2] == 1 &&
+                        packet[end + 3] == 0 && packet[end + 4] == 1;
+    end += 5;
+    packet[2] = 0x80;
+    packet[3] = 0;
+    std::memset(packet + 6, 0, 6);
+    if (answer) {
+        packet[7] = 1;
+        constexpr uint8_t header[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4};
+        std::memcpy(packet + end, header, sizeof(header));
+        end += sizeof(header);
+        std::memcpy(packet + end, &address, sizeof(address));
+        end += sizeof(address);
+    }
+    sendto(fd, packet, end, 0, reinterpret_cast<sockaddr *>(&client), client_len);
+}
+
 const char *setup_status() {
     switch (setup_state.load()) {
+        case BibiWifiSetup::starting: return "starting";
         case BibiWifiSetup::connecting: return "connecting";
         case BibiWifiSetup::checking: return "checking";
         case BibiWifiSetup::connected: return "connected";
@@ -313,7 +389,7 @@ esp_err_t save_form(httpd_req_t *req) {
     return status_page(req);
 }
 
-httpd_handle_t start_portal() {
+httpd_handle_t start_portal(esp_netif_ip_info_t &ip) {
     wifi_config_t config = {};
     std::memcpy(config.ap.ssid, setup_ssid, sizeof(setup_ssid) - 1);
     config.ap.ssid_len = sizeof(setup_ssid) - 1;
@@ -325,12 +401,20 @@ httpd_handle_t start_portal() {
     config.ap.max_connection = 1;
     if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK ||
         esp_wifi_set_config(WIFI_IF_AP, &config) != ESP_OK) return nullptr;
+
+    // Wi-Fi mode changes asynchronously. Wait for the AP event to register
+    // its interface before trying to bind the HTTP socket to that interface.
+    for (unsigned attempt = 0; attempt < 25 && !esp_netif_is_netif_up(ap_netif); ++attempt)
+        vTaskDelay(pdMS_TO_TICKS(80));
+    if (!esp_netif_is_netif_up(ap_netif) || esp_netif_get_ip_info(ap_netif, &ip) != ESP_OK ||
+        !ip.ip.addr) return nullptr;
     httpd_config_t http = HTTPD_DEFAULT_CONFIG();
     if (esp_netif_get_netif_impl_name(ap_netif, ap_interface.ifr_name) != ESP_OK) return nullptr;
     http.if_name = &ap_interface;
     http.stack_size = 8192;
     http.recv_wait_timeout = 5;
     http.send_wait_timeout = 5;
+    http.lru_purge_enable = true;
     httpd_handle_t server = nullptr;
     if (httpd_start(&server, &http) != ESP_OK) return nullptr;
     const httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = form_page};
@@ -340,7 +424,8 @@ httpd_handle_t start_portal() {
     if (httpd_register_uri_handler(server, &root) != ESP_OK ||
         httpd_register_uri_handler(server, &save) != ESP_OK ||
         httpd_register_uri_handler(server, &scan) != ESP_OK ||
-        httpd_register_uri_handler(server, &status) != ESP_OK) {
+        httpd_register_uri_handler(server, &status) != ESP_OK ||
+        httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, portal_not_found) != ESP_OK) {
         httpd_stop(server);
         return nullptr;
     }
@@ -369,6 +454,9 @@ void connection_task(void *) {
     bool setup = false;
     bool probing = false;
     bool setup_completed = false;
+    int dns = -1;
+    esp_netif_ip_info_t setup_ip = {};
+    TickType_t portal_retry = 0;
     Profile trial = {};
     int trial_slot = -1;
     for (;;) {
@@ -382,10 +470,10 @@ void connection_task(void *) {
                 online = false;
                 was_online = false;
                 esp_wifi_disconnect();
-                portal = start_portal();
-                if (portal) ESP_LOGI(tag, "Setup portal ready on the BIBI access point");
-                else ESP_LOGE(tag, "Setup portal failed to start");
+                portal_retry = now;
             } else {
+                if (dns >= 0) close(dns);
+                dns = -1;
                 if (portal) httpd_stop(portal);
                 portal = nullptr;
                 esp_wifi_set_mode(WIFI_MODE_STA);
@@ -400,7 +488,21 @@ void connection_task(void *) {
                 }
             }
         }
+        if (setup && !portal && static_cast<int32_t>(now - portal_retry) >= 0) {
+            portal = start_portal(setup_ip);
+            if (portal) {
+                dns = start_captive_dns(setup_ip);
+                setup_state = BibiWifiSetup::waiting;
+                ESP_LOGI(tag, "Setup portal ready on the BIBI access point (automatic prompt: %s)",
+                         dns >= 0 ? "enabled" : "unavailable");
+            } else {
+                ESP_LOGE(tag, "Setup portal failed to start; retrying");
+                esp_wifi_set_mode(WIFI_MODE_STA);
+                portal_retry = xTaskGetTickCount() + pdMS_TO_TICKS(1000);
+            }
+        }
         if (setup && portal) {
+            serve_captive_dns(dns, setup_ip.ip.addr);
             if (setup_completed) {
                 if (static_cast<int32_t>(now - deadline) >= 0) setup_requested = false;
             } else if (probing) {
@@ -548,7 +650,7 @@ void bibi_wifi_begin_setup(char (&password)[9]) {
     std::memcpy(setup_password, password, sizeof(setup_password));
     candidate_queued = false;
     candidate = {};
-    setup_state = BibiWifiSetup::waiting;
+    setup_state = BibiWifiSetup::starting;
     phone_joined = false;
     xSemaphoreGive(state_lock);
     setup_requested = true;
