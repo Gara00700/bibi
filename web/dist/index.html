@@ -24,9 +24,8 @@
           <div class="couple-row">
             <div>
               <p class="eyebrow">Ваш общий малыш</p>
-              <h1>Биби скучал</h1>
+              <h1>Ваш пёс Биби</h1>
             </div>
-            <div class="couple-pill"><span>И</span><i>♥</i><span>Л</span></div>
           </div>
 
           <article class="pet-card" id="petCard">
@@ -41,11 +40,7 @@
             <div class="speech" id="speech">Покажем мне что-нибудь новое?</div>
           </article>
 
-          <div class="stats" aria-label="Состояние питомца">
-            <div class="stat"><span>Настроение</span><strong id="moodValue">78%</strong><i><b id="moodBar" style="width:78%"></b></i></div>
-            <div class="stat"><span>Энергия</span><strong id="energyValue">64%</strong><i><b id="energyBar" style="width:64%"></b></i></div>
-            <div class="stat"><span>Близость</span><strong id="bondValue">12</strong><i><b id="bondBar" style="width:52%"></b></i></div>
-          </div>
+          <p id="dogCareStatus" class="shared-status" role="status">Загружаем состояние питомца…</p>
 
           <div class="actions">
             <button class="action" data-care="feed"><span>🍓</span><b>Угостить</b></button>
@@ -53,11 +48,19 @@
             <button class="action" data-care="play"><span>🎈</span><b>Играть</b></button>
           </div>
 
-          <section class="today-card">
-            <div class="section-head"><div><p class="eyebrow">Сегодня</p><h2>Ваша маленькая цель</h2></div><span id="goalCount">1/3</span></div>
-            <button class="goal done"><i>✓</i><span><b>Пожелать доброго утра</b><small>Лера сделала это в 09:14</small></span></button>
-            <button class="goal" id="goalPhoto"><i></i><span><b>Поделиться моментом</b><small>Отправьте хотя бы одно фото</small></span></button>
-            <button class="goal" id="goalCare"><i></i><span><b>Позаботиться вместе</b><small>Поиграйте оба с Биби</small></span></button>
+          <button class="wide-button" id="thinkingOfYou">♥ Думаю о тебе</button>
+          <section class="today-card dates-panel">
+            <h2>Наши даты</h2>
+            <ul id="coupleDates"></ul>
+            <details>
+              <summary>Добавить дату</summary>
+              <form id="dateForm" class="profile-form">
+                <label for="dateTitle">Название</label><input id="dateTitle" maxlength="38" required placeholder="Например, наша годовщина">
+                <label for="dateWhen">День</label><input id="dateWhen" type="date" required>
+                <label for="datePhoto">Фото на этот день</label><select id="datePhoto"><option value="">Без фото</option></select>
+                <button class="wide-button">Сохранить дату</button>
+              </form>
+            </details>
           </section>
         </section>
 
@@ -67,12 +70,15 @@
           <article class="moment hero-moment" id="heroMoment" hidden>
             <canvas id="momentPhoto" width="466" height="466" aria-label="Фото на БИБИ"></canvas>
             <div class="moment-meta"><strong id="momentDate"></strong><span id="momentReaction"></span></div>
+            <p class="moment-detail" id="momentDelivery"></p>
+            <button class="ghost-button" id="momentParent" hidden>К исходному фото</button>
+            <button class="ghost-button" id="replyPhoto">Ответить фото</button>
           </article>
           <div class="moment-grid" id="momentGrid"></div>
         </section>
 
         <section class="screen" data-screen="device">
-          <div class="page-heading"><p class="eyebrow">Устройство на связи</p><h1>Мой BIBI</h1><span class="online-dot">Онлайн</span></div>
+          <div class="page-heading"><h1>Мой Биби</h1><span class="online-dot" id="deviceConnection">Проверяем связь</span></div>
           <div class="device-stage">
             <div class="device-star">
               <div class="device-screen" id="deviceScreen">
@@ -80,12 +86,7 @@
                 <img id="devicePhoto" alt="Фотография на экране BIBI">
               </div>
             </div>
-            <p>Последняя синхронизация только что</p>
-          </div>
-          <div class="device-info">
-            <div><span>Заряд</span><strong>83%</strong></div>
-            <div><span>Wi‑Fi</span><strong>Home ♥</strong></div>
-            <div><span>Память</span><strong>7 моментов</strong></div>
+            <p>Фото и уведомления приходят по Wi-Fi</p>
           </div>
           <div class="photo-display-setting" id="photoDisplaySetting">
             <label for="photoDisplaySeconds">Показ нового фото</label>
@@ -114,10 +115,10 @@
     <aside class="concept-panel">
       <div class="panel-badge">Интерактивный прототип</div>
       <h2>Вы далеко.<br><em>Биби рядом.</em></h2>
-      <p>Общий питомец для двоих живёт в двух маленьких устройствах. Делитесь моментами, заботьтесь о нём и чувствуйте присутствие друг друга.</p>
+      <p>Делитесь фото, отправляйте сердечки и заботьтесь об общем псе.</p>
       <div class="flow-list">
-        <div><span>01</span><p><b>Привяжите BIBI</b><small>Bluetooth для настройки, Wi‑Fi для моментов.</small></p></div>
-        <div><span>02</span><p><b>Найдите пару</b><small>Один инвайт связывает два питомца.</small></p></div>
+        <div><span>01</span><p><b>Подключи Биби</b><small>Подключение и привязка по подсказкам на экране брелока.</small></p></div>
+        <div><span>02</span><p><b>Пригласи партнёра</b><small>Ссылка откроет общие фото и питомца.</small></p></div>
         <div><span>03</span><p><b>Растите вместе</b><small>Фото, реакции и забота формируют его характер.</small></p></div>
       </div>
       <button class="demo-button" id="restartDemo">Сменить аккаунт</button>
@@ -134,7 +135,10 @@
         <span>🖼️</span><b>Выбрать фотографию</b><small>Мы обрежем её под круглый экран</small>
         <img id="photoPreview" alt="Предпросмотр фото">
       </label>
-      <div class="caption-wrap"><label for="caption">Подпись</label><input id="caption" maxlength="48" placeholder="Смотри, как красиво 💜"></div>
+      <p id="photoReplyHint" class="shared-status" hidden></p>
+      <details class="surprise-setting"><summary>Отправить сюрприз</summary>
+        <label for="photoUnlock">Когда показать фото</label><input id="photoUnlock" type="datetime-local">
+      </details>
       <button class="wide-button" id="sendPhoto" disabled>Отправить на BIBI</button>
     </section>
   </div>

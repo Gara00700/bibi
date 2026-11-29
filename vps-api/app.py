@@ -10,7 +10,10 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from accounts import Accounts, COOKIE_NAME, SESSION_TTL
+import couple
 
 
 DEVICE_CODE = os.environ.get("BIBI_DEVICE_CODE", "BIBI-7K2P9")
@@ -28,6 +31,7 @@ ALBUM_LOCK = threading.Lock()
 ACCOUNTS = Accounts(DATA_DIR / "accounts.sqlite3")
 AUTH_SLOTS = threading.BoundedSemaphore(4)
 REACTIONS = ("heart", "laugh", "think", "angry", "kiss")
+DEVICE_HEARTBEAT = 0.0
 
 
 def album_versions() -> list[int]:
@@ -37,9 +41,19 @@ def album_versions() -> list[int]:
     )
 
 
-def active_album() -> list[int]:
+def active_album(include_scheduled=False) -> list[int]:
     cutoff = ACCOUNTS.album_cutoff(DEVICE_CODE)
-    return [version for version in album_versions() if version > cutoff]
+    versions = [version for version in album_versions() if version > cutoff]
+    if include_scheduled:
+        return versions
+    with ACCOUNTS.connect() as db:
+        locked = {row[0] for row in db.execute("SELECT version FROM moment_details WHERE unlock_at>?",
+                                              (int(time.time()),))}
+    return [version for version in versions if str(version) not in locked]
+
+
+def today():
+    return datetime.now(ZoneInfo("Europe/Moscow")).date().isoformat()
 
 
 def import_latest() -> None:
@@ -123,9 +137,14 @@ class Handler(BaseHTTPRequestHandler):
     def status(self):
         versions = active_album()
         payload = {"ok": True, "code": DEVICE_CODE, "hasPhoto": bool(versions),
-                   "photoDisplaySeconds": ACCOUNTS.photo_seconds(DEVICE_CODE)}
+                   "photoDisplaySeconds": ACCOUNTS.photo_seconds(DEVICE_CODE),
+                   "online": DEVICE_HEARTBEAT > 0 and time.monotonic() - DEVICE_HEARTBEAT < 22}
         if versions:
-            payload.update(version=str(versions[-1]), bytes=PHOTO_BYTES)
+            version = str(versions[-1])
+            with ACCOUNTS.connect() as db:
+                details = couple.photo_details(db, [version]).get(version)
+            payload.update(version=version, bytes=PHOTO_BYTES,
+                           delivered=bool(details.get("delivered_at")) if details else None)
         self.json_response(200, payload)
 
     def valid_device_path(self, suffix: str) -> bool:
@@ -157,6 +176,7 @@ class Handler(BaseHTTPRequestHandler):
             self.device_media(path)
 
     def device_media(self, path):
+        global DEVICE_HEARTBEAT
         if self.valid_device_path("status"):
             if not self.can_read_device():
                 return
@@ -165,9 +185,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.valid_device_path("album"):
             if not self.can_read_device():
                 return
+            DEVICE_HEARTBEAT = time.monotonic()
             body = "".join(f"{version}\n" for version in active_album()[-ALBUM_WINDOW:])
-            if urlparse(self.path).query == "display=1":
+            query = urlparse(self.path).query
+            if query in ("display=1", "display=2"):
                 body = f"SHOW {ACCOUNTS.photo_seconds(DEVICE_CODE)}\n" + body
+            if query == "display=2":
+                cutoff = str(ACCOUNTS.album_cutoff(DEVICE_CODE))
+                with ACCOUNTS.connect() as db:
+                    pending, count, days = couple.device_state(db, DEVICE_CODE, cutoff)
+                if pending:
+                    event = f'{pending["id"]} {pending["kind"]} {pending["photo"] or 0}'
+                else:
+                    event = "0 none 0"
+                body = f"PAIR {count} {days} {event}\n" + body
             self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
             return
         photo_prefix = f"/api/devices/{DEVICE_CODE}/photo/"
@@ -179,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not (version.isascii() and version.isdecimal() and len(version) <= 20):
                     self.json_response(404, {"ok": False, "error": "no_photo"})
                     return
-                if int(version) <= ACCOUNTS.album_cutoff(DEVICE_CODE):
+                if not self.photo_exists(version):
                     self.error(404, "no_photo")
                     return
             else:
@@ -203,10 +234,21 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "partner":
             self.json_response(200, {"name": ACCOUNTS.partner_name(DEVICE_CODE) if access == "owner" else None})
         elif path == "moments":
-            versions = [str(version) for version in reversed(active_album()[-ALBUM_WINDOW:])]
+            versions = [str(version) for version in reversed(active_album(True)[-ALBUM_WINDOW:])]
             reactions = ACCOUNTS.reactions(DEVICE_CODE, versions)
-            self.json_response(200, {"photos": [{"version": version, "reaction": reactions.get(version)}
-                                                for version in versions]})
+            with ACCOUNTS.connect() as db:
+                details = couple.photo_details(db, versions)
+            now = time.time()
+            self.json_response(200, {"photos": [
+                {"version": version, "reaction": reactions.get(version), "replyTo": row.get("reply_to"),
+                 "unlockAt": row.get("unlock_at") or None, "locked": row.get("unlock_at", 0) > now,
+                 "delivered": bool(row.get("delivered_at")) if row else None}
+                for version in versions for row in (details.get(version, {}),)
+            ]})
+        elif path == "together":
+            with ACCOUNTS.connect() as db:
+                self.json_response(200, {"care": couple.care_summary(db, DEVICE_CODE, today()),
+                                         "dates": couple.dates(db, DEVICE_CODE)})
         elif path.startswith("photo/"):
             version = path.removeprefix("photo/")
             if not self.photo_exists(version):
@@ -218,9 +260,13 @@ class Handler(BaseHTTPRequestHandler):
             self.error(404, "not_found")
 
     def photo_exists(self, version):
-        return (re.fullmatch(r"[1-9][0-9]{0,19}", version) is not None
-                and int(version) > ACCOUNTS.album_cutoff(DEVICE_CODE)
-                and (ALBUM_DIR / f"{version}.rgb565").is_file())
+        if (not isinstance(version, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", version)
+                or int(version) <= ACCOUNTS.album_cutoff(DEVICE_CODE)
+                or not (ALBUM_DIR / f"{version}.rgb565").is_file()):
+            return False
+        with ACCOUNTS.connect() as db:
+            row = db.execute("SELECT unlock_at FROM moment_details WHERE version=?", (version,)).fetchone()
+        return not row or row[0] <= int(time.time())
 
     def can_read_device(self):
         if not self.authorized_device():
@@ -250,6 +296,11 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith(reaction_prefix):
             self.react_to_photo(path.removeprefix(reaction_prefix))
             return
+        for kind in ("delivered", "seen"):
+            prefix = f"/api/devices/{DEVICE_CODE}/{kind}/"
+            if path.startswith(prefix):
+                self.acknowledge(kind, path.removeprefix(prefix))
+                return
         if not path.startswith("/app-api/"):
             self.error(404, "not_found")
             return
@@ -268,6 +319,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path in ("/app-api/invite", "/app-api/join"):
             self.partner_action(path)
+            return
+        if path == f"/app-api/devices/{DEVICE_CODE}/together":
+            self.together()
             return
         if path != f"/app-api/devices/{DEVICE_CODE}/photo":
             self.error(404, "not_found")
@@ -296,8 +350,83 @@ class Handler(BaseHTTPRequestHandler):
             if not self.session_access():
                 self.error(403, "pairing_required")
                 return
+            reply = self.headers.get("X-BIBI-Reply")
+            unlock = self.headers.get("X-BIBI-Unlock", "0")
+            now = int(time.time())
+            if (reply and not self.photo_exists(reply)) or not re.fullmatch(r"[0-9]{1,10}", unlock):
+                self.error(400, "invalid_moment")
+                return
+            unlock_at = int(unlock)
+            if unlock_at and not now < unlock_at <= now + 366 * 86400:
+                self.error(400, "invalid_moment")
+                return
             version = save_photo(body)
+            try:
+                with ACCOUNTS.connect() as db:
+                    db.execute("INSERT INTO moment_details(version,reply_to,unlock_at) VALUES (?,?,?)",
+                               (str(version), reply, unlock_at))
+            except Exception:
+                (ALBUM_DIR / f"{version}.rgb565").unlink(missing_ok=True)
+                raise
         self.json_response(200, {"ok": True, "version": str(version), "bytes": PHOTO_BYTES})
+
+    def acknowledge(self, kind, value):
+        with ALBUM_LOCK:
+            if not self.can_read_device():
+                return
+            if not re.fullmatch(r"[1-9][0-9]{0,19}", value) or (kind == "delivered" and not self.photo_exists(value)):
+                self.error(400, "invalid_ack")
+                return
+            with ACCOUNTS.connect() as db:
+                if kind == "seen":
+                    db.execute("DELETE FROM device_events WHERE device=? AND CAST(id AS TEXT)=?",
+                               (DEVICE_CODE, value))
+                else:
+                    db.execute("""
+                        INSERT INTO moment_details(version,delivered_at) VALUES (?,?)
+                        ON CONFLICT(version) DO UPDATE SET delivered_at=COALESCE(delivered_at,excluded.delivered_at)
+                    """, (value, int(time.time())))
+        self.finish_response(200, b"OK\n", "text/plain; charset=ascii")
+
+    def together(self):
+        user = ACCOUNTS.session_user(self.session_token())
+        data = self.read_json()
+        if not data or not user:
+            self.error(403, "pairing_required")
+            return
+        with ALBUM_LOCK:
+            if not ACCOUNTS.access(DEVICE_CODE, user["id"]):
+                self.error(403, "pairing_required")
+                return
+            action = data.get("action")
+            with ACCOUNTS.connect() as db:
+                if action in ("feed", "play"):
+                    result = {"care": couple.care(db, DEVICE_CODE, user["id"], action, today())}
+                elif action == "heart":
+                    count = db.execute("SELECT COUNT(*) FROM device_events WHERE device=? AND seen=0",
+                                       (DEVICE_CODE,)).fetchone()[0]
+                    if count >= 32:
+                        self.error(429, "try_later")
+                        return
+                    couple.event(db, DEVICE_CODE, "heart")
+                    result = {}
+                elif action == "date":
+                    title, starts, photo = data.get("title"), data.get("starts"), data.get("photo")
+                    if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 38
+                            or type(starts) is not int or not int(time.time()) - 86400 < starts < time.time() + 3650 * 86400
+                            or (photo and not self.photo_exists(photo)) or len(couple.dates(db, DEVICE_CODE)) >= 8):
+                        self.error(400, "invalid_date")
+                        return
+                    db.execute("INSERT INTO couple_dates(device,title,starts,photo) VALUES (?,?,?,?)",
+                               (DEVICE_CODE, title.strip(), starts, photo or None))
+                    result = {"dates": couple.dates(db, DEVICE_CODE)}
+                elif action == "remove_date" and type(data.get("id")) is int:
+                    db.execute("DELETE FROM couple_dates WHERE device=? AND id=?", (DEVICE_CODE, data["id"]))
+                    result = {"dates": couple.dates(db, DEVICE_CODE)}
+                else:
+                    self.error(400, "invalid_action")
+                    return
+        self.json_response(200, {"ok": True, **result})
 
     def react_to_photo(self, target):
         version, _, kind = target.partition("/")

@@ -1,3 +1,4 @@
+#include "bibi_fonts.h"
 #include "photo_reactions.h"
 
 #include <algorithm>
@@ -45,7 +46,7 @@ constexpr Icon icons[] = {
                ".oyyyyyooogo", ".opyyyyyogo", "..oyyyyygo.r", "..ooygggo.rrr", "....ooooo..r", "", ""}),
 };
 constexpr const char *names[] = {"heart", "laugh", "think", "angry", "kiss"};
-constexpr const char *labels[] = {"Like", "Laugh", "Thinking", "Angry", "Kiss"};
+constexpr const char *labels[] = {"Лайк", "Смех", "Задумался", "Злюсь", "Поцелуй"};
 constexpr unsigned echo_count = 6;
 constexpr unsigned sparkle_count = 10;
 constexpr unsigned wave_count = 2;
@@ -291,6 +292,10 @@ const char *photo_reaction_name(PhotoReaction reaction) {
     return names[static_cast<unsigned>(reaction)];
 }
 
+const lv_image_dsc_t *photo_reaction_icon(PhotoReaction reaction) {
+    return &images[static_cast<unsigned>(reaction)];
+}
+
 bool photo_reactions_visible() { return layer && !lv_obj_is_hidden(layer); }
 
 void photo_reactions_hide() {
@@ -325,13 +330,13 @@ void photo_reactions_pending() {
     lv_obj_set_hidden(layer, false);
     lv_obj_set_hidden(picker, true);
     lv_obj_set_hidden(feedback, false);
-    lv_label_set_text(feedback, "Sending...");
+    lv_label_set_text(feedback, "Отправляем…");
 }
 
 void photo_reactions_result(PhotoReaction reaction, bool sent) {
     photo_reactions_pending();
     mode = sent ? Mode::sent : Mode::failed;
-    lv_label_set_text(feedback, sent ? "Reaction sent" : "Could not send");
+    lv_label_set_text(feedback, sent ? "Реакция отправлена" : "Не удалось отправить");
     if (sent) {
         const unsigned kind = static_cast<unsigned>(reaction);
         lv_image_set_src(hero, &images[kind]);
@@ -384,15 +389,15 @@ void photo_reactions_init(lv_obj_t *parent, void (*send)(PhotoReaction), void (*
     lv_obj_center(picker);
     lv_obj_set_scrollable(picker, false);
     lv_obj_set_clickable(picker, false);
-    message(picker, "Choose a reaction", -133, &lv_font_montserrat_20);
+    message(picker, "Выбери реакцию", -133, &bibi_font_20);
     for (auto *&choice : choices) {
         choice = lv_image_create(picker);
         lv_obj_set_clickable(choice, false);
     }
-    label = message(picker, "", 57, &lv_font_montserrat_26);
+    label = message(picker, "", 57, &bibi_font_26);
     for (unsigned i = 0; i < choice_count; ++i)
         indicators[i] = dot(picker, 7, static_cast<int>(i) * 17 - 26, 94);
-    message(picker, "Swipe to browse  /  Tap to send", 135, &lv_font_montserrat_16);
+    message(picker, "Свайп — листать, тап — отправить", 135, &bibi_font_16);
     for (unsigned i = 0; i < wave_count; ++i) {
         waves[i] = dot(layer, 75, 0, -12);
         lv_obj_set_style_bg_opa(waves[i], LV_OPA_TRANSP, 0);
@@ -406,7 +411,7 @@ void photo_reactions_init(lv_obj_t *parent, void (*send)(PhotoReaction), void (*
     }
     hero = lv_image_create(layer);
     lv_obj_set_clickable(hero, false);
-    feedback = message(layer, "", 174, &lv_font_montserrat_16);
+    feedback = message(layer, "", 174, &bibi_font_16);
     lv_obj_set_style_bg_color(feedback, lv_color_hex(0x231B36), 0);
     lv_obj_set_style_bg_opa(feedback, LV_OPA_90, 0);
     lv_obj_set_style_pad_all(feedback, 9, 0);

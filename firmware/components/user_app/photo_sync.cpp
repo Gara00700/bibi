@@ -1,3 +1,4 @@
+#include "bibi_fonts.h"
 #include "photo_sync.h"
 #include "bibi_wifi.h"
 #include "haptics.h"
@@ -33,7 +34,8 @@
 static const char *TAG = "BIBI_SYNC";
 static constexpr char DEVICE_NAME[] = "BIBI-7K2P9";
 static constexpr char PHOTO_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/photo";
-static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album?display=1";
+static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album?display=2";
+static constexpr char DEVICE_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9";
 static constexpr char PAIRING_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/pairing";
 static constexpr char RESET_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/reset";
 static constexpr char REACTION_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/reaction/";
@@ -356,14 +358,30 @@ static bool poll_pairing() {
     return true;
 }
 
-static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds) {
-    char list[ALBUM_CAPACITY * 21 + sizeof("SHOW 60\n")] = {};
+struct CoupleSummary {
+    unsigned surprises = 0;
+    int days = -1;
+    unsigned long long event = 0;
+    unsigned long long photo = 0;
+    char kind[12] = {};
+};
+
+static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, CoupleSummary &summary) {
+    char list[ALBUM_CAPACITY * 21 + 100] = {};
     size_t received;
     count = 0;
     if (!read_bytes(ALBUM_URL, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received)) {
         return false;
     }
     char *line = list;
+    if (std::strncmp(line, "PAIR ", 5) == 0) {
+        char *end = std::strchr(line, '\n');
+        if (!end) return false;
+        *end = '\0';
+        if (std::sscanf(line + 5, "%u %d %llu %11s %llu", &summary.surprises, &summary.days,
+                        &summary.event, summary.kind, &summary.photo) != 5) return false;
+        line = end + 1;
+    }
     if (std::strncmp(line, "SHOW ", 5) == 0) {
         char *end;
         const unsigned long duration = std::strtoul(line + 5, &end, 10);
@@ -721,9 +739,14 @@ static void sync_task(void *) {
     TickType_t last_pairing_poll = last_poll;
     unsigned album_failures = 0;
     unsigned pairing_failures = 0;
+    CoupleSummary summary;
+    uint64_t seen = 0;
+    uint64_t to_deliver = 0;
     while (true) {
         send_queued_reaction();
         if (photo_pairing_locked()) {
+            summary = {};
+            seen = to_deliver = 0;
             const TickType_t now = xTaskGetTickCount();
             if (bibi_wifi_ready() && now - last_pairing_poll >= pdMS_TO_TICKS(3500)) {
                 last_pairing_poll = now;
@@ -741,14 +764,29 @@ static void sync_task(void *) {
             const TickType_t now = xTaskGetTickCount();
             if (now - last_poll >= pdMS_TO_TICKS(5000)) {
                 last_poll = now;
+                auto ack = [](const char *action, uint64_t id) {
+                    if (!id) return false;
+                    char url[sizeof(DEVICE_URL) + 38];
+                    std::snprintf(url, sizeof(url), "%s/%s/%llu", DEVICE_URL, action,
+                                  static_cast<unsigned long long>(id));
+                    uint8_t reply[3];
+                    size_t received;
+                    return read_bytes(url, reply, sizeof(reply), received, nullptr, true) &&
+                           received == sizeof(reply) && std::memcmp(reply, "OK\n", sizeof(reply)) == 0;
+                };
+                if (ack("delivered", to_deliver)) to_deliver = 0;
+                if (summary.event && summary.event == seen) ack("seen", seen);
                 uint64_t versions[ALBUM_CAPACITY];
                 size_t count;
                 uint32_t seconds = 0;
-                if (read_album(versions, count, seconds)) {
+                CoupleSummary update;
+                if (read_album(versions, count, seconds, update)) {
                     album_connection = ServerStatus::ready;
                     album_failures = 0;
                     if (lvgl_lock(1000)) {
                         if (!photo_pairing_locked()) {
+                            summary = update;
+                            bibi_couple_status(summary.surprises, summary.days);
                             if (seconds) photo_display_seconds = seconds;
                             album_count = count;
                             std::memcpy(album, versions, count * sizeof(versions[0]));
@@ -767,11 +805,20 @@ static void sync_task(void *) {
             PhotoFrame *spare = nullptr;
             uint64_t version = 0;
             bool incoming = false;
+            bool special = false;
             if (lvgl_lock(1000)) {
-                if (album_count && (!latest_photo || album[album_count - 1] != latest_photo->version)) {
+                const bool pending_event = summary.event && summary.event != seen;
+                if (pending_event && summary.photo && !photo_sync_is_open()) {
+                    version = summary.photo;
+                    special = true;
+                } else if (pending_event && !summary.photo && bibi_couple_notify(summary.kind)) {
+                    seen = summary.event;
+                }
+                if (!version && album_count && (!pending_event || summary.photo != album[album_count - 1]) &&
+                    (!latest_photo || album[album_count - 1] != latest_photo->version)) {
                     version = album[album_count - 1];
                     incoming = true;
-                } else {
+                } else if (!version) {
                     version = requested_photo;
                 }
                 if (version && photo_panel) {
@@ -799,11 +846,18 @@ static void sync_task(void *) {
                 if (lvgl_lock(1000)) {
                     if (ok && !photo_pairing_locked()) {
                         spare->version = version;
-                        if (incoming) {
+                        if (special) {
+                            if (album_count && album[album_count - 1] == version) latest_photo = spare;
+                            requested_photo = 0;
+                            show_photo(spare, true);
+                            seen = summary.event;
+                            to_deliver = version;
+                        } else if (incoming) {
                             const bool new_delivery = latest_photo != nullptr;
                             latest_photo = spare;
                             requested_photo = 0;
                             show_photo(spare, true);
+                            to_deliver = version;
                             if (new_delivery) haptics_pulse();
                         } else if (photo_sync_is_open() && requested_photo == version) {
                             requested_photo = 0;
@@ -826,16 +880,16 @@ static void sync_task(void *) {
 void photo_sync_ui_init(void) {
     lv_obj_t *screen = lv_screen_active();
     sync_badge = lv_label_create(screen);
-    lv_label_set_text(sync_badge, bibi_wifi_has_profiles() ? "Wi-Fi..." : "PWR > Wi-Fi setup");
-    lv_obj_set_style_text_font(sync_badge, &lv_font_montserrat_16, 0);
+    lv_label_set_text(sync_badge, bibi_wifi_has_profiles() ? "Подключаемся…" : "PWR — настроить Wi-Fi");
+    lv_obj_set_style_text_font(sync_badge, &bibi_font_16, 0);
     lv_obj_set_style_text_color(sync_badge, lv_color_hex(0x8A8591), 0);
     lv_obj_align(sync_badge, LV_ALIGN_BOTTOM_MID, 0, -42);
     lv_timer_create([](lv_timer_t *) {
         const auto state = album_connection.load();
-        const char *status = !bibi_wifi_ready() ? "Wi-Fi: connecting..." :
-                             state == ServerStatus::ready ? "BIBI online" :
-                             state == ServerStatus::retrying ? "Server: retrying..." :
-                             "Server: connecting...";
+        const char *status = !bibi_wifi_ready() ? "Подключаемся к Wi-Fi…" :
+                             state == ServerStatus::ready ? "Биби на связи" :
+                             state == ServerStatus::retrying ? "Сервер молчит. Повторяем…" :
+                             "Подключаемся к серверу…";
         if (std::strcmp(lv_label_get_text(sync_badge), status) != 0)
             lv_label_set_text(sync_badge, status);
     }, 500, nullptr);

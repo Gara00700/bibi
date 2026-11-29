@@ -14,4 +14,6 @@ bool photo_pairing_request_reset(void);
 void bibi_photo_visibility_changed(bool open);
 bool bibi_pairing_code_changed(const char *code);
 bool bibi_pairing_confirmed(void);
+void bibi_couple_status(unsigned surprises, int days);
+bool bibi_couple_notify(const char *kind);
 

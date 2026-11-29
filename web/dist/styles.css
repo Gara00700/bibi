@@ -117,6 +117,17 @@ h2 { letter-spacing: -.035em; }
 .moment-entry { min-height: 62px; border: 1px solid var(--line); border-radius: 14px; padding: 9px; background: white; color: var(--ink); font: inherit; cursor: pointer; }
 .moment-entry[aria-pressed="true"] { border-color: var(--violet); background: #f5efff; }
 #inviteLink { box-sizing: border-box; width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 12px; margin: 0 0 10px; font: inherit; }
+.shared-status, .moment-detail { color: var(--muted); margin: 12px 0; font-size: 14px; line-height: 1.45; }
+.moment-detail { margin: 0; padding: 0 14px 10px; }
+.dates-panel { margin-top: 16px; }
+.dates-panel h2 { margin: 0 0 8px; }
+.dates-panel ul { margin: 0; padding: 0; list-style: none; }
+.dates-panel li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-bottom: 1px solid var(--line); gap: 8px; overflow-wrap: anywhere; }
+.dates-panel li button { width: auto; padding: 10px 0; }
+.dates-panel summary, .surprise-setting summary { margin: 12px 0; cursor: pointer; font-weight: 750; }
+#datePhoto, #photoUnlock { width: 100%; min-width: 0; min-height: 46px; border: 1px solid var(--line); border-radius: 12px; padding: 8px; font: inherit; background: white; }
+.online-dot.offline { background: #f1e8fa; color: #5f4773; }
+#replyPhoto[hidden], #momentParent[hidden] { display: none; }
 .wide-button, .ghost-button { width: 100%; min-height: 52px; border-radius: 16px; font-weight: 850; cursor: pointer; }
 .wide-button { border: 0; color: white; background: var(--violet); box-shadow: 0 10px 24px rgba(116,88,255,.27); }.wide-button:disabled { opacity: .45; cursor: default; box-shadow: none; }
 .bluetooth-button { margin-top: 9px; background: linear-gradient(135deg, #2188ff, #6559e8); }
@@ -203,16 +214,27 @@ h2 { letter-spacing: -.035em; }
 .toast { position: fixed; z-index: 90; left: 50%; bottom: 30px; padding: 12px 17px; border-radius: 14px; color: white; background: #27212e; box-shadow: 0 14px 30px rgba(0,0,0,.25); transform: translate(-50%, 20px); opacity: 0; pointer-events: none; transition: .25s; font-weight: 750; }.toast.show { opacity: 1; transform: translate(-50%, 0); }
 .pet.happy .eye { height: 35px; border-radius: 50% 50% 22% 22%; }.pet.happy .pupil { transform: translateY(8px); }.pet.excited { animation-duration: .5s; }.pet.sleepy .eye { height: 12px; background: #bfa9ea; }.pet.sleepy .pupil { display: none; }
 
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   body { background: var(--paper); }
   .ambient, .concept-panel { display: none; }
   .workspace { display: block; padding: 0; }
-  .phone { width: 100%; height: 100dvh; min-height: 650px; border: 0; border-radius: 0; box-shadow: none; }
+  .phone { width: 100%; height: 100dvh; min-height: 0; border: 0; border-radius: 0; box-shadow: none; }
   .phone::before { display: none; }
   .topbar { padding-top: max(16px, env(safe-area-inset-top)); height: calc(63px + env(safe-area-inset-top)); }
   .screens { top: calc(63px + env(safe-area-inset-top)); bottom: calc(70px + env(safe-area-inset-bottom)); }
   .tabbar { height: calc(70px + env(safe-area-inset-bottom)); padding-bottom: max(9px, env(safe-area-inset-bottom)); }
 }
+
+.sheet { max-height: calc(100dvh - 40px); overflow-y: auto; }
+[data-screen="home"] .pet { overflow: visible; border-radius: 43% 43% 40% 40%; background: #d88b50; clip-path: none; width: 146px; height: 133px; margin-top: -16px; }
+[data-screen="home"] .pet::before, [data-screen="home"] .pet::after { content: ""; position: absolute; top: 5px; width: 39px; height: 69px; border-radius: 38% 60% 54% 53%; background: #8d4d44; z-index: -1; }
+[data-screen="home"] .pet::before { left: -14px; transform: rotate(23deg); }
+[data-screen="home"] .pet::after { right: -14px; transform: rotate(-23deg); }
+[data-screen="home"] .pet-face { position: relative; gap: 8px; align-items: flex-start; padding-top: 22px; background: #f8be86; box-shadow: none; width: 111px; height: 96px; }
+[data-screen="home"] .pet-face::after { content: ""; position: absolute; bottom: 20px; width: 24px; height: 14px; border-radius: 55% 55% 70% 70%; background: #573240; }
+[data-screen="home"] .eye { width: 34px; height: 34px; background: #fff6e5; }
+[data-screen="home"] .pupil { width: 19px; height: 22px; background: #613d48; }
+[data-screen="home"] .pupil::after { width: 6px; height: 7px; top: 3px; left: 3px; }
 
 @media (max-width: 390px) {
   .screen { padding-inline: 15px; }

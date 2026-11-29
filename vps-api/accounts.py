@@ -8,6 +8,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
+import couple
 
 
 SESSION_TTL = 30 * 24 * 60 * 60
@@ -88,6 +89,7 @@ class Accounts:
                     PRIMARY KEY(device, version)
                 );
             """)
+            couple.initialize(db)
 
     def sign_in(self, email, password, name=None):
         if not isinstance(email, str) or not isinstance(password, str):
@@ -256,6 +258,9 @@ class Accounts:
                            (device,))
                 db.execute("DELETE FROM device_partners WHERE device=?", (device,))
                 db.execute("DELETE FROM partner_invites WHERE device=?", (device,))
+                db.execute("DELETE FROM device_events WHERE device=?", (device,))
+                db.execute("DELETE FROM couple_dates WHERE device=?", (device,))
+                db.execute("DELETE FROM couple_care WHERE device=?", (device,))
             db.execute("COMMIT")
 
     def pairing_code(self, device):

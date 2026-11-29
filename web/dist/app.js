@@ -2,11 +2,8 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
 const state = {
-  mood: 78,
-  energy: 64,
-  bond: 12,
   photo: null,
-  goals: 1,
+  replyTo: null,
 };
 
 const DEVICE_CODE = 'BIBI-7K2P9';
@@ -51,19 +48,11 @@ function setScreen(name) {
   $$('.screen').forEach(screen => screen.classList.toggle('active', screen.dataset.screen === name));
   $$('.tabbar button').forEach(button => button.classList.toggle('active', button.dataset.tab === name));
   if (name === 'moments') loadMoments();
+  if (name === 'home') loadTogether();
+  if (name === 'device') updateConnection();
 }
 
 $$('[data-tab]').forEach(button => button.addEventListener('click', () => setScreen(button.dataset.tab)));
-
-function updateStats() {
-  $('#moodValue').textContent = `${state.mood}%`;
-  $('#energyValue').textContent = `${state.energy}%`;
-  $('#bondValue').textContent = state.bond;
-  $('#moodBar').style.width = `${state.mood}%`;
-  $('#energyBar').style.width = `${state.energy}%`;
-  $('#bondBar').style.width = `${Math.min(100, state.bond * 4.4)}%`;
-  $('#goalCount').textContent = `${state.goals}/3`;
-}
 
 function petEmotion(kind, message, duration = 1500) {
   const pet = $('#pet');
@@ -77,35 +66,18 @@ function petEmotion(kind, message, duration = 1500) {
   }, duration);
 }
 
-$$('[data-care]').forEach(button => button.addEventListener('click', () => {
-  const type = button.dataset.care;
-  if (type === 'feed') {
-    state.mood = Math.min(100, state.mood + 6);
-    state.energy = Math.min(100, state.energy + 8);
-    state.bond += 1;
-    petEmotion('happy', 'Ммм! Вы оба меня балуете 🍓');
-    toast('Биби сыт и доволен');
-  } else {
-    state.mood = Math.min(100, state.mood + 9);
-    state.energy = Math.max(0, state.energy - 4);
-    state.bond += 2;
-    petEmotion('excited', 'Ещё! Ещё! 🎈');
-    toast('Близость +2');
-    const goal = $('#goalCare');
-    if (!goal.classList.contains('completed')) {
-      goal.classList.add('completed');
-      state.goals = Math.min(3, state.goals + 1);
-    }
-  }
-  updateStats();
-}));
-
 const photoSheet = $('#photoSheet');
 const inviteSheet = $('#inviteSheet');
 const wifiSheet = $('#wifiSheet');
 function openSheet(sheet) { sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); }
 function closeSheet(sheet) { sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); }
-['#openCamera', '#momentsAdd', '#goalPhoto'].forEach(selector => $(selector).addEventListener('click', () => openSheet(photoSheet)));
+function openPhoto(replyTo = null) {
+  state.replyTo = replyTo;
+  $('#photoReplyHint').hidden = !replyTo;
+  $('#photoReplyHint').textContent = replyTo ? 'Ответ на фото от ' + dateForMoment(replyTo) : '';
+  openSheet(photoSheet);
+}
+['#openCamera', '#momentsAdd'].forEach(selector => $(selector).addEventListener('click', () => openPhoto()));
 $('#inviteButton').addEventListener('click', openPartnerInvite);
 $('#wifiSetupButton').addEventListener('click', () => openSheet(wifiSheet));
 $$('[data-close]').forEach(button => button.addEventListener('click', () => closeSheet(button.closest('.sheet-backdrop'))));
@@ -221,6 +193,12 @@ $('#photoInput').addEventListener('change', event => {
 $('#sendPhoto').addEventListener('click', async () => {
   const photo = state.photo;
   if (!photo) return;
+  const unlockInput = $('#photoUnlock');
+  const unlock = unlockInput.value ? Math.floor(new Date(unlockInput.value).getTime() / 1000) : 0;
+  if (unlockInput.value && (!unlock || unlock <= Date.now() / 1000)) {
+    toast('Выбери время в будущем');
+    return;
+  }
   const sendButton = $('#sendPhoto');
   sendButton.disabled = true;
   sendButton.textContent = 'Отправляем на BIBI…';
@@ -231,8 +209,8 @@ $('#sendPhoto').addEventListener('click', async () => {
       method: 'POST',
       headers: {
         'content-type': 'application/x-bibi-rgb565',
-        'x-bibi-width': String(DEVICE_IMAGE_SIZE),
-        'x-bibi-height': String(DEVICE_IMAGE_SIZE),
+        ...(state.replyTo ? {'X-BIBI-Reply': state.replyTo} : {}),
+        ...(unlock ? {'X-BIBI-Unlock': String(unlock)} : {}),
       },
       body: rgb565,
     });
@@ -245,20 +223,16 @@ $('#sendPhoto').addEventListener('click', async () => {
     return;
   }
 
-  const device = $('#deviceScreen');
-  $('#devicePhoto').src = photo;
-  device.classList.add('has-photo');
-  state.mood = Math.min(100, state.mood + 12);
-  state.bond += 3;
-  const goal = $('#goalPhoto');
-  if (!goal.classList.contains('completed')) {
-    goal.classList.add('completed');
-    state.goals = Math.min(3, state.goals + 1);
+  if (!unlock) {
+    $('#devicePhoto').src = photo;
+    $('#deviceScreen').classList.add('has-photo');
   }
-  updateStats();
   closeSheet(photoSheet);
-  setScreen('device');
-  toast('Фото сохранено на сервере для BIBI ❤');
+  unlockInput.value = '';
+  state.replyTo = null;
+  selectedMoment = undefined;
+  setScreen('moments');
+  toast(unlock ? 'Сюрприз ждёт своего времени' : 'Фото отправлено. Статус виден в «Моментах».');
   setTimeout(() => petEmotion('happy', 'Новый момент от вас двоих!'), 500);
   if (state.photo === photo) {
     state.photo = null;
@@ -314,7 +288,8 @@ $('#testDelivery').addEventListener('click', async () => {
       toast('На сервере пока нет фотографии');
       return;
     }
-    toast(`Фото готово для BIBI · ${Math.round(status.bytes / 1024)} КиБ`);
+    toast(status.delivered === true ? 'Последнее фото доставлено на Биби' :
+      status.delivered === false ? 'Последнее фото ждёт доставки' : 'Для этого фото нет отметки о доставке');
   } catch (_) {
     toast('Сервер BIBI сейчас недоступен');
     return;
@@ -344,7 +319,18 @@ async function showMoment(photo) {
   $('#heroMoment').hidden = false;
   $('#momentDate').textContent = dateForMoment(photo.version);
   $('#momentReaction').textContent = reactionLabels[photo.reaction] || '';
+  $('#momentDelivery').textContent = photo.locked ?
+    '✉️ Сюрприз откроется ' + momentDate.format(photo.unlockAt * 1000) :
+    photo.delivered === null ? 'Статус доставки неизвестен' :
+    photo.delivered ? 'Доставлено на Биби' : 'Ждёт доставки';
+  $('#momentParent').hidden = !moments.some(item => item.version === photo.replyTo);
+  $('#replyPhoto').hidden = photo.locked;
   $$('.moment-entry').forEach(button => button.setAttribute('aria-pressed', button.dataset.version === photo.version));
+  if (photo.locked) {
+    momentPhoto.hidden = true;
+    $('#momentStatus').textContent = '';
+    return;
+  }
   if (renderedMoment === photo.version) {
     momentPhoto.hidden = false;
     $('#momentStatus').textContent = '';
@@ -383,7 +369,9 @@ async function loadMoments() {
   try {
     const { photos } = await accountRequest(`${deviceApi}/moments`);
     const unchanged = photos.length === moments.length &&
-      photos.every((photo, i) => photo.version === moments[i].version && photo.reaction === moments[i].reaction);
+      photos.every((photo, i) => photo.version === moments[i].version &&
+        photo.reaction === moments[i].reaction && photo.locked === moments[i].locked &&
+        photo.delivered === moments[i].delivered);
     moments = photos;
     if (!moments.length) {
       $('#heroMoment').hidden = true;
@@ -396,13 +384,111 @@ async function loadMoments() {
       button.type = 'button';
       button.className = 'moment-entry';
       button.dataset.version = photo.version;
-      button.textContent = dateForMoment(photo.version) + (photo.reaction ? ` · ${reactionLabels[photo.reaction]}` : '');
+      button.textContent = (photo.locked ? '✉ ' : photo.replyTo ? '↳ ' : '') + dateForMoment(photo.version) +
+        (photo.reaction ? ` · ${reactionLabels[photo.reaction]}` : '');
       button.addEventListener('click', () => showMoment(photo));
       return button;
     }));
     showMoment(moments.find(photo => photo.version === selectedMoment) || moments[0]);
   } catch (_) {
     $('#momentStatus').textContent = 'Не удалось загрузить моменты. Попробуем снова.';
+  }
+}
+
+$('#replyPhoto').addEventListener('click', () => openPhoto(selectedMoment));
+$('#momentParent').addEventListener('click', () => {
+  const parent = moments.find(photo => photo.version === moments.find(item => item.version === selectedMoment)?.replyTo);
+  if (parent) showMoment(parent);
+});
+
+function renderCare(care) {
+  $('#dogCareStatus').textContent = care.people === 2
+    ? 'Вы оба позаботились о псе. Биби радуется!'
+    : `Сегодня: заботились ${care.people} из 2 · угощений ${care.feed} · игр ${care.play}`;
+}
+
+function renderDates(dates) {
+  const dateLabel = new Intl.DateTimeFormat('ru', {dateStyle: 'medium'});
+  $('#coupleDates').replaceChildren(...dates.map(date => {
+    const row = document.createElement('li');
+    const text = document.createElement('span');
+    const days = Math.max(0, Math.ceil((date.starts * 1000 - Date.now()) / 86400000));
+    const timing = date.starts * 1000 < Date.now() - 86400000 ? 'прошла' :
+      days ? `через ${days} дн.` : 'сегодня';
+    text.textContent = `${date.title} · ${dateLabel.format(date.starts * 1000)} · ${timing}`;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'text-button';
+    remove.textContent = 'Удалить';
+    remove.addEventListener('click', async () => {
+      try { renderDates((await accountRequest(`${deviceApi}/together`, {action: 'remove_date', id: date.id})).dates); }
+      catch (_) { toast('Не удалось удалить дату'); }
+    });
+    row.append(text, remove);
+    return row;
+  }));
+}
+
+async function loadTogether() {
+  try {
+    const { care, dates } = await accountRequest(`${deviceApi}/together`);
+    renderCare(care);
+    renderDates(dates);
+    const { photos } = await accountRequest(`${deviceApi}/moments`);
+    const select = $('#datePhoto');
+    const selected = select.value;
+    select.replaceChildren(new Option('Без фото', ''), ...photos.filter(photo => !photo.locked)
+      .map(photo => new Option(dateForMoment(photo.version), photo.version)));
+    if ([...select.options].some(option => option.value === selected)) select.value = selected;
+  } catch (_) {
+    $('#dogCareStatus').textContent = 'Не удалось обновить состояние питомца';
+  }
+}
+
+$$('[data-care], #thinkingOfYou').forEach(button => button.addEventListener('click', async () => {
+  const action = button.dataset.care || 'heart';
+  button.disabled = true;
+  try {
+    const response = await accountRequest(`${deviceApi}/together`, {action});
+    if (response.care) {
+      renderCare(response.care);
+      petEmotion('happy', action === 'feed' ? 'Спасибо за угощение!' : 'Поиграем ещё?');
+    } else {
+      toast('Сердечко отправлено на Биби');
+    }
+  } catch (_) {
+    toast('Не удалось отправить. Попробуй ещё раз.');
+  } finally {
+    button.disabled = false;
+  }
+}));
+
+$('#dateForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const starts = Math.floor(new Date($('#dateWhen').value + 'T00:00:00').getTime() / 1000);
+  const button = $('button', form);
+  button.disabled = true;
+  try {
+    const response = await accountRequest(`${deviceApi}/together`, {
+      action: 'date', title: $('#dateTitle').value, starts, photo: $('#datePhoto').value,
+    });
+    renderDates(response.dates);
+    form.reset();
+  } catch (_) {
+    toast('Не удалось сохранить дату. Проверь день и название.');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+async function updateConnection() {
+  try {
+    const { online } = await accountRequest(`${deviceApi}/status`);
+    $('#deviceConnection').textContent = online ? 'На связи' : 'Нет связи';
+    $('#deviceConnection').classList.toggle('offline', !online);
+  } catch (_) {
+    $('#deviceConnection').textContent = 'Статус неизвестен';
   }
 }
 
@@ -655,7 +741,9 @@ async function checkDeviceLink() {
 document.addEventListener('visibilitychange', checkDeviceLink);
 setInterval(checkDeviceLink, 15000);
 setInterval(() => {
-  if (!workspace.inert && !document.hidden && $('[data-screen="moments"]').classList.contains('active')) loadMoments();
+  if (workspace.inert || document.hidden) return;
+  const screen = $('.screen.active').dataset.screen;
+  if (screen === 'moments') loadMoments();
+  if (screen === 'home') loadTogether();
+  if (screen === 'device') updateConnection();
 }, 5000);
-
-updateStats();
