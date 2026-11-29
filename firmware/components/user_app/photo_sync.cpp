@@ -5,6 +5,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+#include <atomic>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -13,6 +14,7 @@
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
+#include "nvs.h"
 #include "lvgl.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include "lvgl_port_bsp.h"
@@ -29,8 +31,9 @@ static const char *TAG = "BIBI_SYNC";
 static constexpr char DEVICE_NAME[] = "BIBI-7K2P9";
 static constexpr char PHOTO_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/photo";
 static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album";
-// Per-device prototype key. The web client has a separate upload-only key.
+static constexpr char PAIRING_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/pairing";
 static constexpr char DEVICE_API_KEY[] = BIBI_DEVICE_API_KEY;
+static std::atomic_bool pairing_locked{true};
 static constexpr int32_t photo_full_side = 466;
 static constexpr size_t PHOTO_BYTES = photo_full_side * photo_full_side * sizeof(uint16_t);
 
@@ -250,8 +253,49 @@ static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &
         esp_http_client_close(client);
     }
     esp_http_client_cleanup(client);
-    if (!ok) ESP_LOGW(TAG, "Album request failed: %s", url);
+    if (!ok) ESP_LOGW(TAG, "Device request failed: %s", url);
     return ok;
+}
+
+bool photo_pairing_locked(void) {
+    return pairing_locked.load();
+}
+
+static void save_pairing_confirmation() {
+    nvs_handle_t storage;
+    auto result = nvs_open("bibi_pairing", NVS_READWRITE, &storage);
+    if (result == ESP_OK) {
+        result = nvs_set_u8(storage, "confirmed", 1);
+        if (result == ESP_OK) result = nvs_commit(storage);
+        nvs_close(storage);
+    }
+    if (result != ESP_OK) ESP_LOGW("BIBI_PAIR", "Could not save activation: %s", esp_err_to_name(result));
+}
+
+static bool poll_pairing() {
+    char body[20] = {};
+    size_t received;
+    if (!read_bytes(PAIRING_URL, reinterpret_cast<uint8_t *>(body), sizeof(body) - 1, received)) return false;
+    if (received == 7 && std::strcmp(body, "PAIRED\n") == 0) {
+        if (!lvgl_lock(1000)) return true;
+        const bool displayed = bibi_pairing_confirmed();
+        if (displayed) pairing_locked.store(false);
+        lvgl_unlock();
+        if (displayed) {
+            save_pairing_confirmation();
+            ESP_LOGI("BIBI_PAIR", "Activation confirmed");
+            vTaskDelay(pdMS_TO_TICKS(2200));
+        }
+        return true;
+    }
+    if (received != 14 || std::strncmp(body, "PAIR ", 5) != 0 || body[13] != '\n') return false;
+    body[13] = '\0';
+    if (std::strspn(body + 5, "ABCDEFGHJKLMNPQRSTUVWXYZ23456789") != 8) return false;
+    if (lvgl_lock(1000)) {
+        bibi_pairing_code_changed(body + 5);
+        lvgl_unlock();
+    }
+    return true;
 }
 
 static bool read_album(uint64_t *versions, size_t &count) {
@@ -501,8 +545,23 @@ static void request_adjacent(bool newer) {
 
 static void sync_task(void *) {
     TickType_t last_poll = xTaskGetTickCount() - pdMS_TO_TICKS(5000);
+    TickType_t last_pairing_poll = last_poll;
     unsigned album_failures = 0;
+    unsigned pairing_failures = 0;
     while (true) {
+        if (photo_pairing_locked()) {
+            const TickType_t now = xTaskGetTickCount();
+            if (bibi_wifi_ready() && now - last_pairing_poll >= pdMS_TO_TICKS(3500)) {
+                last_pairing_poll = now;
+                if (poll_pairing()) pairing_failures = 0;
+                else if (++pairing_failures >= 3) {
+                    pairing_failures = 0;
+                    bibi_wifi_try_next();
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
         if (bibi_wifi_ready()) {
             const TickType_t now = xTaskGetTickCount();
             if (now - last_poll >= pdMS_TO_TICKS(5000)) {
@@ -615,6 +674,14 @@ void photo_sync_ui_init(void) {
 }
 
 void photo_sync_init(void) {
+    nvs_handle_t storage;
+    uint8_t confirmed = 0;
+    if (nvs_open("bibi_pairing", NVS_READONLY, &storage) == ESP_OK) {
+        nvs_get_u8(storage, "confirmed", &confirmed);
+        nvs_close(storage);
+    }
+    pairing_locked.store(confirmed != 1);
+    ESP_LOGI("BIBI_PAIR", "%s", confirmed == 1 ? "Activated" : "Waiting for web activation");
     bibi_wifi_init();
     ble_init();
     xTaskCreate(sync_task, "bibi_photo_sync", 8192, nullptr, 4, nullptr);

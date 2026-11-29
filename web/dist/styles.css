@@ -129,6 +129,18 @@ h2 { letter-spacing: -.035em; }
 .registration.open { opacity: 1; visibility: visible; }
 .registration-card { position: relative; width: min(440px, 100%); max-height: min(880px, calc(100dvh - 24px)); overflow-y: auto; scrollbar-width: none; padding: 30px; border-radius: 36px; background: #fff; box-shadow: 0 32px 100px rgba(0,0,0,.38); }
 .registration-card::-webkit-scrollbar { display: none; }
+.profile-form label > input { display: block; width: 100%; margin-top: 6px; }
+.form-error { color: #a42d56; font-size: 16px; line-height: 1.4; margin: 0; }
+.form-error:empty { display: none; }
+#deviceCode { text-transform: uppercase; letter-spacing: .14em; font-weight: 800; font-size: 21px; }
+.success-step.active .success-ring { animation: bibiUnlocked .7s cubic-bezier(.18, 1.2, .45, 1) both; }
+@keyframes bibiUnlocked {
+  from { opacity: 0; transform: scale(.76); }
+  to { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .success-step.active .success-ring { animation: none; }
+}
 .registration-progress { display: flex; gap: 6px; margin-bottom: 25px; }
 .registration-progress i { height: 5px; flex: 1; border-radius: 99px; background: #eeeaf2; transition: background .3s; }
 .registration-progress i.active { background: linear-gradient(90deg, var(--violet), var(--pink)); }

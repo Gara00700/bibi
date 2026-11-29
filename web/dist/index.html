@@ -12,7 +12,7 @@
   <div class="ambient ambient-one"></div>
   <div class="ambient ambient-two"></div>
 
-  <main class="workspace">
+  <main class="workspace" inert>
     <section class="phone" aria-label="Прототип приложения BIBI">
       <header class="topbar">
         <div class="brand"><span class="brand-mark">✶</span> BIBI</div>
@@ -93,7 +93,7 @@
           </div>
           <button class="wide-button" id="testDelivery">Проверить доставку фото</button>
           <button class="wide-button bluetooth-button" id="wifiSetupButton">Настроить Wi‑Fi через Bluetooth</button>
-          <button class="ghost-button" id="pairDeviceButton">Привязать другой BIBI по QR</button>
+          <button class="ghost-button" id="signOutButton">Выйти из аккаунта</button>
           <button class="ghost-button" id="inviteButton">Пригласить партнёра</button>
         </section>
       </div>
@@ -114,7 +114,7 @@
         <div><span>02</span><p><b>Найдите пару</b><small>Один инвайт связывает два питомца.</small></p></div>
         <div><span>03</span><p><b>Растите вместе</b><small>Фото, реакции и забота формируют его характер.</small></p></div>
       </div>
-      <button class="demo-button" id="restartDemo">Пройти регистрацию заново</button>
+      <button class="demo-button" id="restartDemo">Сменить аккаунт</button>
     </aside>
   </main>
 
@@ -160,77 +160,55 @@
     </section>
   </div>
 
-  <div class="onboarding" id="onboarding" aria-hidden="true">
-    <div class="onboarding-card">
-      <button class="skip" id="skipOnboarding">Пропустить</button>
-      <div class="onboard-art" id="onboardArt"><div class="mini-device"><div class="mini-face"><i></i><i></i></div></div></div>
-      <p class="eyebrow" id="onboardStep">Шаг 1 из 3</p>
-      <h2 id="onboardTitle">Питомец, которого вы растите вместе</h2>
-      <p id="onboardText">Ваши касания, фотографии и забота постепенно создают его характер.</p>
-      <div class="onboard-dots"><i class="active"></i><i></i><i></i></div>
-      <button class="wide-button" id="nextOnboarding">Продолжить</button>
-    </div>
-  </div>
-
-  <div class="registration" id="registration" aria-hidden="true">
-    <section class="registration-card" aria-live="polite">
-      <div class="registration-progress"><i class="active"></i><i></i><i></i><i></i></div>
-
+  <div class="registration open" id="registration" aria-hidden="false">
+    <section class="registration-card" aria-label="Аккаунт БИБИ">
       <div class="registration-step active" data-register-step="welcome">
-        <div class="welcome-orbit">
+        <div class="welcome-orbit" aria-hidden="true">
           <div class="mini-device register-device"><div class="mini-face"><i></i><i></i></div></div>
           <span class="orbit-dot one"></span><span class="orbit-dot two"></span>
         </div>
-        <p class="eyebrow">Добро пожаловать</p>
-        <h2>Познакомься со своим BIBI</h2>
-        <p>Включи устройство. На его круглом экране появится персональный QR‑код — так мы безопасно привяжем его к твоему профилю.</p>
-        <button class="wide-button" id="startRegistration">Начать регистрацию</button>
-        <button class="text-button" id="existingAccount">У меня уже есть аккаунт</button>
+        <h2>Познакомься с БИБИ</h2>
+        <p>Карманный питомец, который хранит ваши фото. Чтобы открыть устройство, создай аккаунт и отсканируй QR с экрана брелока.</p>
+        <button class="wide-button" id="startRegistration">Создать аккаунт</button>
+        <button class="text-button" id="existingAccount">Войти</button>
       </div>
 
-      <div class="registration-step" data-register-step="scan">
-        <button class="registration-back" data-register-back aria-label="Назад">‹</button>
-        <p class="eyebrow">Подключение устройства</p>
-        <h2>Отсканируй код с BIBI</h2>
-        <p>Наведи камеру телефона на QR‑код, который появился на экране устройства.</p>
-        <div class="scanner" id="scanner">
-          <video id="scannerVideo" playsinline muted></video>
-          <div class="scanner-empty" id="scannerEmpty"><span>⌗</span><b>Камера ещё не включена</b><small>Мы запросим доступ только для сканирования</small></div>
-          <div class="scanner-frame"><i></i><i></i><i></i><i></i><span></span></div>
-          <div class="scan-success" id="scanSuccess"><b>✓</b><span>BIBI найден</span></div>
-        </div>
-        <button class="wide-button" id="startScanner">Включить камеру</button>
-        <button class="demo-scan" id="demoScan">Демо: считать код с BIBI</button>
-        <button class="text-button" id="manualToggle">Ввести код вручную</button>
-        <form class="manual-code" id="manualCode">
-          <label for="deviceCode">Код подключения</label>
-          <div><input id="deviceCode" autocomplete="one-time-code" placeholder="BIBI-7K2P9" maxlength="12"><button>Проверить</button></div>
-          <small id="codeError"></small>
+      <div class="registration-step" data-register-step="account">
+        <button class="registration-back" id="accountBack" aria-label="Назад">‹</button>
+        <h2 id="accountTitle">Создай аккаунт</h2>
+        <form id="accountForm" class="profile-form">
+          <label id="nameField">Имя
+            <input id="registerName" maxlength="24" autocomplete="nickname" placeholder="Твоё имя">
+          </label>
+          <label>Почта
+            <input id="registerEmail" required type="email" autocomplete="username" maxlength="254">
+          </label>
+          <label>Пароль
+            <input id="registerPassword" required type="password" minlength="10" maxlength="128" autocomplete="new-password">
+          </label>
+          <p id="accountError" class="form-error" role="alert"></p>
+          <button class="wide-button" id="accountSubmit">Создать аккаунт</button>
         </form>
       </div>
 
-      <div class="registration-step" data-register-step="profile">
-        <button class="registration-back" data-register-back aria-label="Назад">‹</button>
-        <div class="linked-device"><span>✦</span><div><b>BIBI найден</b><small>Устройство BIBI‑C6 · рядом</small></div><i>✓</i></div>
-        <p class="eyebrow">Твой профиль</p>
-        <h2>Как BIBI будет тебя называть?</h2>
-        <form id="profileForm" class="profile-form">
-          <label for="registerName">Имя</label>
-          <input id="registerName" required maxlength="24" placeholder="Например, Игорь" value="Игорь">
-          <label for="registerEmail">Почта</label>
-          <input id="registerEmail" required type="email" autocomplete="email" placeholder="you@example.com">
-          <label class="consent"><input id="registerConsent" type="checkbox" required><span>Я принимаю условия и разрешаю синхронизацию моментов между моими устройствами.</span></label>
-          <button class="wide-button">Создать аккаунт</button>
+      <div class="registration-step" data-register-step="pair">
+        <h2>Привяжи своего БИБИ</h2>
+        <p>Открой камеру телефона и наведи её на QR на экране БИБИ. Если сайт уже открыт по QR, код подставится сам.</p>
+        <form id="pairForm" class="profile-form">
+          <label>Код с экрана БИБИ
+            <input id="deviceCode" autocomplete="one-time-code" placeholder="XXXX-XXXX" maxlength="9" required autocapitalize="characters" spellcheck="false">
+          </label>
+          <p id="codeError" class="form-error" role="alert"></p>
+          <button class="wide-button">Привязать БИБИ</button>
         </form>
+        <button class="text-button" id="pairLogout">Выйти из аккаунта</button>
       </div>
 
       <div class="registration-step success-step" data-register-step="success">
-        <div class="success-ring"><div class="mini-device"><div class="mini-face"><i></i><i></i></div></div><b>✓</b></div>
-        <p class="eyebrow">Всё получилось</p>
-        <h2>BIBI теперь твой</h2>
-        <p>Аккаунт создан, устройство подключено. Теперь пригласи своего человека и растите питомца вместе.</p>
-        <div class="success-details"><span><i>◉</i><b>BIBI‑C6</b><small>Подключён</small></span><span><i>⌁</i><b>Wi‑Fi</b><small>Готов к настройке</small></span></div>
-        <button class="wide-button" id="finishRegistration">Открыть приложение</button>
+        <div class="success-ring" aria-hidden="true"><div class="mini-device"><div class="mini-face"><i></i><i></i></div></div><b>✓</b></div>
+        <h2>БИБИ теперь твой</h2>
+        <p>Брелок привязан к твоему аккаунту. Теперь можно отправить ему первое фото.</p>
+        <button class="wide-button" id="finishRegistration">Открыть БИБИ</button>
       </div>
     </section>
   </div>

@@ -302,8 +302,7 @@ $('#copyCode').addEventListener('click', async () => {
 });
 
 $('#profileButton').addEventListener('click', () => {
-  const profile = JSON.parse(localStorage.getItem('bibi-profile') || '{}');
-  toast(`Профиль ${profile.name || 'Игоря'} · BIBI на связи`);
+  toast(authenticatedName || 'Войди в аккаунт БИБИ');
 });
 
 // Eyes follow the pointer inside the pet card, giving the product its living quality.
@@ -315,172 +314,127 @@ $('#petCard').addEventListener('pointermove', event => {
 });
 $('#petCard').addEventListener('pointerleave', () => $$('.pupil').forEach(pupil => pupil.style.transform = ''));
 
-const onboarding = $('#onboarding');
-const onboardingContent = [
-  {
-    title: 'Питомец, которого вы растите вместе',
-    text: 'Ваши касания, фотографии и забота постепенно создают его характер.',
-    background: 'linear-gradient(145deg, #7d65ef, #ff8eb9)',
-  },
-  {
-    title: 'Привяжи BIBI за пару минут',
-    text: 'Приложение найдёт устройство по Bluetooth, подключит его к Wi‑Fi и сохранит в твоём аккаунте.',
-    background: 'linear-gradient(145deg, #4d9fe8, #6a5ce7)',
-  },
-  {
-    title: 'Пригласи своего человека',
-    text: 'Один код свяжет ваши устройства. С этого момента вы вместе заботитесь об одном Биби.',
-    background: 'linear-gradient(145deg, #ff7ba6, #f4a559)',
-  },
-];
-let onboardIndex = 0;
-function renderOnboarding() {
-  const content = onboardingContent[onboardIndex];
-  $('#onboardStep').textContent = `Шаг ${onboardIndex + 1} из 3`;
-  $('#onboardTitle').textContent = content.title;
-  $('#onboardText').textContent = content.text;
-  $('#onboardArt').style.background = content.background;
-  $$('.onboard-dots i').forEach((dot, index) => dot.classList.toggle('active', index === onboardIndex));
-  $('#nextOnboarding').textContent = onboardIndex === 2 ? 'Открыть BIBI' : 'Продолжить';
-}
-function closeOnboarding() {
-  onboarding.classList.remove('open');
-  onboarding.setAttribute('aria-hidden', 'true');
-  localStorage.setItem('bibi-onboarding', 'seen');
-}
-$('#nextOnboarding').addEventListener('click', () => {
-  if (onboardIndex < 2) { onboardIndex += 1; renderOnboarding(); }
-  else closeOnboarding();
-});
-$('#skipOnboarding').addEventListener('click', closeOnboarding);
-// Registration and QR pairing flow. BarcodeDetector is used when the browser
-// supports it; manual entry remains available for iOS versions without it.
 const registration = $('#registration');
-const registerSteps = ['welcome', 'scan', 'profile', 'success'];
-let registerStep = 'welcome';
-let scannerStream = null;
-let scannerTimer = null;
+const workspace = $('.workspace');
+let authenticatedName = '';
+let accountMode = 'register';
+let pendingPair = /^#pair=([A-Z2-9]{8})$/i.exec(location.hash)?.[1] || '';
+const errorMessages = {
+  invalid_fields: 'Проверь имя и почту. В пароле должно быть не меньше 10 символов.',
+  account_exists: 'Аккаунт с такой почтой уже есть. Войди с паролем.',
+  wrong_credentials: 'Почта или пароль не совпали.',
+  invalid_pair_code: 'Код неверный или уже истёк. Возьми новый код с экрана БИБИ.',
+  device_claimed: 'Этот БИБИ уже привязан к другому аккаунту.',
+  try_later: 'Слишком много попыток. Попробуй чуть позже.',
+  login_required: 'Войди в аккаунт и повтори привязку.',
+};
 
-function showRegistrationStep(name) {
-  registerStep = name;
-  $$('.registration-step').forEach(step => step.classList.toggle('active', step.dataset.registerStep === name));
-  $$('.registration-progress i').forEach((dot, index) => dot.classList.toggle('active', index <= registerSteps.indexOf(name)));
-  if (name !== 'scan') stopScanner();
-}
-
-function openRegistration(step = 'welcome') {
-  onboarding.classList.remove('open');
+function showRegistrationStep(step) {
+  workspace.inert = true;
   registration.classList.add('open');
   registration.setAttribute('aria-hidden', 'false');
-  showRegistrationStep(step);
+  $$('.registration-step').forEach(item => {
+    item.classList.toggle('active', item.dataset.registerStep === step);
+  });
 }
 
-function closeRegistration() {
-  stopScanner();
+function showAccount(mode) {
+  accountMode = mode;
+  const creating = mode === 'register';
+  $('#nameField').hidden = !creating;
+  $('#registerName').required = creating;
+  $('#registerPassword').autocomplete = creating ? 'new-password' : 'current-password';
+  $('#accountTitle').textContent = creating ? 'Создай аккаунт' : 'Вход в БИБИ';
+  $('#accountSubmit').textContent = creating ? 'Создать аккаунт' : 'Войти';
+  $('#accountError').textContent = '';
+  showRegistrationStep('account');
+}
+
+function openBibi() {
   registration.classList.remove('open');
   registration.setAttribute('aria-hidden', 'true');
+  workspace.inert = false;
+  $('#profileButton').textContent = authenticatedName.slice(0, 1).toUpperCase() || 'Б';
+  setScreen('device');
 }
 
-function stopScanner() {
-  window.clearTimeout(scannerTimer);
-  scannerTimer = null;
-  if (scannerStream) scannerStream.getTracks().forEach(track => track.stop());
-  scannerStream = null;
-  const video = $('#scannerVideo');
-  video.srcObject = null;
-  $('#scanner').classList.remove('camera-on');
+async function accountRequest(path, data) {
+  const response = await fetch('/app-api/' + path, data === undefined ?
+    { cache: 'no-store' } :
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+  if (response.status === 429) throw new Error('try_later');
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error);
+  return payload;
 }
 
-function acceptDeviceCode(value = 'BIBI-7K2P9') {
-  const normalized = String(value).trim().toUpperCase();
-  const code = normalized.startsWith('BIBI://')
-    ? (normalized.match(/(?:CODE=|PAIR\/)([A-Z0-9-]+)/)?.[1] || '7K2P9')
-    : normalized.replace(/[^A-Z0-9-]/g, '');
-  if (!/^BIBI-[A-Z0-9]{5,8}$/.test(code) && !/^[A-Z0-9]{5,8}$/.test(code)) return false;
-  localStorage.setItem('bibi-device-code', code.startsWith('BIBI-') ? code : `BIBI-${code}`);
-  $('#scanner').classList.add('found');
-  if (navigator.vibrate) navigator.vibrate([40, 30, 80]);
-  stopScanner();
-  setTimeout(() => showRegistrationStep('profile'), 800);
-  return true;
-}
-
-async function scanFrame(detector) {
-  if (!scannerStream || registerStep !== 'scan') return;
-  try {
-    const codes = await detector.detect($('#scannerVideo'));
-    if (codes.length && acceptDeviceCode(codes[0].rawValue)) return;
-  } catch (_) {}
-  scannerTimer = window.setTimeout(() => scanFrame(detector), 260);
-}
-
-async function startScanner() {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    $('#manualCode').classList.add('open');
-    toast('Камера недоступна — введи код вручную');
+function useSession(session) {
+  authenticatedName = session.name || '';
+  if (session.paired) {
+    if (pendingPair) history.replaceState(null, '', location.pathname + location.search);
+    openBibi();
     return;
   }
+  if (session.name) {
+    if (pendingPair) $('#deviceCode').value = pendingPair;
+    showRegistrationStep('pair');
+    return;
+  }
+  showRegistrationStep('welcome');
+}
+
+async function runForm(form, errorNode, submit) {
+  const button = $('button', form);
+  button.disabled = true;
+  errorNode.textContent = '';
   try {
-    scannerStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
-    const video = $('#scannerVideo');
-    video.srcObject = scannerStream;
-    await video.play();
-    $('#scanner').classList.add('camera-on');
-    $('#startScanner').textContent = 'Камера включена';
-    if ('BarcodeDetector' in window) {
-      const formats = await BarcodeDetector.getSupportedFormats();
-      const detector = new BarcodeDetector({ formats: formats.includes('qr_code') ? ['qr_code'] : formats });
-      scanFrame(detector);
-    } else {
-      $('#manualCode').classList.add('open');
-      toast('Наведи камеру или введи код под QR');
-    }
-  } catch (_) {
-    $('#manualCode').classList.add('open');
-    toast('Нет доступа к камере — используй код под QR');
+    await submit();
+  } catch (error) {
+    errorNode.textContent = errorMessages[error.message] || 'Сервер БИБИ недоступен. Попробуй ещё раз.';
+  } finally {
+    button.disabled = false;
   }
 }
 
-$('#startRegistration').addEventListener('click', () => showRegistrationStep('scan'));
-$('#existingAccount').addEventListener('click', () => {
-  toast('Сначала привяжем BIBI к существующему аккаунту');
-  showRegistrationStep('scan');
-});
-$('#startScanner').addEventListener('click', startScanner);
-$('#demoScan').addEventListener('click', () => {
-  $('#scanner').classList.add('camera-on');
-  setTimeout(() => acceptDeviceCode('BIBI-7K2P9'), 500);
-});
-$('#manualToggle').addEventListener('click', () => $('#manualCode').classList.toggle('open'));
-$('#manualCode').addEventListener('submit', event => {
+$('#startRegistration').addEventListener('click', () => showAccount('register'));
+$('#existingAccount').addEventListener('click', () => showAccount('login'));
+$('#accountBack').addEventListener('click', () => showRegistrationStep('welcome'));
+$('#accountForm').addEventListener('submit', event => {
   event.preventDefault();
-  const valid = acceptDeviceCode($('#deviceCode').value);
-  $('#codeError').textContent = valid ? '' : 'Проверь код: он начинается с BIBI‑ и содержит 5–8 символов.';
+  const form = event.currentTarget;
+  runForm(form, $('#accountError'), async () => {
+    const session = await accountRequest(accountMode, {
+      name: $('#registerName').value.trim(),
+      email: $('#registerEmail').value.trim(),
+      password: $('#registerPassword').value,
+    });
+    $('#registerPassword').value = '';
+    useSession(session);
+  });
 });
-$$('[data-register-back]').forEach(button => button.addEventListener('click', () => {
-  showRegistrationStep(registerStep === 'profile' ? 'scan' : 'welcome');
-}));
-$('#profileForm').addEventListener('submit', event => {
+$('#pairForm').addEventListener('submit', event => {
   event.preventDefault();
-  const name = $('#registerName').value.trim();
-  const email = $('#registerEmail').value.trim();
-  if (!name || !email || !$('#registerConsent').checked) return;
-  localStorage.setItem('bibi-profile', JSON.stringify({ name, email, device: localStorage.getItem('bibi-device-code') }));
-  localStorage.setItem('bibi-registered', 'yes');
-  $('#profileButton').textContent = name.slice(0, 1).toUpperCase();
-  showRegistrationStep('success');
+  const form = event.currentTarget;
+  runForm(form, $('#codeError'), async () => {
+    const session = await accountRequest('pair', { code: $('#deviceCode').value });
+    authenticatedName = session.name;
+    pendingPair = '';
+    history.replaceState(null, '', location.pathname + location.search);
+    showRegistrationStep('success');
+  });
 });
-$('#finishRegistration').addEventListener('click', () => {
-  localStorage.setItem('bibi-onboarding', 'seen');
-  closeRegistration();
-  setScreen('device');
-  toast('BIBI подключён к твоему аккаунту');
-});
-$('#pairDeviceButton').addEventListener('click', () => openRegistration('scan'));
-$('#restartDemo').addEventListener('click', () => openRegistration('welcome'));
-
-const savedProfile = JSON.parse(localStorage.getItem('bibi-profile') || '{}');
-if (savedProfile.name) $('#profileButton').textContent = savedProfile.name.slice(0, 1).toUpperCase();
-if (!localStorage.getItem('bibi-registered')) openRegistration('welcome');
+$('#finishRegistration').addEventListener('click', openBibi);
+async function signOut() {
+  try {
+    await accountRequest('logout', {});
+    location.reload();
+  } catch (_) {
+    toast('Не удалось выйти. Попробуй ещё раз.');
+  }
+}
+$('#pairLogout').addEventListener('click', signOut);
+$('#signOutButton').addEventListener('click', signOut);
+$('#restartDemo').addEventListener('click', signOut);
+accountRequest('session').then(useSession).catch(() => showRegistrationStep('welcome'));
 
 updateStats();

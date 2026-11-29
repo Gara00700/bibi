@@ -1,10 +1,15 @@
 #pragma once
 
+inline constexpr char BIBI_WEB_URL[] = "https://bibi.89.108.79.42.nip.io/";
+
 void photo_sync_init(void);
 void photo_sync_ui_init(void);
 bool photo_sync_is_open(void);
 void photo_sync_toggle(void);
+bool photo_pairing_locked(void);
 
 // Called on the LVGL thread or with the LVGL lock held.
 void bibi_photo_visibility_changed(bool open);
+bool bibi_pairing_code_changed(const char *code);
+bool bibi_pairing_confirmed(void);
 

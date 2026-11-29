@@ -5,17 +5,17 @@ import os
 import tempfile
 import threading
 import time
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+from accounts import Accounts, COOKIE_NAME, SESSION_TTL
 
 
 DEVICE_CODE = os.environ.get("BIBI_DEVICE_CODE", "BIBI-7K2P9")
 DEVICE_KEY = os.environ["BIBI_DEVICE_KEY"]
-UPLOAD_KEY = os.environ["BIBI_UPLOAD_KEY"]
-ALLOWED_ORIGIN = os.environ.get(
-    "BIBI_ALLOWED_ORIGIN",
-    "https://bibi-couple-prototype.kznsa16.chatgpt.site",
+WEB_ORIGIN = os.environ.get(
+    "BIBI_WEB_ORIGIN", "https://bibi.89.108.79.42.nip.io",
 )
 DATA_DIR = Path(os.environ.get("BIBI_DATA_DIR", "/var/lib/bibi-api"))
 PHOTO_BYTES = 466 * 466 * 2
@@ -24,6 +24,8 @@ META_PATH = DATA_DIR / "latest.json"
 ALBUM_DIR = DATA_DIR / "album"
 ALBUM_WINDOW = 32
 ALBUM_LOCK = threading.Lock()
+ACCOUNTS = Accounts(DATA_DIR / "accounts.sqlite3")
+AUTH_SLOTS = threading.BoundedSemaphore(4)
 
 
 def album_versions() -> list[int]:
@@ -73,73 +75,90 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print(f"{self.address_string()} - {fmt % args}", flush=True)
 
-    def cors_headers(self):
-        origin = self.headers.get("Origin")
-        if origin == ALLOWED_ORIGIN:
-            self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Vary", "Origin")
-        self.send_header(
-            "Access-Control-Allow-Headers",
-            "content-type, x-bibi-upload-key, x-bibi-device-key, x-bibi-width, x-bibi-height",
-        )
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Max-Age", "86400")
-
-    def finish_response(self, status: int, body: bytes, content_type: str):
+    def finish_response(self, status: int, body: bytes, content_type: str, cookie=None):
         self.send_response(status)
-        self.cors_headers()
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if cookie is not None:
+            lifetime = SESSION_TTL if cookie else 0
+            self.send_header("Set-Cookie", f"{COOKIE_NAME}={cookie}; Path=/; Max-Age={lifetime}; Secure; HttpOnly; SameSite=Lax")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def json_response(self, status: int, payload: dict):
+    def json_response(self, status: int, payload: dict, cookie=None):
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
-        self.finish_response(status, body, "application/json; charset=utf-8")
+        self.finish_response(status, body, "application/json; charset=utf-8", cookie)
+
+    def error(self, status, reason):
+        self.json_response(status, {"ok": False, "error": reason})
 
     def authorized_device(self) -> bool:
         return same_secret(self.headers.get("X-BIBI-Device-Key"), DEVICE_KEY)
 
-    def authorized_upload(self) -> bool:
-        return same_secret(self.headers.get("X-BIBI-Upload-Key"), UPLOAD_KEY)
+    def session_token(self):
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            return None
+        return cookie[COOKIE_NAME].value if COOKIE_NAME in cookie else None
+
+    def owner_session(self):
+        user = ACCOUNTS.session_user(self.session_token())
+        return user and user["id"] == ACCOUNTS.owner(DEVICE_CODE)
+
+    def status(self):
+        versions = album_versions()
+        payload = {"ok": True, "code": DEVICE_CODE, "hasPhoto": bool(versions)}
+        if versions:
+            payload.update(version=str(versions[-1]), bytes=PHOTO_BYTES)
+        self.json_response(200, payload)
 
     def valid_device_path(self, suffix: str) -> bool:
         return urlparse(self.path).path == f"/api/devices/{DEVICE_CODE}/{suffix}"
-
-    def do_OPTIONS(self):
-        self.send_response(204)
-        self.cors_headers()
-        self.send_header("Content-Length", "0")
-        self.end_headers()
 
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/health":
             self.json_response(200, {"ok": True})
             return
-        if self.valid_device_path("status"):
-            if not (self.authorized_device() or self.authorized_upload()):
-                self.json_response(401, {"ok": False, "error": "unauthorized"})
+        if path == "/app-api/session":
+            user = ACCOUNTS.session_user(self.session_token())
+            self.json_response(200, {
+                "name": user["name"] if user else None,
+                "paired": bool(user and user["id"] == ACCOUNTS.owner(DEVICE_CODE)),
+            })
+            return
+        if path == f"/app-api/devices/{DEVICE_CODE}/status":
+            if not self.owner_session():
+                self.error(403, "pairing_required")
                 return
-            versions = album_versions()
-            payload = {"ok": True, "code": DEVICE_CODE, "hasPhoto": bool(versions)}
-            if versions:
-                payload.update(version=str(versions[-1]), bytes=PHOTO_BYTES)
-            self.json_response(200, payload)
+            self.status()
+            return
+        if self.valid_device_path("pairing"):
+            if not self.authorized_device():
+                self.error(401, "unauthorized")
+                return
+            code = ACCOUNTS.pairing_code(DEVICE_CODE)
+            body = f"PAIR {code}\n" if code else "PAIRED\n"
+            self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
+            return
+        if self.valid_device_path("status"):
+            if not self.can_read_device():
+                return
+            self.status()
             return
         if self.valid_device_path("album"):
-            if not self.authorized_device():
-                self.json_response(401, {"ok": False, "error": "unauthorized"})
+            if not self.can_read_device():
                 return
             body = "".join(f"{version}\n" for version in album_versions()[-ALBUM_WINDOW:])
             self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
             return
         photo_prefix = f"/api/devices/{DEVICE_CODE}/photo/"
         if self.valid_device_path("photo") or path.startswith(photo_prefix):
-            if not self.authorized_device():
-                self.json_response(401, {"ok": False, "error": "unauthorized"})
+            if not self.can_read_device():
                 return
             if path.startswith(photo_prefix):
                 version = path[len(photo_prefix):]
@@ -158,12 +177,48 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.json_response(404, {"ok": False, "error": "not_found"})
 
+    def can_read_device(self):
+        if not self.authorized_device():
+            self.error(401, "unauthorized")
+        elif not ACCOUNTS.owner(DEVICE_CODE):
+            self.error(403, "pairing_required")
+        else:
+            return True
+        return False
+
+    def read_json(self):
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+            if not 0 < length <= 4096 or self.headers.get("Content-Type") != "application/json":
+                return None
+            data = json.loads(self.rfile.read(length))
+            return data if isinstance(data, dict) else None
+        except (ValueError, UnicodeError):
+            return None
+
     def do_POST(self):
-        if not self.valid_device_path("photo"):
-            self.json_response(404, {"ok": False, "error": "not_found"})
+        path = urlparse(self.path).path
+        if not path.startswith("/app-api/"):
+            self.error(404, "not_found")
             return
-        if not self.authorized_upload():
-            self.json_response(401, {"ok": False, "error": "unauthorized"})
+        if self.headers.get("Origin") != WEB_ORIGIN:
+            self.error(403, "invalid_origin")
+            return
+        if path == "/app-api/logout":
+            ACCOUNTS.sign_out(self.session_token())
+            self.json_response(200, {"ok": True}, "")
+            return
+        if path in ("/app-api/register", "/app-api/login", "/app-api/pair"):
+            self.account_action(path)
+            return
+        if path != f"/app-api/devices/{DEVICE_CODE}/photo":
+            self.error(404, "not_found")
+            return
+        if not self.owner_session():
+            self.error(403, "pairing_required")
+            return
+        if self.headers.get("Content-Type") != "application/x-bibi-rgb565":
+            self.error(415, "invalid_image_type")
             return
         try:
             length = int(self.headers.get("Content-Length", "-1"))
@@ -182,9 +237,46 @@ class Handler(BaseHTTPRequestHandler):
         version = save_photo(body)
         self.json_response(200, {"ok": True, "version": str(version), "bytes": PHOTO_BYTES})
 
+    def account_action(self, path):
+        data = self.read_json()
+        if data is None:
+            self.error(400, "invalid_fields")
+            return
+        if path == "/app-api/pair":
+            user = ACCOUNTS.session_user(self.session_token())
+            if not user:
+                self.error(401, "login_required")
+                return
+            issue = ACCOUNTS.claim(DEVICE_CODE, user["id"], data.get("code"))
+            if issue:
+                self.error(409 if issue == "device_claimed" else 400, issue)
+                return
+            self.json_response(200, {"ok": True, "paired": True, "name": user["name"]})
+            return
+
+        if not AUTH_SLOTS.acquire(blocking=False):
+            self.error(429, "try_later")
+            return
+        try:
+            name = data.get("name", "") if path == "/app-api/register" else None
+            if path == "/app-api/register" and not isinstance(name, str):
+                self.error(400, "invalid_fields")
+                return
+            token, issue = ACCOUNTS.sign_in(data.get("email"), data.get("password"), name)
+        finally:
+            AUTH_SLOTS.release()
+        if issue:
+            code = {"account_exists": 409, "wrong_credentials": 401}.get(issue, 400)
+            self.error(code, issue)
+            return
+        user = ACCOUNTS.session_user(token)
+        self.json_response(200, {"ok": True, "name": user["name"],
+                                 "paired": user["id"] == ACCOUNTS.owner(DEVICE_CODE)}, token)
+
 
 if __name__ == "__main__":
     ALBUM_DIR.mkdir(parents=True, exist_ok=True)
     import_latest()
+    ACCOUNTS.initialize()
     server = ThreadingHTTPServer(("127.0.0.1", 8787), Handler)
     server.serve_forever()
