@@ -323,6 +323,9 @@ static lv_obj_t *pairing_code_label;
 static lv_obj_t *pairing_hint;
 static lv_obj_t *pairing_success_panel;
 static lv_obj_t *pairing_success_disk;
+static lv_obj_t *reset_panel;
+static lv_obj_t *reset_hint;
+static bool reset_open;
 static char shown_pairing_code[9];
 static bool pairing_open;
 static bool pairing_unlocking;
@@ -902,6 +905,12 @@ static void open_wifi_setup() {
     set_brightness(255);
 }
 
+static void close_reset_screen() {
+    reset_open = false;
+    lv_obj_set_hidden(reset_panel, true);
+    last_activity = lv_tick_get();
+}
+
 static void settings_tick(lv_timer_t *) {
     static bool raw = false, stable = false;
     static uint32_t edge = 0;
@@ -920,6 +929,10 @@ static void settings_tick(lv_timer_t *) {
         return;
     }
     if (pairing_unlocking) return;
+    if (reset_open) {
+        if (toggle) close_reset_screen();
+        return;
+    }
     if (photo_pairing_locked()) {
         if (toggle) open_wifi_setup();
         return;
@@ -957,6 +970,7 @@ static void settings_tick(lv_timer_t *) {
 void bibi_photo_visibility_changed(bool open) {
     const uint32_t now = lv_tick_get();
     if (open) {
+        if (reset_open) close_reset_screen();
         close_wifi_setup();
         if (settings_open) lv_obj_set_hidden(settings_panel, true);
         if (pairing_open) lv_obj_set_hidden(pairing_panel, true);
@@ -1017,6 +1031,20 @@ static void refresh_vibration_settings() {
                       level ? "Buzz on new photos" : "Vibration is off");
 }
 
+static void show_activation_screen() {
+    shown_pairing_code[0] = '\0';
+    pairing_open = true;
+    lv_label_set_text(pairing_title, "Meet BIBI");
+    lv_label_set_text(pairing_instruction, photo_pairing_reset_pending() ?
+                      "Resetting the link" : "Getting your activation code");
+    lv_qrcode_set_data(pairing_qr, BIBI_WEB_URL);
+    lv_label_set_text(pairing_code_label, "----  ----");
+    lv_label_set_text(pairing_hint, "PWR to set up Wi-Fi");
+    lv_obj_set_hidden(pairing_panel, false);
+    lv_obj_move_foreground(pairing_panel);
+    set_brightness(255);
+}
+
 static void settings_action(lv_event_t *event) {
     if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
     const auto action = reinterpret_cast<intptr_t>(lv_event_get_user_data(event));
@@ -1060,6 +1088,29 @@ static void settings_action(lv_event_t *event) {
     if (action == 102) {
         dog_visible = !dog_visible;
         pixel_dog_set_visible(dog_visible);
+        return;
+    }
+    if (action == 103) {
+        reset_open = true;
+        lv_label_set_text(reset_hint, "Wi-Fi is needed to finish.");
+        lv_obj_set_hidden(reset_panel, false);
+        lv_obj_move_foreground(reset_panel);
+        set_brightness(255);
+        return;
+    }
+    if (action == 104) {
+        close_reset_screen();
+        return;
+    }
+    if (action == 105) {
+        if (!photo_pairing_request_reset()) {
+            lv_label_set_text(reset_hint, "Could not save. Try again.");
+            return;
+        }
+        close_reset_screen();
+        settings_open = false;
+        lv_obj_set_hidden(settings_panel, true);
+        show_activation_screen();
         return;
     }
     volume = LV_CLAMP(0, volume + action, 100);
@@ -1151,7 +1202,9 @@ static void build_settings(lv_obj_t *screen) {
     auto *device = settings_pages[2];
     menu_button(device, "Dog / Eyes", 0, -63, 244, 44, 102);
     menu_button(device, "Wi-Fi setup", 0, -13, 244, 44, 101);
-    menu_button(device, "My BIBI", 0, 37, 244, 44, 100);
+    menu_button(device, "My BIBI", -64, 37, 116, 44, 100);
+    auto *reset_button = menu_button(device, "Reset link", 64, 37, 116, 44, 103);
+    lv_obj_set_style_text_color(lv_obj_get_child(reset_button, 0), lv_color_hex(0xFFD0CB), 0);
     sensor_status_label = menu_label(device, "", &lv_font_montserrat_16, muted, 74);
     menu_label(settings_panel, "PWR to close", &lv_font_montserrat_16, muted, 164);
     select_settings_page(0);
@@ -1275,6 +1328,23 @@ void user_ui_init(void) {
     lv_timer_create(photo_button_tick, 20, nullptr);
     build_settings(screen);
 
+    reset_panel = lv_obj_create(screen);
+    lv_obj_remove_style_all(reset_panel);
+    lv_obj_set_size(reset_panel, lv_pct(100), lv_pct(100));
+    lv_obj_set_scrollable(reset_panel, false);
+    lv_obj_set_clickable(reset_panel, true);
+    lv_obj_set_style_bg_color(reset_panel, lv_color_hex(menu_bg), 0);
+    lv_obj_set_style_bg_opa(reset_panel, LV_OPA_COVER, 0);
+    menu_label(reset_panel, "Reset account link?", &lv_font_montserrat_26, text_color, -117);
+    auto *reset_card = menu_card(reset_panel, 300, 110, -23);
+    menu_label(reset_card, "The old account loses access.\nThis BIBI gets a new code.\nIts photo gallery starts empty.",
+               &lv_font_montserrat_16, text_color, 0);
+    reset_hint = menu_label(reset_panel, "", &lv_font_montserrat_16, muted, 56);
+    menu_button(reset_panel, "Cancel", -73, 112, 132, 46, 104);
+    auto *confirm_reset = menu_button(reset_panel, "Reset link", 73, 112, 132, 46, 105);
+    lv_obj_set_style_bg_color(confirm_reset, lv_color_hex(0x8A394A), 0);
+    lv_obj_set_hidden(reset_panel, true);
+
     pairing_panel = lv_obj_create(screen);
     lv_obj_remove_style_all(pairing_panel);
     lv_obj_set_size(pairing_panel, lv_pct(100), lv_pct(100));
@@ -1288,7 +1358,7 @@ void user_ui_init(void) {
     }, LV_EVENT_CLICKED, nullptr);
 
     pairing_title = menu_label(pairing_panel, "Meet BIBI", &lv_font_montserrat_26, text_color, -162);
-    pairing_instruction = menu_label(pairing_panel, "Getting your activation code", &lv_font_montserrat_16, muted, -130);
+    pairing_instruction = menu_label(pairing_panel, "", &lv_font_montserrat_16, muted, -130);
     auto *qr_card = menu_card(pairing_panel, 222, 222, -5);
     lv_obj_set_style_bg_color(qr_card, lv_color_white(), 0);
     lv_obj_set_style_radius(qr_card, 24, 0);
@@ -1304,8 +1374,7 @@ void user_ui_init(void) {
     pairing_code_label = menu_label(code_card, "----  ----", &lv_font_montserrat_26, accent, 0);
     lv_obj_set_style_text_letter_space(pairing_code_label, 2, 0);
     pairing_hint = menu_label(pairing_panel, "PWR to set up Wi-Fi", &lv_font_montserrat_16, muted, 169);
-    pairing_open = photo_pairing_locked();
-    lv_obj_set_hidden(pairing_panel, !pairing_open);
+    lv_obj_set_hidden(pairing_panel, true);
 
     wifi_setup_panel = lv_obj_create(screen);
     lv_obj_remove_style_all(wifi_setup_panel);
@@ -1350,5 +1419,5 @@ void user_ui_init(void) {
     lv_timer_t *memory_timer = lv_timer_create(log_memory, 1800, nullptr);
     lv_timer_set_repeat_count(memory_timer, 1);
     photo_sync_ui_init();
-    if (pairing_open) lv_obj_move_foreground(pairing_panel);
+    if (photo_pairing_locked()) show_activation_screen();
 }

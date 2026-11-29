@@ -2,6 +2,7 @@
 import hmac
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -35,6 +36,11 @@ def album_versions() -> list[int]:
     )
 
 
+def active_album() -> list[int]:
+    cutoff = ACCOUNTS.album_cutoff(DEVICE_CODE)
+    return [version for version in album_versions() if version > cutoff]
+
+
 def import_latest() -> None:
     if not PHOTO_PATH.exists():
         return
@@ -50,19 +56,18 @@ def import_latest() -> None:
 
 
 def save_photo(body: bytes) -> int:
-    with ALBUM_LOCK:
-        versions = album_versions()
-        version = max(time.time_ns(), versions[-1] + 1 if versions else 1)
-        fd, temp_name = tempfile.mkstemp(prefix=".incoming-", dir=ALBUM_DIR)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(body)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temp_name, ALBUM_DIR / f"{version}.rgb565")
-        finally:
-            Path(temp_name).unlink(missing_ok=True)
-        return version
+    floor = max(max(album_versions(), default=0), ACCOUNTS.album_cutoff(DEVICE_CODE))
+    version = max(time.time_ns(), floor + 1)
+    fd, temp_name = tempfile.mkstemp(prefix=".incoming-", dir=ALBUM_DIR)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(body)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_name, ALBUM_DIR / f"{version}.rgb565")
+    finally:
+        Path(temp_name).unlink(missing_ok=True)
+    return version
 
 
 def same_secret(value: str | None, expected: str) -> bool:
@@ -110,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
         return user and user["id"] == ACCOUNTS.owner(DEVICE_CODE)
 
     def status(self):
-        versions = album_versions()
+        versions = active_album()
         payload = {"ok": True, "code": DEVICE_CODE, "hasPhoto": bool(versions)}
         if versions:
             payload.update(version=str(versions[-1]), bytes=PHOTO_BYTES)
@@ -132,10 +137,11 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
         if path == f"/app-api/devices/{DEVICE_CODE}/status":
-            if not self.owner_session():
-                self.error(403, "pairing_required")
-                return
-            self.status()
+            with ALBUM_LOCK:
+                if self.owner_session():
+                    self.status()
+                else:
+                    self.error(403, "pairing_required")
             return
         if self.valid_device_path("pairing"):
             if not self.authorized_device():
@@ -145,6 +151,10 @@ class Handler(BaseHTTPRequestHandler):
             body = f"PAIR {code}\n" if code else "PAIRED\n"
             self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
             return
+        with ALBUM_LOCK:
+            self.device_media(path)
+
+    def device_media(self, path):
         if self.valid_device_path("status"):
             if not self.can_read_device():
                 return
@@ -153,7 +163,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.valid_device_path("album"):
             if not self.can_read_device():
                 return
-            body = "".join(f"{version}\n" for version in album_versions()[-ALBUM_WINDOW:])
+            body = "".join(f"{version}\n" for version in active_album()[-ALBUM_WINDOW:])
             self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
             return
         photo_prefix = f"/api/devices/{DEVICE_CODE}/photo/"
@@ -165,8 +175,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not (version.isascii() and version.isdecimal() and len(version) <= 20):
                     self.json_response(404, {"ok": False, "error": "no_photo"})
                     return
+                if int(version) <= ACCOUNTS.album_cutoff(DEVICE_CODE):
+                    self.error(404, "no_photo")
+                    return
             else:
-                versions = album_versions()
+                versions = active_album()
                 version = str(versions[-1]) if versions else ""
             try:
                 body = (ALBUM_DIR / f"{version}.rgb565").read_bytes()
@@ -198,6 +211,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if self.valid_device_path("reset"):
+            self.reset_device()
+            return
         if not path.startswith("/app-api/"):
             self.error(404, "not_found")
             return
@@ -234,8 +250,25 @@ class Handler(BaseHTTPRequestHandler):
         if len(body) != PHOTO_BYTES:
             self.json_response(400, {"ok": False, "error": "incomplete_upload"})
             return
-        version = save_photo(body)
+        with ALBUM_LOCK:
+            if not self.owner_session():
+                self.error(403, "pairing_required")
+                return
+            version = save_photo(body)
         self.json_response(200, {"ok": True, "version": str(version), "bytes": PHOTO_BYTES})
+
+    def reset_device(self):
+        if not self.authorized_device():
+            self.error(401, "unauthorized")
+            return
+        token = self.headers.get("X-BIBI-Reset", "")
+        if not re.fullmatch(r"[a-f0-9]{32}", token):
+            self.error(400, "invalid_reset")
+            return
+        with ALBUM_LOCK:
+            cutoff = max(max(album_versions(), default=0), ACCOUNTS.album_cutoff(DEVICE_CODE))
+            ACCOUNTS.reset_owner(DEVICE_CODE, token, cutoff)
+        self.finish_response(200, b"RESET\n", "text/plain; charset=ascii")
 
     def account_action(self, path):
         data = self.read_json()

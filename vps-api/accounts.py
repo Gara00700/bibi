@@ -57,6 +57,12 @@ class Accounts:
                     challenge TEXT,
                     expires INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS ownership_resets (
+                    device TEXT NOT NULL,
+                    token TEXT NOT NULL,
+                    cutoff TEXT NOT NULL,
+                    UNIQUE(device, token)
+                );
             """)
 
     def sign_in(self, email, password, name=None):
@@ -124,6 +130,25 @@ class Accounts:
         with self.connect() as db:
             row = db.execute("SELECT owner FROM devices WHERE code=?", (code,)).fetchone()
         return row["owner"] if row else None
+
+    def album_cutoff(self, device):
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT cutoff FROM ownership_resets WHERE device=? ORDER BY rowid DESC LIMIT 1
+            """, (device,)).fetchone()
+        return int(row["cutoff"]) if row else 0
+
+    def reset_owner(self, device, token, cutoff):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            added = db.execute("""
+                INSERT INTO ownership_resets(device,token,cutoff) VALUES (?,?,?)
+                ON CONFLICT(device,token) DO NOTHING
+            """, (device, token, str(cutoff))).rowcount
+            if added:
+                db.execute("UPDATE devices SET owner=NULL,challenge=NULL,expires=0 WHERE code=?",
+                           (device,))
+            db.execute("COMMIT")
 
     def pairing_code(self, device):
         now = int(time.time())

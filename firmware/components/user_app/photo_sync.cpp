@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
@@ -32,8 +33,11 @@ static constexpr char DEVICE_NAME[] = "BIBI-7K2P9";
 static constexpr char PHOTO_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/photo";
 static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album";
 static constexpr char PAIRING_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/pairing";
+static constexpr char RESET_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/reset";
 static constexpr char DEVICE_API_KEY[] = BIBI_DEVICE_API_KEY;
 static std::atomic_bool pairing_locked{true};
+static std::atomic_bool reset_pending{false};
+static char reset_token[33];
 static constexpr int32_t photo_full_side = 466;
 static constexpr size_t PHOTO_BYTES = photo_full_side * photo_full_side * sizeof(uint16_t);
 
@@ -232,9 +236,14 @@ static esp_http_client_handle_t http_client(const char *url) {
     return client;
 }
 
-static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &received) {
+static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &received,
+                       const char *reset = nullptr) {
     auto client = http_client(url);
     if (!client) return false;
+    if (reset) {
+        esp_http_client_set_method(client, HTTP_METHOD_POST);
+        esp_http_client_set_header(client, "X-BIBI-Reset", reset);
+    }
     const esp_err_t opened = esp_http_client_open(client, 0);
     bool ok = false;
     received = 0;
@@ -261,15 +270,39 @@ bool photo_pairing_locked(void) {
     return pairing_locked.load();
 }
 
-static void save_pairing_confirmation() {
+bool photo_pairing_reset_pending(void) {
+    return reset_pending.load();
+}
+
+static bool save_pairing_confirmation(bool confirmed) {
     nvs_handle_t storage;
     auto result = nvs_open("bibi_pairing", NVS_READWRITE, &storage);
     if (result == ESP_OK) {
-        result = nvs_set_u8(storage, "confirmed", 1);
+        result = nvs_set_u8(storage, "confirmed", confirmed);
         if (result == ESP_OK) result = nvs_commit(storage);
         nvs_close(storage);
     }
     if (result != ESP_OK) ESP_LOGW("BIBI_PAIR", "Could not save activation: %s", esp_err_to_name(result));
+    return result == ESP_OK;
+}
+
+static bool send_pairing_reset() {
+    uint8_t reply[6];
+    size_t received;
+    if (!read_bytes(RESET_URL, reply, sizeof(reply), received, reset_token) ||
+        received != sizeof(reply) || std::memcmp(reply, "RESET\n", sizeof(reply)) != 0 ||
+        !save_pairing_confirmation(false)) return false;
+
+    nvs_handle_t storage;
+    auto result = nvs_open("bibi_pairing", NVS_READWRITE, &storage);
+    if (result != ESP_OK) return false;
+    result = nvs_erase_key(storage, "reset_token");
+    if (result == ESP_OK || result == ESP_ERR_NVS_NOT_FOUND) result = nvs_commit(storage);
+    nvs_close(storage);
+    if (result != ESP_OK) return false;
+    reset_pending.store(false);
+    ESP_LOGI("BIBI_PAIR", "Ownership reset confirmed");
+    return true;
 }
 
 static bool poll_pairing() {
@@ -282,7 +315,7 @@ static bool poll_pairing() {
         if (displayed) pairing_locked.store(false);
         lvgl_unlock();
         if (displayed) {
-            save_pairing_confirmation();
+            save_pairing_confirmation(true);
             ESP_LOGI("BIBI_PAIR", "Activation confirmed");
             vTaskDelay(pdMS_TO_TICKS(2200));
         }
@@ -521,6 +554,32 @@ void photo_sync_toggle(void) {
     }
 }
 
+bool photo_pairing_request_reset(void) {
+    if (photo_pairing_locked()) return false;
+    nvs_handle_t storage;
+    if (nvs_open("bibi_pairing", NVS_READWRITE, &storage) != ESP_OK) return false;
+    unsigned char random[16];
+    esp_fill_random(random, sizeof(random));
+    for (size_t i = 0; i < sizeof(random); ++i) {
+        std::snprintf(reset_token + i * 2, 3, "%02x", static_cast<unsigned>(random[i]));
+    }
+    auto saved = nvs_set_str(storage, "reset_token", reset_token);
+    if (saved == ESP_OK) saved = nvs_commit(storage);
+    nvs_close(storage);
+    if (saved != ESP_OK) return false;
+
+    latest_photo = nullptr;
+    current_photo = nullptr;
+    album_count = 0;
+    requested_photo = 0;
+    lv_timer_pause(photo_transition_timer);
+    set_photo_side(photo_closed_side);
+    lv_obj_set_hidden(photo_panel, true);
+    reset_pending.store(true);
+    pairing_locked.store(true);
+    return true;
+}
+
 static void request_adjacent(bool newer) {
     if (!current_photo || photo_folding) return;
     const uint64_t from = requested_photo ? requested_photo : current_photo->version;
@@ -553,7 +612,8 @@ static void sync_task(void *) {
             const TickType_t now = xTaskGetTickCount();
             if (bibi_wifi_ready() && now - last_pairing_poll >= pdMS_TO_TICKS(3500)) {
                 last_pairing_poll = now;
-                if (poll_pairing()) pairing_failures = 0;
+                const bool ok = photo_pairing_reset_pending() ? send_pairing_reset() : poll_pairing();
+                if (ok) pairing_failures = 0;
                 else if (++pairing_failures >= 3) {
                     pairing_failures = 0;
                     bibi_wifi_try_next();
@@ -571,8 +631,10 @@ static void sync_task(void *) {
                 if (read_album(versions, count)) {
                     album_failures = 0;
                     if (lvgl_lock(1000)) {
-                        album_count = count;
-                        std::memcpy(album, versions, count * sizeof(versions[0]));
+                        if (!photo_pairing_locked()) {
+                            album_count = count;
+                            std::memcpy(album, versions, count * sizeof(versions[0]));
+                        }
                         lvgl_unlock();
                     }
                 } else if (++album_failures >= 3) {
@@ -614,7 +676,7 @@ static void sync_task(void *) {
                 const bool ok = spare->pixels &&
                     read_bytes(url, spare->pixels, PHOTO_BYTES, received) && received == PHOTO_BYTES;
                 if (lvgl_lock(1000)) {
-                    if (ok) {
+                    if (ok && !photo_pairing_locked()) {
                         spare->version = version;
                         if (incoming) {
                             const bool new_delivery = latest_photo != nullptr;
@@ -678,10 +740,14 @@ void photo_sync_init(void) {
     uint8_t confirmed = 0;
     if (nvs_open("bibi_pairing", NVS_READONLY, &storage) == ESP_OK) {
         nvs_get_u8(storage, "confirmed", &confirmed);
+        size_t length = sizeof(reset_token);
+        reset_pending.store(nvs_get_str(storage, "reset_token", reset_token, &length) == ESP_OK &&
+                            length == sizeof(reset_token));
         nvs_close(storage);
     }
-    pairing_locked.store(confirmed != 1);
-    ESP_LOGI("BIBI_PAIR", "%s", confirmed == 1 ? "Activated" : "Waiting for web activation");
+    pairing_locked.store(confirmed != 1 || photo_pairing_reset_pending());
+    ESP_LOGI("BIBI_PAIR", "%s", photo_pairing_reset_pending() ? "Resuming ownership reset" :
+             photo_pairing_locked() ? "Waiting for web activation" : "Activated");
     bibi_wifi_init();
     ble_init();
     xTaskCreate(sync_task, "bibi_photo_sync", 8192, nullptr, 4, nullptr);

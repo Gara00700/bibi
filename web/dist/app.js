@@ -437,4 +437,16 @@ $('#signOutButton').addEventListener('click', signOut);
 $('#restartDemo').addEventListener('click', signOut);
 accountRequest('session').then(useSession).catch(() => showRegistrationStep('welcome'));
 
+async function checkDeviceLink() {
+  if (workspace.inert || document.hidden) return;
+  try {
+    const session = await accountRequest('session');
+    if (!session.paired && !workspace.inert) location.reload();
+  } catch (_) {
+    // A brief network outage does not change the current link.
+  }
+}
+document.addEventListener('visibilitychange', checkDeviceLink);
+setInterval(checkDeviceLink, 15000);
+
 updateStats();
