@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -97,6 +98,7 @@ button{background:#6248aa;color:white;font-weight:700;border:0}button:disabled{o
 <details id="manual"><summary>Ввести название вручную</summary>
 <label>Название Wi-Fi<input name="ssid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label></details>
 <label>Пароль Wi-Fi<input name="password" type="password" maxlength="64" autocomplete="new-password"></label>
+<label><input id="showPassword" type="checkbox" style="width:auto;margin:0 .4em .8em 0">Показать пароль</label>
 <details id="slotOptions"><summary>Основная или запасная сеть</summary><label>Куда сохранить<select name="slot" id="slot">
 <option value="-1">Выбрать автоматически</option><option value="0">Основная сеть</option><option value="1">Запасная сеть</option>
 </select></label></details>
@@ -131,6 +133,9 @@ async function scan(){
 }
 list.onchange=()=>{if(list.value){form.elements.ssid.value=list.value;document.querySelector('#manual').open=false;}};
 refresh.onclick=scan;
+document.querySelector('#showPassword').onchange=event=>{
+ form.elements.password.type=event.target.checked?'text':'password';
+};
 form.onsubmit=async event=>{
  event.preventDefault();
  if(!form.elements.ssid.value){statusText.textContent='Выбери сеть или введи её название.';return;}
@@ -142,7 +147,15 @@ form.onsubmit=async event=>{
     statusText.textContent='Обе сети уже сохранены. Выбери, какую заменить.'; return;
   }
   if(response.status===503){timer=setTimeout(poll,950);return;}
-  if(!response.ok){applying=false;connect.disabled=refresh.disabled=false;statusText.textContent='Проверь имя сети и пароль. Для защищённой сети нужно от 8 символов.';return;}
+  if(!response.ok){
+    const error=await response.text();
+    applying=false;connect.disabled=refresh.disabled=false;
+    statusText.textContent=error==='invalid_password'
+      ?'Пароль Wi-Fi должен быть от 8 до 63 символов или 64 шестнадцатеричных знака.'
+      :error==='invalid_ssid'?'Проверь название сети или выбери её из списка.'
+      :'Не удалось отправить настройки. Обнови страницу и попробуй снова.';
+    return;
+  }
  }catch(_){statusText.textContent='Следи за экраном БИБИ. Если проверка не началась, подключись к BIBI-Setup повторно.';}
  timer=setTimeout(poll,950);
 };
@@ -334,14 +347,29 @@ esp_err_t networks_page(httpd_req_t *req) {
     return httpd_resp_send_chunk(req, nullptr, 0);
 }
 
+bool is_form_content_type(const char *type) {
+    constexpr char media_type[] = "application/x-www-form-urlencoded";
+    constexpr auto length = sizeof(media_type) - 1;
+    if (strncasecmp(type, media_type, length) != 0) return false;
+    type += length;
+    while (*type == ' ' || *type == '\t') ++type;
+    return *type == '\0' || *type == ';';
+}
+
+esp_err_t bad_form(httpd_req_t *req, const char *reason) {
+    httpd_resp_set_status(req, "400 Bad Request");
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_sendstr(req, reason);
+}
+
 esp_err_t save_form(httpd_req_t *req) {
     char type[64];
     if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
-        std::strcmp(type, "application/x-www-form-urlencoded") != 0)
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid form");
+        !is_form_content_type(type))
+        return bad_form(req, "invalid_form");
     char form[384];
     if (!req->content_len || req->content_len >= sizeof(form))
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid form");
+        return bad_form(req, "invalid_form");
     size_t offset = 0;
     while (offset < req->content_len) {
         const int count = httpd_req_recv(req, form + offset, req->content_len - offset);
@@ -352,16 +380,17 @@ esp_err_t save_form(httpd_req_t *req) {
     char slot[3], raw_ssid[97], raw_password[193];
     Profile profile = {};
     if (httpd_query_key_value(form, "slot", slot, sizeof(slot)) != ESP_OK ||
-        (std::strcmp(slot, "-1") && std::strcmp(slot, "0") && std::strcmp(slot, "1")) ||
-        httpd_query_key_value(form, "ssid", raw_ssid, sizeof(raw_ssid)) != ESP_OK ||
-        httpd_query_key_value(form, "password", raw_password, sizeof(raw_password)) != ESP_OK ||
-        !decode_field(raw_ssid, profile.ssid, sizeof(profile.ssid)) ||
-        !decode_field(raw_password, profile.password, sizeof(profile.password))) {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi profile");
-    }
+        (std::strcmp(slot, "-1") && std::strcmp(slot, "0") && std::strcmp(slot, "1")))
+        return bad_form(req, "invalid_form");
+    if (httpd_query_key_value(form, "ssid", raw_ssid, sizeof(raw_ssid)) != ESP_OK ||
+        !decode_field(raw_ssid, profile.ssid, sizeof(profile.ssid)) || !profile.ssid[0])
+        return bad_form(req, "invalid_ssid");
+    if (httpd_query_key_value(form, "password", raw_password, sizeof(raw_password)) != ESP_OK ||
+        !decode_field(raw_password, profile.password, sizeof(profile.password)))
+        return bad_form(req, "invalid_password");
     int target = slot[0] == '-' ? -1 : slot[0] - '0';
     if (!valid_profile(profile.ssid, profile.password, target))
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi profile");
+        return bad_form(req, "invalid_password");
     xSemaphoreTake(state_lock, portMAX_DELAY);
     const auto state = setup_state.load();
     if (state == BibiWifiSetup::connecting || state == BibiWifiSetup::checking ||

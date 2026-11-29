@@ -344,8 +344,12 @@ function showAccount(mode) {
   $('#nameField').hidden = !creating;
   $('#registerName').required = creating;
   $('#registerPassword').autocomplete = creating ? 'new-password' : 'current-password';
-  $('#accountTitle').textContent = creating ? 'Создай аккаунт' : 'Вход в БИБИ';
-  $('#accountSubmit').textContent = creating ? 'Создать аккаунт' : 'Войти';
+  $('#accountTitle').textContent = pendingPair ? 'Привяжи своего БИБИ' :
+    creating ? 'Создай аккаунт' : 'Вход в БИБИ';
+  $('#accountSubmit').textContent = creating ?
+    (pendingPair ? 'Создать аккаунт и привязать' : 'Создать аккаунт') :
+    (pendingPair ? 'Войти и привязать' : 'Войти');
+  $('#switchAccountMode').textContent = creating ? 'Уже есть аккаунт? Войти' : 'Создать аккаунт';
   $('#accountError').textContent = '';
   showRegistrationStep('account');
 }
@@ -380,7 +384,16 @@ function useSession(session) {
     showRegistrationStep('pair');
     return;
   }
-  showRegistrationStep('welcome');
+  if (pendingPair) showAccount('register');
+  else showRegistrationStep('welcome');
+}
+
+async function linkDevice(code) {
+  const session = await accountRequest('pair', { code });
+  authenticatedName = session.name;
+  pendingPair = '';
+  history.replaceState(null, '', location.pathname + location.search);
+  showRegistrationStep('success');
 }
 
 async function runForm(form, errorNode, submit) {
@@ -398,6 +411,7 @@ async function runForm(form, errorNode, submit) {
 
 $('#startRegistration').addEventListener('click', () => showAccount('register'));
 $('#existingAccount').addEventListener('click', () => showAccount('login'));
+$('#switchAccountMode').addEventListener('click', () => showAccount(accountMode === 'register' ? 'login' : 'register'));
 $('#accountBack').addEventListener('click', () => showRegistrationStep('welcome'));
 $('#accountForm').addEventListener('submit', event => {
   event.preventDefault();
@@ -409,6 +423,20 @@ $('#accountForm').addEventListener('submit', event => {
       password: $('#registerPassword').value,
     });
     $('#registerPassword').value = '';
+    if (pendingPair && !session.paired) {
+      try {
+        await linkDevice(pendingPair);
+      } catch (error) {
+        if (error.message === 'invalid_pair_code') {
+          pendingPair = '';
+          $('#deviceCode').value = '';
+          history.replaceState(null, '', location.pathname + location.search);
+        }
+        useSession(session);
+        $('#codeError').textContent = errorMessages[error.message] || 'Не удалось привязать БИБИ. Попробуй ещё раз.';
+      }
+      return;
+    }
     useSession(session);
   });
 });
@@ -416,11 +444,7 @@ $('#pairForm').addEventListener('submit', event => {
   event.preventDefault();
   const form = event.currentTarget;
   runForm(form, $('#codeError'), async () => {
-    const session = await accountRequest('pair', { code: $('#deviceCode').value });
-    authenticatedName = session.name;
-    pendingPair = '';
-    history.replaceState(null, '', location.pathname + location.search);
-    showRegistrationStep('success');
+    await linkDevice($('#deviceCode').value);
   });
 });
 $('#finishRegistration').addEventListener('click', openBibi);
