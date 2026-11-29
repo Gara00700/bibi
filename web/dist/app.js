@@ -225,7 +225,7 @@ $('#sendPhoto').addEventListener('click', async () => {
 
   try {
     const rgb565 = await photoToRgb565(state.photo);
-    const response = await fetch(`/api/devices/${DEVICE_CODE}/photo`, {
+    const response = await fetch(`/app-api/devices/${DEVICE_CODE}/photo`, {
       method: 'POST',
       headers: {
         'content-type': 'application/x-bibi-rgb565',
@@ -267,7 +267,7 @@ $('#sendPhoto').addEventListener('click', async () => {
 
 $('#testDelivery').addEventListener('click', async () => {
   try {
-    const response = await fetch(`/api/devices/${DEVICE_CODE}/status`, {
+    const response = await fetch(`/app-api/devices/${DEVICE_CODE}/status`, {
       cache: 'no-store',
     });
     const status = await response.json();

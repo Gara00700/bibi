@@ -28,7 +28,7 @@ function json(data, status = 200) {
 }
 
 async function handleApi(request, url, env) {
-  const basePath = '/api/devices/' + DEVICE_CODE;
+  const basePath = '/app-api/devices/' + DEVICE_CODE;
   const isUpload = request.method === 'POST' && url.pathname === basePath + '/photo';
   const isStatus = request.method === 'GET' && url.pathname === basePath + '/status';
   if (!isUpload && !isStatus) return json({ error: 'not_found' }, 404);
@@ -50,7 +50,8 @@ async function handleApi(request, url, env) {
   }
 
   try {
-    const upstream = await fetch(new URL(url.pathname, env.BIBI_API_ORIGIN), {
+    const apiPath = url.pathname.replace(/^\\/app-api\\//, '/api/');
+    const upstream = await fetch(new URL(apiPath, env.BIBI_API_ORIGIN), {
       method: request.method,
       headers: {
         'Content-Type': 'application/x-bibi-rgb565',
@@ -70,7 +71,7 @@ async function handleApi(request, url, env) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith('/api/')) return handleApi(request, url, env);
+    if (url.pathname.startsWith('/app-api/')) return handleApi(request, url, env);
     const asset = assets[url.pathname];
     if (!asset) return new Response('Not found', { status: 404 });
     return new Response(asset.body, {
