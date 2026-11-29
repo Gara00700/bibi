@@ -27,6 +27,7 @@ ALBUM_WINDOW = 32
 ALBUM_LOCK = threading.Lock()
 ACCOUNTS = Accounts(DATA_DIR / "accounts.sqlite3")
 AUTH_SLOTS = threading.BoundedSemaphore(4)
+REACTIONS = ("heart", "laugh", "think", "angry", "kiss")
 
 
 def album_versions() -> list[int]:
@@ -110,9 +111,14 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return cookie[COOKIE_NAME].value if COOKIE_NAME in cookie else None
 
-    def owner_session(self):
+    def session_access(self):
         user = ACCOUNTS.session_user(self.session_token())
-        return user and user["id"] == ACCOUNTS.owner(DEVICE_CODE)
+        return ACCOUNTS.access(DEVICE_CODE, user["id"]) if user else None
+
+    def session_data(self, user):
+        access = ACCOUNTS.access(DEVICE_CODE, user["id"]) if user else None
+        return {"name": user["name"] if user else None,
+                "paired": bool(access), "canManageDevice": access == "owner"}
 
     def status(self):
         versions = active_album()
@@ -132,17 +138,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/app-api/session":
             user = ACCOUNTS.session_user(self.session_token())
-            self.json_response(200, {
-                "name": user["name"] if user else None,
-                "paired": bool(user and user["id"] == ACCOUNTS.owner(DEVICE_CODE)),
-            })
+            self.json_response(200, self.session_data(user))
             return
-        if path == f"/app-api/devices/{DEVICE_CODE}/status":
+        web_prefix = f"/app-api/devices/{DEVICE_CODE}/"
+        if path.startswith(web_prefix):
             with ALBUM_LOCK:
-                if self.owner_session():
-                    self.status()
-                else:
-                    self.error(403, "pairing_required")
+                self.web_media(path.removeprefix(web_prefix))
             return
         if self.valid_device_path("pairing"):
             if not self.authorized_device():
@@ -193,6 +194,34 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.json_response(404, {"ok": False, "error": "not_found"})
 
+    def web_media(self, path):
+        access = self.session_access()
+        if not access:
+            self.error(403, "pairing_required")
+        elif path == "status":
+            self.status()
+        elif path == "partner":
+            self.json_response(200, {"name": ACCOUNTS.partner_name(DEVICE_CODE) if access == "owner" else None})
+        elif path == "moments":
+            versions = [str(version) for version in reversed(active_album()[-ALBUM_WINDOW:])]
+            reactions = ACCOUNTS.reactions(DEVICE_CODE, versions)
+            self.json_response(200, {"photos": [{"version": version, "reaction": reactions.get(version)}
+                                                for version in versions]})
+        elif path.startswith("photo/"):
+            version = path.removeprefix("photo/")
+            if not self.photo_exists(version):
+                self.error(404, "no_photo")
+                return
+            self.finish_response(200, (ALBUM_DIR / f"{version}.rgb565").read_bytes(),
+                                 "application/x-bibi-rgb565")
+        else:
+            self.error(404, "not_found")
+
+    def photo_exists(self, version):
+        return (re.fullmatch(r"[1-9][0-9]{0,19}", version) is not None
+                and int(version) > ACCOUNTS.album_cutoff(DEVICE_CODE)
+                and (ALBUM_DIR / f"{version}.rgb565").is_file())
+
     def can_read_device(self):
         if not self.authorized_device():
             self.error(401, "unauthorized")
@@ -217,6 +246,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.valid_device_path("reset"):
             self.reset_device()
             return
+        reaction_prefix = f"/api/devices/{DEVICE_CODE}/reaction/"
+        if path.startswith(reaction_prefix):
+            self.react_to_photo(path.removeprefix(reaction_prefix))
+            return
         if not path.startswith("/app-api/"):
             self.error(404, "not_found")
             return
@@ -233,10 +266,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == f"/app-api/devices/{DEVICE_CODE}/display":
             self.set_display()
             return
+        if path in ("/app-api/invite", "/app-api/join"):
+            self.partner_action(path)
+            return
         if path != f"/app-api/devices/{DEVICE_CODE}/photo":
             self.error(404, "not_found")
             return
-        if not self.owner_session():
+        if not self.session_access():
             self.error(403, "pairing_required")
             return
         if self.headers.get("Content-Type") != "application/x-bibi-rgb565":
@@ -257,11 +293,43 @@ class Handler(BaseHTTPRequestHandler):
             self.json_response(400, {"ok": False, "error": "incomplete_upload"})
             return
         with ALBUM_LOCK:
-            if not self.owner_session():
+            if not self.session_access():
                 self.error(403, "pairing_required")
                 return
             version = save_photo(body)
         self.json_response(200, {"ok": True, "version": str(version), "bytes": PHOTO_BYTES})
+
+    def react_to_photo(self, target):
+        version, _, kind = target.partition("/")
+        with ALBUM_LOCK:
+            if not self.can_read_device():
+                return
+            if kind not in REACTIONS or not self.photo_exists(version):
+                self.error(400, "invalid_reaction")
+                return
+            ACCOUNTS.react(DEVICE_CODE, version, kind)
+        self.finish_response(200, b"SENT\n", "text/plain; charset=ascii")
+
+    def partner_action(self, path):
+        user = ACCOUNTS.session_user(self.session_token())
+        if not user:
+            self.error(401, "login_required")
+            return
+        data = self.read_json() if path == "/app-api/join" else None
+        with ALBUM_LOCK:
+            if path == "/app-api/invite":
+                if user["id"] != ACCOUNTS.owner(DEVICE_CODE):
+                    self.error(403, "pairing_required")
+                elif ACCOUNTS.partner_name(DEVICE_CODE) is not None:
+                    self.error(409, "partner_linked")
+                else:
+                    self.json_response(200, {"token": ACCOUNTS.issue_invite(DEVICE_CODE, user["id"])})
+                return
+            issue = ACCOUNTS.join_partner(DEVICE_CODE, user["id"], data.get("token") if data else None)
+            if issue:
+                self.error(400, issue)
+            else:
+                self.json_response(200, self.session_data(user))
 
     def set_display(self):
         user = ACCOUNTS.session_user(self.session_token())
@@ -307,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
             if issue:
                 self.error(409 if issue == "device_claimed" else 400, issue)
                 return
-            self.json_response(200, {"ok": True, "paired": True, "name": user["name"]})
+            self.json_response(200, {"ok": True, **self.session_data(user)})
             return
 
         if not AUTH_SLOTS.acquire(blocking=False):
@@ -326,8 +394,7 @@ class Handler(BaseHTTPRequestHandler):
             self.error(code, issue)
             return
         user = ACCOUNTS.session_user(token)
-        self.json_response(200, {"ok": True, "name": user["name"],
-                                 "paired": user["id"] == ACCOUNTS.owner(DEVICE_CODE)}, token)
+        self.json_response(200, {"ok": True, **self.session_data(user)}, token)
 
 
 if __name__ == "__main__":

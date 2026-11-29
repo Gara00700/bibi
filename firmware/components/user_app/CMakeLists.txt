@@ -1,5 +1,5 @@
 idf_component_register(
-  SRCS "user_app.cpp" "speaker_test.cpp" "photo_sync.cpp" "bibi_wifi.cpp" "pixel_dog.cpp" "haptics.cpp"
+  SRCS "user_app.cpp" "speaker_test.cpp" "photo_sync.cpp" "photo_reactions.cpp" "bibi_wifi.cpp" "pixel_dog.cpp" "haptics.cpp"
   PRIV_REQUIRES main lvgl_port_bsp i2c_bsp driver esp_codec_dev esp_driver_i2s
   REQUIRES lcd_touch_bsp esp_driver_gpio esp_driver_ledc esp_timer esp_adc nvs_flash esp_wifi esp_event esp_netif esp_http_client esp_http_server mbedtls bt
   INCLUDE_DIRS "./")

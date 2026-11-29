@@ -1,6 +1,7 @@
 #include "photo_sync.h"
 #include "bibi_wifi.h"
 #include "haptics.h"
+#include "photo_reactions.h"
 
 #include <cstring>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -34,6 +36,7 @@ static constexpr char PHOTO_URL[] = "https://bibi.89.108.79.42.nip.io/api/device
 static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album?display=1";
 static constexpr char PAIRING_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/pairing";
 static constexpr char RESET_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/reset";
+static constexpr char REACTION_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/reaction/";
 static constexpr char DEVICE_API_KEY[] = BIBI_DEVICE_API_KEY;
 static std::atomic_bool pairing_locked{true};
 static std::atomic_bool reset_pending{false};
@@ -92,6 +95,17 @@ static lv_timer_t *photo_transition_timer = nullptr;
 static lv_timer_t *photo_dismiss_timer = nullptr;
 static uint32_t photo_display_seconds = 10;
 static bool auto_dismiss_photo = false;
+struct ReactionJob {
+    uint64_t version;
+    uint32_t id;
+    PhotoReaction kind;
+};
+static QueueHandle_t reactions;
+static lv_timer_t *photo_tap_timer;
+static bool first_photo_tap;
+static uint32_t last_gallery_swipe;
+static uint32_t reaction_sequence;
+static uint32_t pending_reaction;
 static int32_t photo_start_side;
 static int32_t photo_target_side;
 static int32_t photo_transition_step;
@@ -242,11 +256,11 @@ static esp_http_client_handle_t http_client(const char *url) {
 }
 
 static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &received,
-                       const char *reset = nullptr) {
+                       const char *reset = nullptr, bool post = false) {
     auto client = http_client(url);
     if (!client) return false;
+    if (reset || post) esp_http_client_set_method(client, HTTP_METHOD_POST);
     if (reset) {
-        esp_http_client_set_method(client, HTTP_METHOD_POST);
         esp_http_client_set_header(client, "X-BIBI-Reset", reset);
     }
     const esp_err_t opened = esp_http_client_open(client, 0);
@@ -491,6 +505,45 @@ static void start_photo_dismiss() {
     }
 }
 
+static void hide_reactions() {
+    first_photo_tap = false;
+    pending_reaction = 0;
+    if (photo_tap_timer) lv_timer_pause(photo_tap_timer);
+    photo_reactions_hide();
+}
+
+static void submit_reaction(PhotoReaction kind) {
+    if (!current_photo || pending_reaction) return;
+    if (++reaction_sequence == 0) ++reaction_sequence;
+    const ReactionJob job{current_photo->version, reaction_sequence, kind};
+    if (reactions && xQueueSend(reactions, &job, 0) == pdPASS) {
+        pending_reaction = job.id;
+        photo_reactions_pending();
+    } else {
+        photo_reactions_result(kind, false);
+    }
+}
+
+static void send_queued_reaction() {
+    ReactionJob job;
+    if (!reactions || xQueueReceive(reactions, &job, 0) != pdPASS) return;
+    char url[sizeof(REACTION_URL) + 32];
+    std::snprintf(url, sizeof(url), "%s%llu/%s", REACTION_URL,
+                  static_cast<unsigned long long>(job.version), photo_reaction_name(job.kind));
+    uint8_t reply[5];
+    size_t received;
+    const bool sent = !photo_pairing_locked() && bibi_wifi_ready() &&
+                      read_bytes(url, reply, sizeof(reply), received, nullptr, true) &&
+                      received == sizeof(reply) && std::memcmp(reply, "SENT\n", sizeof(reply)) == 0;
+    if (lvgl_lock(0)) {
+        if (pending_reaction == job.id) {
+            pending_reaction = 0;
+            photo_reactions_result(job.kind, sent);
+        }
+        lvgl_unlock();
+    }
+}
+
 static void finish_photo_transition() {
     release_photo_preview();
     if (!photo_folding) {
@@ -543,7 +596,10 @@ static void photo_transition_tick(lv_timer_t *timer) {
 }
 
 static void animate_photo(bool fold) {
-    if (fold) cancel_photo_dismiss();
+    if (fold) {
+        cancel_photo_dismiss();
+        hide_reactions();
+    }
     photo_folding = fold;
     photo_target_side = fold ? photo_closed_side : photo_full_side;
     if (photo_side == photo_target_side || !photo_transition_timer) {
@@ -572,6 +628,7 @@ static void show_photo(PhotoFrame *frame, bool delivered = false) {
     if (!photo_panel || !frame) return;
     const bool unfold = !photo_sync_is_open() || photo_folding;
     cancel_photo_dismiss();
+    hide_reactions();
     auto_dismiss_photo = delivered;
     current_photo = frame;
     lv_image_cache_drop(&photo_dsc);
@@ -625,6 +682,7 @@ bool photo_pairing_request_reset(void) {
     requested_photo = 0;
     lv_timer_pause(photo_transition_timer);
     cancel_photo_dismiss();
+    hide_reactions();
     set_photo_side(photo_closed_side);
     lv_obj_set_hidden(photo_panel, true);
     release_photo_preview();
@@ -636,6 +694,8 @@ bool photo_pairing_request_reset(void) {
 static void request_adjacent(bool newer) {
     if (!current_photo || photo_folding) return;
     cancel_photo_dismiss();
+    hide_reactions();
+    last_gallery_swipe = lv_tick_get();
     const uint64_t from = requested_photo ? requested_photo : current_photo->version;
     uint64_t adjacent = 0;
     for (size_t i = 0; i < album_count; ++i) {
@@ -662,6 +722,7 @@ static void sync_task(void *) {
     unsigned album_failures = 0;
     unsigned pairing_failures = 0;
     while (true) {
+        send_queued_reaction();
         if (photo_pairing_locked()) {
             const TickType_t now = xTaskGetTickCount();
             if (bibi_wifi_ready() && now - last_pairing_poll >= pdMS_TO_TICKS(3500)) {
@@ -794,6 +855,20 @@ void photo_sync_ui_init(void) {
             request_adjacent(direction == LV_DIR_LEFT);
         }
     }, LV_EVENT_GESTURE, nullptr);
+    lv_obj_add_event_cb(photo_panel, [](lv_event_t *) {
+        if (!photo_tap_timer || !current_photo || photo_side != photo_full_side || photo_folding ||
+            photo_reactions_visible() || lv_tick_elaps(last_gallery_swipe) < 280) return;
+        if (first_photo_tap) {
+            first_photo_tap = false;
+            lv_timer_pause(photo_tap_timer);
+            submit_reaction(PhotoReaction::heart);
+        } else {
+            first_photo_tap = true;
+            if (photo_dismiss_timer) lv_timer_pause(photo_dismiss_timer);
+            lv_timer_reset(photo_tap_timer);
+            lv_timer_resume(photo_tap_timer);
+        }
+    }, LV_EVENT_SHORT_CLICKED, nullptr);
     photo_image = lv_obj_create(photo_panel);
     lv_obj_remove_style_all(photo_image);
     lv_obj_set_size(photo_image, photo_full_side, photo_full_side);
@@ -809,6 +884,13 @@ void photo_sync_ui_init(void) {
         else cancel_photo_dismiss();
     }, 10000, nullptr);
     if (photo_dismiss_timer) lv_timer_pause(photo_dismiss_timer);
+    photo_tap_timer = lv_timer_create([](lv_timer_t *timer) {
+        lv_timer_pause(timer);
+        first_photo_tap = false;
+        photo_reactions_open();
+    }, 340, nullptr);
+    if (photo_tap_timer) lv_timer_pause(photo_tap_timer);
+    photo_reactions_init(photo_panel, submit_reaction, start_photo_dismiss);
 }
 
 void photo_sync_init(void) {
@@ -826,5 +908,6 @@ void photo_sync_init(void) {
              photo_pairing_locked() ? "Waiting for web activation" : "Activated");
     bibi_wifi_init();
     ble_init();
+    reactions = xQueueCreate(2, sizeof(ReactionJob));
     xTaskCreate(sync_task, "bibi_photo_sync", 8192, nullptr, 4, nullptr);
 }

@@ -50,6 +50,7 @@ function toast(message) {
 function setScreen(name) {
   $$('.screen').forEach(screen => screen.classList.toggle('active', screen.dataset.screen === name));
   $$('.tabbar button').forEach(button => button.classList.toggle('active', button.dataset.tab === name));
+  if (name === 'moments') loadMoments();
 }
 
 $$('[data-tab]').forEach(button => button.addEventListener('click', () => setScreen(button.dataset.tab)));
@@ -105,7 +106,7 @@ const wifiSheet = $('#wifiSheet');
 function openSheet(sheet) { sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); }
 function closeSheet(sheet) { sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); }
 ['#openCamera', '#momentsAdd', '#goalPhoto'].forEach(selector => $(selector).addEventListener('click', () => openSheet(photoSheet)));
-$('#inviteButton').addEventListener('click', () => openSheet(inviteSheet));
+$('#inviteButton').addEventListener('click', openPartnerInvite);
 $('#wifiSetupButton').addEventListener('click', () => openSheet(wifiSheet));
 $$('[data-close]').forEach(button => button.addEventListener('click', () => closeSheet(button.closest('.sheet-backdrop'))));
 $$('.sheet-backdrop').forEach(backdrop => backdrop.addEventListener('click', event => {
@@ -247,9 +248,6 @@ $('#sendPhoto').addEventListener('click', async () => {
   const device = $('#deviceScreen');
   $('#devicePhoto').src = photo;
   device.classList.add('has-photo');
-  const hero = $('#heroMoment .placeholder-photo');
-  hero.style.background = `center/cover url("${photo}")`;
-  hero.innerHTML = '';
   state.mood = Math.min(100, state.mood + 12);
   state.bond += 3;
   const goal = $('#goalPhoto');
@@ -329,17 +327,124 @@ $('#testDelivery').addEventListener('click', async () => {
   ], { duration: 850, easing: 'ease-in-out' });
 });
 
-$('.heart-button').addEventListener('click', event => {
-  const counter = $('span', event.currentTarget);
-  counter.textContent = Number(counter.textContent) + 1;
-  event.currentTarget.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.25)' }, { transform: 'scale(1)' }], { duration: 350 });
-  toast('Лера увидит твою реакцию');
-});
+const reactionLabels = { heart: '❤️ Лайк', laugh: '😂 Смех', think: '🤔 Задумчивость', angry: '😠 Злость', kiss: '😘 Поцелуй' };
+const momentDate = new Intl.DateTimeFormat('ru', {dateStyle: 'medium', timeStyle: 'short'});
+const momentPhoto = $('#momentPhoto');
+let moments = [];
+let selectedMoment;
+let renderedMoment;
+let wantedMoment;
+
+function dateForMoment(version) {
+  return momentDate.format(Number(BigInt(version) / 1000000n));
+}
+
+async function showMoment(photo) {
+  selectedMoment = photo.version;
+  $('#heroMoment').hidden = false;
+  $('#momentDate').textContent = dateForMoment(photo.version);
+  $('#momentReaction').textContent = reactionLabels[photo.reaction] || '';
+  $$('.moment-entry').forEach(button => button.setAttribute('aria-pressed', button.dataset.version === photo.version));
+  if (renderedMoment === photo.version) {
+    momentPhoto.hidden = false;
+    $('#momentStatus').textContent = '';
+    wantedMoment = undefined;
+    return;
+  }
+  if (wantedMoment === photo.version) return;
+  wantedMoment = photo.version;
+  momentPhoto.hidden = true;
+  try {
+    const response = await fetch(`/app-api/${deviceApi}/photo/${photo.version}`);
+    if (!response.ok) throw new Error('photo');
+    const bytes = new DataView(await response.arrayBuffer());
+    if (selectedMoment !== photo.version) return;
+    const ctx = momentPhoto.getContext('2d');
+    const pixels = ctx.createImageData(DEVICE_IMAGE_SIZE, DEVICE_IMAGE_SIZE);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const rgb = bytes.getUint16(i / 2, true);
+      pixels.data[i] = ((rgb >> 11) & 31) * 255 / 31;
+      pixels.data[i + 1] = ((rgb >> 5) & 63) * 255 / 63;
+      pixels.data[i + 2] = (rgb & 31) * 255 / 31;
+      pixels.data[i + 3] = 255;
+    }
+    ctx.putImageData(pixels, 0, 0);
+    renderedMoment = photo.version;
+    momentPhoto.hidden = false;
+    $('#momentStatus').textContent = '';
+  } catch (_) {
+    if (selectedMoment === photo.version) $('#momentStatus').textContent = 'Не удалось загрузить фото.';
+  } finally {
+    if (wantedMoment === photo.version) wantedMoment = undefined;
+  }
+}
+
+async function loadMoments() {
+  try {
+    const { photos } = await accountRequest(`${deviceApi}/moments`);
+    const unchanged = photos.length === moments.length &&
+      photos.every((photo, i) => photo.version === moments[i].version && photo.reaction === moments[i].reaction);
+    moments = photos;
+    if (!moments.length) {
+      $('#heroMoment').hidden = true;
+      $('#momentStatus').textContent = 'Здесь появятся ваши фото и реакции.';
+      $('#momentGrid').replaceChildren();
+      return;
+    }
+    if (!unchanged) $('#momentGrid').replaceChildren(...moments.map(photo => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'moment-entry';
+      button.dataset.version = photo.version;
+      button.textContent = dateForMoment(photo.version) + (photo.reaction ? ` · ${reactionLabels[photo.reaction]}` : '');
+      button.addEventListener('click', () => showMoment(photo));
+      return button;
+    }));
+    showMoment(moments.find(photo => photo.version === selectedMoment) || moments[0]);
+  } catch (_) {
+    $('#momentStatus').textContent = 'Не удалось загрузить моменты. Попробуем снова.';
+  }
+}
+
+async function openPartnerInvite() {
+  openSheet(inviteSheet);
+  try {
+    const { name } = await accountRequest(`${deviceApi}/partner`);
+    if (name) {
+      $('#inviteStatus').textContent = `Партнёр подключён: ${name}. Реакции доступны вам обоим в «Моментах».`;
+      $('#inviteLink').hidden = true;
+      $('#copyCode').hidden = true;
+    }
+  } catch (_) {
+    $('#inviteStatus').textContent = 'Не удалось проверить приглашение. Попробуй ещё раз.';
+  }
+}
 
 $('#copyCode').addEventListener('click', async () => {
-  try { await navigator.clipboard.writeText('BIBI-LOVE-927'); } catch (_) {}
-  toast('Код скопирован');
-  closeSheet(inviteSheet);
+  const button = $('#copyCode');
+  const link = $('#inviteLink');
+  if (!link.value) {
+    button.disabled = true;
+    try {
+      const result = await accountRequest('invite', {});
+      link.value = location.origin + '/#invite=' + result.token;
+      link.hidden = false;
+      button.textContent = 'Скопировать ссылку';
+      $('#inviteStatus').textContent = 'Отправь ссылку партнёру. Она действует 24 часа.';
+    } catch (error) {
+      $('#inviteStatus').textContent = errorMessages[error.message] || 'Не удалось создать приглашение.';
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(link.value);
+    toast('Ссылка скопирована');
+  } catch (_) {
+    link.select();
+    $('#inviteStatus').textContent = 'Скопируй выделенную ссылку и отправь партнёру.';
+  }
 });
 
 $('#profileButton').addEventListener('click', () => {
@@ -358,8 +463,10 @@ $('#petCard').addEventListener('pointerleave', () => $$('.pupil').forEach(pupil 
 const registration = $('#registration');
 const workspace = $('.workspace');
 let authenticatedName = '';
+let canManageDevice = false;
 let accountMode = 'register';
 let pendingPair = /^#pair=([A-Z2-9]{8})$/i.exec(location.hash)?.[1] || '';
+let pendingInvite = /^#invite=([A-Za-z0-9_-]{32})$/.exec(location.hash)?.[1] || '';
 const errorMessages = {
   invalid_fields: 'Проверь имя и почту. В пароле должно быть не меньше 10 символов.',
   account_exists: 'Аккаунт с такой почтой уже есть. Войди с паролем.',
@@ -368,6 +475,9 @@ const errorMessages = {
   device_claimed: 'Этот БИБИ уже привязан к другому аккаунту.',
   try_later: 'Слишком много попыток. Попробуй чуть позже.',
   login_required: 'Войди в аккаунт и повтори привязку.',
+  invalid_invite: 'Ссылка истекла или уже использована. Попроси партнёра создать новую.',
+  own_invite: 'Отправь ссылку партнёру, чтобы он открыл её со своего аккаунта.',
+  partner_linked: 'У этого БИБИ уже есть партнёр.',
 };
 
 function showRegistrationStep(step) {
@@ -385,9 +495,9 @@ function showAccount(mode) {
   $('#nameField').hidden = !creating;
   $('#registerName').required = creating;
   $('#registerPassword').autocomplete = creating ? 'new-password' : 'current-password';
-  $('#accountTitle').textContent = pendingPair ? 'Привяжи своего БИБИ' :
+  $('#accountTitle').textContent = pendingInvite ? 'Приглашение в пару' : pendingPair ? 'Привяжи своего БИБИ' :
     creating ? 'Создай аккаунт' : 'Вход в БИБИ';
-  $('#accountSubmit').textContent = creating ?
+  $('#accountSubmit').textContent = pendingInvite ? (creating ? 'Создать аккаунт и принять' : 'Войти и принять') : creating ?
     (pendingPair ? 'Создать аккаунт и привязать' : 'Создать аккаунт') :
     (pendingPair ? 'Войти и привязать' : 'Войти');
   $('#switchAccountMode').textContent = creating ? 'Уже есть аккаунт? Войти' : 'Создать аккаунт';
@@ -399,9 +509,12 @@ function openBibi() {
   registration.classList.remove('open');
   registration.setAttribute('aria-hidden', 'true');
   workspace.inert = false;
+  $('#inviteButton').hidden = !canManageDevice;
+  $('#wifiSetupButton').hidden = !canManageDevice;
+  $('#photoDisplaySetting').hidden = !canManageDevice;
   $('#profileButton').textContent = authenticatedName.slice(0, 1).toUpperCase() || 'Б';
   setScreen('device');
-  loadPhotoDisplay();
+  if (canManageDevice) loadPhotoDisplay();
 }
 
 async function accountRequest(path, data) {
@@ -416,26 +529,39 @@ async function accountRequest(path, data) {
 
 function useSession(session) {
   authenticatedName = session.name || '';
+  canManageDevice = !!session.canManageDevice;
   if (session.paired) {
-    if (pendingPair) history.replaceState(null, '', location.pathname + location.search);
+    if (pendingPair || pendingInvite) history.replaceState(null, '', location.pathname + location.search);
+    pendingPair = pendingInvite = '';
     openBibi();
     return;
   }
   if (session.name) {
+    if (pendingInvite) {
+      showRegistrationStep('invite');
+      return;
+    }
     if (pendingPair) $('#deviceCode').value = pendingPair;
     showRegistrationStep('pair');
     return;
   }
-  if (pendingPair) showAccount('register');
+  if (pendingPair || pendingInvite) showAccount('register');
   else showRegistrationStep('welcome');
 }
 
 async function linkDevice(code) {
   const session = await accountRequest('pair', { code });
   authenticatedName = session.name;
+  canManageDevice = !!session.canManageDevice;
   pendingPair = '';
   history.replaceState(null, '', location.pathname + location.search);
   showRegistrationStep('success');
+}
+
+async function joinInvite() {
+  const session = await accountRequest('join', { token: pendingInvite });
+  useSession(session);
+  setScreen('moments');
 }
 
 async function runForm(form, errorNode, submit) {
@@ -465,6 +591,15 @@ $('#accountForm').addEventListener('submit', event => {
       password: $('#registerPassword').value,
     });
     $('#registerPassword').value = '';
+    if (pendingInvite && !session.paired) {
+      try {
+        await joinInvite();
+      } catch (error) {
+        useSession(session);
+        $('#joinError').textContent = errorMessages[error.message] || 'Не удалось принять приглашение.';
+      }
+      return;
+    }
     if (pendingPair && !session.paired) {
       try {
         await linkDevice(pendingPair);
@@ -489,6 +624,10 @@ $('#pairForm').addEventListener('submit', event => {
     await linkDevice($('#deviceCode').value);
   });
 });
+$('#joinForm').addEventListener('submit', event => {
+  event.preventDefault();
+  runForm(event.currentTarget, $('#joinError'), joinInvite);
+});
 $('#finishRegistration').addEventListener('click', openBibi);
 async function signOut() {
   try {
@@ -499,6 +638,7 @@ async function signOut() {
   }
 }
 $('#pairLogout').addEventListener('click', signOut);
+$('#inviteLogout').addEventListener('click', signOut);
 $('#signOutButton').addEventListener('click', signOut);
 $('#restartDemo').addEventListener('click', signOut);
 accountRequest('session').then(useSession).catch(() => showRegistrationStep('welcome'));
@@ -514,5 +654,8 @@ async function checkDeviceLink() {
 }
 document.addEventListener('visibilitychange', checkDeviceLink);
 setInterval(checkDeviceLink, 15000);
+setInterval(() => {
+  if (!workspace.inert && !document.hidden && $('[data-screen="moments"]').classList.contains('active')) loadMoments();
+}, 5000);
 
 updateStats();

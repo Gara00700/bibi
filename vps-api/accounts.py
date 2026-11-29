@@ -70,6 +70,23 @@ class Accounts:
                     photo_seconds INTEGER NOT NULL CHECK (photo_seconds IN (5, 10, 30, 60)),
                     PRIMARY KEY(device, owner)
                 );
+                CREATE TABLE IF NOT EXISTS device_partners (
+                    device TEXT PRIMARY KEY,
+                    owner INTEGER NOT NULL REFERENCES users(id),
+                    partner INTEGER NOT NULL REFERENCES users(id)
+                );
+                CREATE TABLE IF NOT EXISTS partner_invites (
+                    device TEXT PRIMARY KEY,
+                    owner INTEGER NOT NULL REFERENCES users(id),
+                    digest TEXT NOT NULL,
+                    expires INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS photo_reactions (
+                    device TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    PRIMARY KEY(device, version)
+                );
             """)
 
     def sign_in(self, email, password, name=None):
@@ -138,6 +155,73 @@ class Accounts:
             row = db.execute("SELECT owner FROM devices WHERE code=?", (code,)).fetchone()
         return row["owner"] if row else None
 
+    def access(self, device, user_id):
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT d.owner,p.partner FROM devices AS d LEFT JOIN device_partners AS p
+                ON p.device=d.code AND p.owner=d.owner WHERE d.code=?
+            """, (device,)).fetchone()
+        if row and row["owner"] == user_id:
+            return "owner"
+        if row and row["partner"] == user_id:
+            return "partner"
+        return None
+
+    def partner_name(self, device):
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT users.name FROM device_partners AS p JOIN users ON users.id=p.partner
+                JOIN devices AS d ON d.code=p.device AND d.owner=p.owner WHERE p.device=?
+            """, (device,)).fetchone()
+        return row["name"] if row else None
+
+    def issue_invite(self, device, owner):
+        token = secrets.token_urlsafe(24)
+        with self.connect() as db:
+            db.execute("""
+                INSERT INTO partner_invites(device,owner,digest,expires) VALUES (?,?,?,?)
+                ON CONFLICT(device) DO UPDATE SET owner=excluded.owner,digest=excluded.digest,expires=excluded.expires
+            """, (device, owner, self.session_digest(token), int(time.time()) + 86400))
+        return token
+
+    def join_partner(self, device, user, token):
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", token):
+            return "invalid_invite"
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            invite = db.execute("""
+                SELECT i.owner, i.digest, i.expires FROM partner_invites AS i
+                JOIN devices AS d ON d.code=i.device AND d.owner=i.owner WHERE i.device=?
+            """, (device,)).fetchone()
+            if not invite or invite["expires"] <= int(time.time()) or not hmac.compare_digest(
+                self.session_digest(token), invite["digest"]
+            ):
+                return "invalid_invite"
+            if invite["owner"] == user:
+                return "own_invite"
+            db.execute("INSERT INTO device_partners(device,owner,partner) VALUES (?,?,?)",
+                       (device, invite["owner"], user))
+            db.execute("DELETE FROM partner_invites WHERE device=?", (device,))
+            db.execute("COMMIT")
+        return None
+
+    def react(self, device, version, kind):
+        with self.connect() as db:
+            db.execute("""
+                INSERT INTO photo_reactions(device,version,kind) VALUES (?,?,?)
+                ON CONFLICT(device,version) DO UPDATE SET kind=excluded.kind
+            """, (device, version, kind))
+
+    def reactions(self, device, versions):
+        if not versions:
+            return {}
+        placeholders = ",".join("?" for _ in versions)
+        with self.connect() as db:
+            rows = db.execute(f"""
+                SELECT version, kind FROM photo_reactions WHERE device=? AND version IN ({placeholders})
+            """, (device, *versions)).fetchall()
+        return {row["version"]: row["kind"] for row in rows}
+
     def album_cutoff(self, device):
         with self.connect() as db:
             row = db.execute("""
@@ -170,6 +254,8 @@ class Accounts:
             if added:
                 db.execute("UPDATE devices SET owner=NULL,challenge=NULL,expires=0 WHERE code=?",
                            (device,))
+                db.execute("DELETE FROM device_partners WHERE device=?", (device,))
+                db.execute("DELETE FROM partner_invites WHERE device=?", (device,))
             db.execute("COMMIT")
 
     def pairing_code(self, device):

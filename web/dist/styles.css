@@ -109,6 +109,14 @@ h2 { letter-spacing: -.035em; }
 .photo-display-setting label { font-size: 14px; font-weight: 800; }
 .photo-display-setting select { min-height: 42px; padding: 0 8px; border: 1px solid var(--line); border-radius: 11px; color: var(--ink); background: #f6f1ff; font: inherit; font-size: 14px; }
 .photo-display-setting p { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12px; }
+#photoDisplaySetting[hidden], #heroMoment[hidden], #momentPhoto[hidden],
+#inviteButton[hidden], #wifiSetupButton[hidden] { display: none; }
+#momentPhoto { display: block; width: 100%; height: auto; background: #20172d; }
+#momentStatus { color: var(--muted); margin: 8px 0; }
+#momentStatus:empty { display: none; }
+.moment-entry { min-height: 62px; border: 1px solid var(--line); border-radius: 14px; padding: 9px; background: white; color: var(--ink); font: inherit; cursor: pointer; }
+.moment-entry[aria-pressed="true"] { border-color: var(--violet); background: #f5efff; }
+#inviteLink { box-sizing: border-box; width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 12px; margin: 0 0 10px; font: inherit; }
 .wide-button, .ghost-button { width: 100%; min-height: 52px; border-radius: 16px; font-weight: 850; cursor: pointer; }
 .wide-button { border: 0; color: white; background: var(--violet); box-shadow: 0 10px 24px rgba(116,88,255,.27); }.wide-button:disabled { opacity: .45; cursor: default; box-shadow: none; }
 .bluetooth-button { margin-top: 9px; background: linear-gradient(135deg, #2188ff, #6559e8); }
