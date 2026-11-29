@@ -103,8 +103,12 @@ struct ReactionJob {
     PhotoReaction kind;
 };
 static QueueHandle_t reactions;
-static lv_timer_t *photo_tap_timer;
 static bool first_photo_tap;
+static uint32_t first_photo_tap_at;
+static bool photo_press_tracking;
+static bool photo_press_paused;
+static bool photo_press_moved;
+static lv_point_t photo_press_origin;
 static uint32_t last_gallery_swipe;
 static uint32_t reaction_sequence;
 static uint32_t pending_reaction;
@@ -532,8 +536,9 @@ static void start_photo_dismiss() {
 
 static void hide_reactions() {
     first_photo_tap = false;
+    photo_press_tracking = false;
+    photo_press_paused = false;
     pending_reaction = 0;
-    if (photo_tap_timer) lv_timer_pause(photo_tap_timer);
     photo_reactions_hide();
 }
 
@@ -719,6 +724,7 @@ bool photo_pairing_request_reset(void) {
 
 static void request_adjacent(bool newer) {
     if (!current_photo || photo_folding) return;
+    first_photo_tap = false;
     last_gallery_swipe = lv_tick_get();
     const uint64_t from = requested_photo ? requested_photo : current_photo->version;
     uint64_t adjacent = 0;
@@ -739,6 +745,62 @@ static void request_adjacent(bool newer) {
             show_photo(&frame);
             break;
         }
+    }
+}
+
+static void photo_touch_event(lv_event_t *event) {
+    const auto code = lv_event_get_code(event);
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (photo_press_paused && auto_dismiss_photo && photo_dismiss_timer)
+            lv_timer_resume(photo_dismiss_timer);
+        photo_press_paused = false;
+        if (code == LV_EVENT_PRESS_LOST) {
+            first_photo_tap = false;
+            photo_press_tracking = false;
+        }
+        return;
+    }
+    if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING &&
+        code != LV_EVENT_LONG_PRESSED && code != LV_EVENT_SHORT_CLICKED) return;
+    if (code == LV_EVENT_PRESSED) photo_press_tracking = false;
+    if (!current_photo || photo_side != photo_full_side || photo_folding ||
+        photo_reactions_visible() || lv_tick_elaps(last_gallery_swipe) < 280) return;
+    auto *indev = lv_indev_active();
+    if (!indev) return;
+    if (code == LV_EVENT_PRESSED) {
+        lv_indev_get_point(indev, &photo_press_origin);
+        photo_press_tracking = true;
+        photo_press_moved = false;
+        photo_press_paused = auto_dismiss_photo && photo_dismiss_timer;
+        if (photo_press_paused) lv_timer_pause(photo_dismiss_timer);
+        return;
+    }
+    if (!photo_press_tracking) return;
+    if (code == LV_EVENT_PRESSING) {
+        lv_point_t point;
+        lv_indev_get_point(indev, &point);
+        if (std::abs(point.x - photo_press_origin.x) > 14 ||
+            std::abs(point.y - photo_press_origin.y) > 14) {
+            photo_press_moved = true;
+            first_photo_tap = false;
+        }
+        return;
+    }
+    if (photo_press_moved) return;
+    photo_press_tracking = false;
+    if (code == LV_EVENT_LONG_PRESSED) {
+        first_photo_tap = false;
+        photo_press_paused = false;
+        if (photo_dismiss_timer) lv_timer_pause(photo_dismiss_timer);
+        photo_reactions_open();
+        lv_indev_wait_release(indev);
+    } else if (first_photo_tap && lv_tick_elaps(first_photo_tap_at) <= 340) {
+        first_photo_tap = false;
+        if (photo_dismiss_timer) lv_timer_pause(photo_dismiss_timer);
+        submit_reaction(PhotoReaction::heart);
+    } else {
+        first_photo_tap = true;
+        first_photo_tap_at = lv_tick_get();
     }
 }
 
@@ -919,20 +981,7 @@ void photo_sync_ui_init(void) {
             request_adjacent(direction == LV_DIR_LEFT);
         }
     }, LV_EVENT_GESTURE, nullptr);
-    lv_obj_add_event_cb(photo_panel, [](lv_event_t *) {
-        if (!photo_tap_timer || !current_photo || photo_side != photo_full_side || photo_folding ||
-            photo_reactions_visible() || lv_tick_elaps(last_gallery_swipe) < 280) return;
-        if (first_photo_tap) {
-            first_photo_tap = false;
-            lv_timer_pause(photo_tap_timer);
-            submit_reaction(PhotoReaction::heart);
-        } else {
-            first_photo_tap = true;
-            if (photo_dismiss_timer) lv_timer_pause(photo_dismiss_timer);
-            lv_timer_reset(photo_tap_timer);
-            lv_timer_resume(photo_tap_timer);
-        }
-    }, LV_EVENT_SHORT_CLICKED, nullptr);
+    lv_obj_add_event_cb(photo_panel, photo_touch_event, LV_EVENT_ALL, nullptr);
     photo_image = lv_obj_create(photo_panel);
     lv_obj_remove_style_all(photo_image);
     lv_obj_set_size(photo_image, photo_full_side, photo_full_side);
@@ -948,12 +997,6 @@ void photo_sync_ui_init(void) {
         else cancel_photo_dismiss();
     }, 10000, nullptr);
     if (photo_dismiss_timer) lv_timer_pause(photo_dismiss_timer);
-    photo_tap_timer = lv_timer_create([](lv_timer_t *timer) {
-        lv_timer_pause(timer);
-        first_photo_tap = false;
-        photo_reactions_open();
-    }, 340, nullptr);
-    if (photo_tap_timer) lv_timer_pause(photo_tap_timer);
     photo_reactions_init(photo_panel, submit_reaction, start_photo_dismiss);
 }
 
