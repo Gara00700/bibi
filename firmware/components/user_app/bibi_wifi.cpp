@@ -13,6 +13,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "lwip/sockets.h"
 
 namespace {
 constexpr char tag[] = "BIBI_WIFI";
@@ -32,6 +33,13 @@ std::atomic_bool online{false};
 std::atomic_bool setup_requested{false};
 std::atomic_bool try_next{false};
 std::atomic_uint revision{0};
+std::atomic<BibiWifiSetup> setup_state{BibiWifiSetup::waiting};
+std::atomic_bool phone_joined{false};
+Profile candidate = {};
+int candidate_slot = -1;
+bool candidate_queued = false;
+esp_netif_t *ap_netif;
+struct ifreq ap_interface = {};
 int preferred_slot = 0;
 
 void set_status(const char *state, const char *ssid = "") {
@@ -45,6 +53,10 @@ void wifi_event(void *, esp_event_base_t base, int32_t id, void *) {
         online = false;
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         online = true;
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
+        phone_joined = true;
+    } else if (base == WIFI_EVENT && (id == WIFI_EVENT_AP_STADISCONNECTED || id == WIFI_EVENT_AP_STOP)) {
+        phone_joined = false;
     }
 }
 
@@ -70,18 +82,87 @@ void load_profiles() {
 
 constexpr char page[] = R"HTML(<!doctype html><html lang="ru"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>БИБИ · Wi-Fi</title>
-<style>body{font:16px system-ui;max-width:26em;margin:3em auto;padding:0 1em;color:#24304a}input,select,button{box-sizing:border-box;width:100%;font:inherit;padding:.7em;margin:.4em 0 1em}button{background:#43388b;color:white;border:0;border-radius:.5em}</style>
-<h1>Wi-Fi для БИБИ</h1><p>Сохрани до двух сетей. Например, домашнюю и точку доступа телефона.</p>
-<form method="post" action="/save"><label>Сеть<select name="slot"><option value="0">Сеть 1</option><option value="1">Сеть 2</option></select></label>
-<label>Название<input name="ssid" maxlength="32" required autocomplete="off" autocapitalize="none"></label>
-<label>Пароль<input type="password" name="password" maxlength="64" autocomplete="new-password"></label>
-<button>Сохранить сеть</button></form><p>Когда закончишь, нажми PWR на БИБИ. Он подключится к доступной сети.</p></html>)HTML";
+<style>*{box-sizing:border-box}body{margin:0;background:#171423;color:#292038;font:16px system-ui,sans-serif}
+main{max-width:27rem;margin:7vh auto;padding:1.6rem;background:#fff8f7;border-radius:1.5rem}
+h1{margin:.1em 0}p{line-height:1.45;color:#554a64}label{display:block;font-weight:600}
+input,select,button{width:100%;font:inherit;padding:.8em;margin:.35em 0 .8em;border:1px solid #cfc5dc;border-radius:.7em}
+button{background:#6248aa;color:white;font-weight:700;border:0}button:disabled{opacity:.65}
+.secondary{background:#eee6f8;color:#38276b}details{margin-bottom:.8em}summary{cursor:pointer}
+#status{min-height:3em;font-weight:600} @media(max-width:480px){main{margin:1rem}}</style>
+<main><h1>Подключим БИБИ</h1><p>Выбери домашний Wi-Fi и введи пароль. БИБИ сам проверит подключение.</p>
+<form id="setup" method="post" action="/save">
+<label for="networks">Сети 2,4 ГГц</label><select id="networks"><option value="">Ищем сети…</option></select>
+<details id="manual"><summary>Ввести название вручную</summary>
+<label>Название Wi-Fi<input name="ssid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label></details>
+<label>Пароль Wi-Fi<input name="password" type="password" maxlength="64" autocomplete="new-password"></label>
+<details id="slotOptions"><summary>Основная или запасная сеть</summary><label>Куда сохранить<select name="slot" id="slot">
+<option value="-1">Выбрать автоматически</option><option value="0">Основная сеть</option><option value="1">Запасная сеть</option>
+</select></label></details>
+<button id="connect">Подключить БИБИ</button><button id="refresh" class="secondary" type="button">Обновить список сетей</button>
+</form><p id="status" role="status">Если страница закроется, посмотри на экран БИБИ.</p></main>
+<script>
+const form=document.querySelector('#setup'), list=document.querySelector('#networks');
+const statusText=document.querySelector('#status'), connect=document.querySelector('#connect'), refresh=document.querySelector('#refresh');
+const messages={connecting:'БИБИ подключается к сети…',checking:'Проверяем интернет…',connected:'Готово! Посмотри на экран БИБИ.',
+bad_network:'Подключиться не получилось. Проверь пароль и выбери сеть 2,4 ГГц.',no_internet:'Wi-Fi подключён, но сервер БИБИ недоступен. Попробуй другую сеть.',
+save_failed:'Не удалось сохранить сеть. Попробуй ещё раз.'};
+let applying=false, timer;
+function show(state){
+ if(messages[state])statusText.textContent=messages[state];
+ applying=state==='connecting'||state==='checking';
+ connect.disabled=applying||state==='connected'; refresh.disabled=connect.disabled;
+ if(applying)timer=setTimeout(poll,950);
+ if(state==='connected')form.elements.password.value='';
+}
+async function poll(){
+ try{const response=await fetch('/status',{cache:'no-store'});show(await response.text());}
+ catch(_){if(applying){statusText.textContent='Подключение проверяется. Следи за экраном БИБИ.';timer=setTimeout(poll,1400);}}
+}
+async function scan(){
+ refresh.disabled=true; list.replaceChildren(new Option('Ищем сети…',''));
+ try{const response=await fetch('/networks',{cache:'no-store'});if(!response.ok)throw Error();
+   const networks=await response.json(); list.replaceChildren(new Option('Выбери сеть',''));
+   networks.forEach(name=>list.add(new Option(name,name)));
+   if(!networks.length)list.options[0].text='Сети не найдены';
+ }catch(_){list.options[0].text='Введи имя сети вручную';}
+ finally{refresh.disabled=applying;}
+}
+list.onchange=()=>{if(list.value){form.elements.ssid.value=list.value;document.querySelector('#manual').open=false;}};
+refresh.onclick=scan;
+form.onsubmit=async event=>{
+ event.preventDefault();
+ if(!form.elements.ssid.value){statusText.textContent='Выбери сеть или введи её название.';return;}
+ clearTimeout(timer);show('connecting');clearTimeout(timer);
+ try{
+  const response=await fetch('/save',{method:'POST',body:new URLSearchParams(new FormData(form))});
+  if(response.status===409){
+    applying=false; connect.disabled=refresh.disabled=false; document.querySelector('#slotOptions').open=true;
+    statusText.textContent='Обе сети уже сохранены. Выбери, какую заменить.'; return;
+  }
+  if(response.status===503){timer=setTimeout(poll,950);return;}
+  if(!response.ok){applying=false;connect.disabled=refresh.disabled=false;statusText.textContent='Проверь имя сети и пароль. Для защищённой сети нужно от 8 символов.';return;}
+ }catch(_){statusText.textContent='Следи за экраном БИБИ. Если проверка не началась, подключись к BIBI-Setup повторно.';}
+ timer=setTimeout(poll,950);
+};
+scan();
+</script></html>)HTML";
 
 int hex_value(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return 10 + c - 'a';
     if (c >= 'A' && c <= 'F') return 10 + c - 'A';
     return -1;
+}
+
+bool valid_profile(const char *ssid, const char *password, int slot) {
+    const size_t ssid_len = std::strlen(ssid), password_len = std::strlen(password);
+    if (!ssid_len || ssid_len > 32 || password_len > 64 ||
+        (password_len > 0 && password_len < 8) || slot < -1 || slot > 1) return false;
+    if (password_len == 64) {
+        for (size_t i = 0; i < password_len; ++i)
+            if (hex_value(password[i]) < 0) return false;
+    }
+    return true;
 }
 
 bool decode_field(const char *input, char *out, size_t capacity) {
@@ -110,6 +191,73 @@ esp_err_t form_page(httpd_req_t *req) {
     return httpd_resp_send(req, page, HTTPD_RESP_USE_STRLEN);
 }
 
+const char *setup_status() {
+    switch (setup_state.load()) {
+        case BibiWifiSetup::connecting: return "connecting";
+        case BibiWifiSetup::checking: return "checking";
+        case BibiWifiSetup::connected: return "connected";
+        case BibiWifiSetup::bad_network: return "bad_network";
+        case BibiWifiSetup::no_internet: return "no_internet";
+        case BibiWifiSetup::save_failed: return "save_failed";
+        default: return "waiting";
+    }
+}
+
+esp_err_t status_page(httpd_req_t *req) {
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, setup_status());
+}
+
+esp_err_t setup_busy(httpd_req_t *req) {
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    return httpd_resp_sendstr(req, "Wi-Fi is busy");
+}
+
+esp_err_t networks_page(httpd_req_t *req) {
+    const auto current = setup_state.load();
+    if (current == BibiWifiSetup::connecting || current == BibiWifiSetup::checking ||
+        current == BibiWifiSetup::connected)
+        return setup_busy(req);
+    wifi_ap_record_t records[12] = {};
+    uint16_t count = sizeof(records) / sizeof(records[0]);
+    if (esp_wifi_scan_start(nullptr, true) != ESP_OK) count = 0;
+    else if (esp_wifi_scan_get_ap_records(&count, records) != ESP_OK) {
+        esp_wifi_clear_ap_list();
+        count = 0;
+    }
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_sendstr_chunk(req, "[");
+    bool first = true;
+    for (uint16_t i = 0; i < count; ++i) {
+        const auto *name = reinterpret_cast<const char *>(records[i].ssid);
+        if (!*name) continue;
+        bool repeated = false;
+        for (uint16_t j = 0; j < i; ++j)
+            if (std::strcmp(name, reinterpret_cast<const char *>(records[j].ssid)) == 0) repeated = true;
+        if (repeated) continue;
+        char item[200];
+        char *out = item;
+        if (!first) *out++ = ',';
+        *out++ = '"';
+        for (size_t j = 0; j < 32 && name[j]; ++j) {
+            const auto byte = static_cast<unsigned char>(name[j]);
+            if (byte < 0x20) out += std::snprintf(out, 7, "\\u%04x", static_cast<unsigned>(byte));
+            else {
+                if (byte == '"' || byte == '\\') *out++ = '\\';
+                *out++ = name[j];
+            }
+        }
+        *out++ = '"';
+        *out = '\0';
+        if (httpd_resp_sendstr_chunk(req, item) != ESP_OK) return ESP_FAIL;
+        first = false;
+    }
+    httpd_resp_sendstr_chunk(req, "]");
+    return httpd_resp_send_chunk(req, nullptr, 0);
+}
+
 esp_err_t save_form(httpd_req_t *req) {
     char type[64];
     if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
@@ -125,20 +273,44 @@ esp_err_t save_form(httpd_req_t *req) {
         offset += count;
     }
     form[offset] = '\0';
-    char slot[2], raw_ssid[97], raw_password[193];
+    char slot[3], raw_ssid[97], raw_password[193];
     Profile profile = {};
     if (httpd_query_key_value(form, "slot", slot, sizeof(slot)) != ESP_OK ||
-        (slot[0] != '0' && slot[0] != '1') ||
+        (std::strcmp(slot, "-1") && std::strcmp(slot, "0") && std::strcmp(slot, "1")) ||
         httpd_query_key_value(form, "ssid", raw_ssid, sizeof(raw_ssid)) != ESP_OK ||
         httpd_query_key_value(form, "password", raw_password, sizeof(raw_password)) != ESP_OK ||
         !decode_field(raw_ssid, profile.ssid, sizeof(profile.ssid)) ||
-        !decode_field(raw_password, profile.password, sizeof(profile.password)) ||
-        !bibi_wifi_save(profile.ssid, profile.password, slot[0] - '0')) {
+        !decode_field(raw_password, profile.password, sizeof(profile.password))) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi profile");
     }
-    httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_sendstr(req, "<meta charset=utf-8><p>Сеть сохранена.</p><a href=/>Добавить вторую сеть</a>");
+    int target = slot[0] == '-' ? -1 : slot[0] - '0';
+    if (!valid_profile(profile.ssid, profile.password, target))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi profile");
+    xSemaphoreTake(state_lock, portMAX_DELAY);
+    const auto state = setup_state.load();
+    if (state == BibiWifiSetup::connecting || state == BibiWifiSetup::checking ||
+        state == BibiWifiSetup::connected) {
+        xSemaphoreGive(state_lock);
+        return setup_busy(req);
+    }
+    if (target < 0) {
+        for (int i = 0; i < 2; ++i)
+            if (std::strcmp(profiles[i].ssid, profile.ssid) == 0) target = i;
+        for (int i = 0; i < 2 && target < 0; ++i)
+            if (!profiles[i].ssid[0]) target = i;
+    }
+    if (target >= 0) {
+        candidate = profile;
+        candidate_slot = target;
+        candidate_queued = true;
+        setup_state = BibiWifiSetup::connecting;
+    }
+    xSemaphoreGive(state_lock);
+    if (target < 0) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "choose_slot");
+    }
+    return status_page(req);
 }
 
 httpd_handle_t start_portal() {
@@ -151,15 +323,24 @@ httpd_handle_t start_portal() {
     config.ap.channel = 1;
     config.ap.authmode = WIFI_AUTH_WPA2_PSK;
     config.ap.max_connection = 1;
-    if (esp_wifi_set_mode(WIFI_MODE_AP) != ESP_OK ||
+    if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK ||
         esp_wifi_set_config(WIFI_IF_AP, &config) != ESP_OK) return nullptr;
     httpd_config_t http = HTTPD_DEFAULT_CONFIG();
+    if (esp_netif_get_netif_impl_name(ap_netif, ap_interface.ifr_name) != ESP_OK) return nullptr;
+    http.if_name = &ap_interface;
+    http.stack_size = 8192;
+    http.recv_wait_timeout = 5;
+    http.send_wait_timeout = 5;
     httpd_handle_t server = nullptr;
     if (httpd_start(&server, &http) != ESP_OK) return nullptr;
     const httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = form_page};
     const httpd_uri_t save = {.uri = "/save", .method = HTTP_POST, .handler = save_form};
+    const httpd_uri_t scan = {.uri = "/networks", .method = HTTP_GET, .handler = networks_page};
+    const httpd_uri_t status = {.uri = "/status", .method = HTTP_GET, .handler = status_page};
     if (httpd_register_uri_handler(server, &root) != ESP_OK ||
-        httpd_register_uri_handler(server, &save) != ESP_OK) {
+        httpd_register_uri_handler(server, &save) != ESP_OK ||
+        httpd_register_uri_handler(server, &scan) != ESP_OK ||
+        httpd_register_uri_handler(server, &status) != ESP_OK) {
         httpd_stop(server);
         return nullptr;
     }
@@ -186,25 +367,77 @@ void connection_task(void *) {
     httpd_handle_t portal = nullptr;
     Profile selected = {};
     bool setup = false;
+    bool probing = false;
+    bool setup_completed = false;
+    Profile trial = {};
+    int trial_slot = -1;
     for (;;) {
+        const TickType_t now = xTaskGetTickCount();
         const bool wants_setup = setup_requested;
         if (wants_setup != setup) {
             setup = wants_setup;
-            online = false;
-            was_online = false;
+            probing = false;
             if (setup) {
+                setup_completed = false;
+                online = false;
+                was_online = false;
                 esp_wifi_disconnect();
                 portal = start_portal();
-                if (!portal) ESP_LOGE(tag, "Setup portal failed to start");
+                if (portal) ESP_LOGI(tag, "Setup portal ready on the BIBI access point");
+                else ESP_LOGE(tag, "Setup portal failed to start");
             } else {
                 if (portal) httpd_stop(portal);
                 portal = nullptr;
                 esp_wifi_set_mode(WIFI_MODE_STA);
-                configured_revision = ~0u;
+                if (setup_completed) {
+                    configured_revision = revision;
+                    selected = trial;
+                    slot = trial_slot;
+                } else {
+                    configured_revision = ~0u;
+                    online = false;
+                    was_online = false;
+                }
             }
         }
-        if (!setup) {
-            const TickType_t now = xTaskGetTickCount();
+        if (setup && portal) {
+            if (setup_completed) {
+                if (static_cast<int32_t>(now - deadline) >= 0) setup_requested = false;
+            } else if (probing) {
+                if (online) {
+                    setup_state = BibiWifiSetup::checking;
+                    const bool reachable = bibi_wifi_cloud_reachable();
+                    probing = false;
+                    if (setup_requested && reachable && bibi_wifi_save(trial.ssid, trial.password, trial_slot)) {
+                        setup_state = BibiWifiSetup::connected;
+                        setup_completed = true;
+                        deadline = xTaskGetTickCount() + pdMS_TO_TICKS(1800);
+                        ESP_LOGI(tag, "Setup verified and saved Wi-Fi profile %d", trial_slot + 1);
+                    } else {
+                        setup_state = reachable ? BibiWifiSetup::save_failed : BibiWifiSetup::no_internet;
+                        esp_wifi_disconnect();
+                    }
+                } else if (static_cast<int32_t>(now - deadline) >= 0) {
+                    probing = false;
+                    setup_state = BibiWifiSetup::bad_network;
+                    esp_wifi_disconnect();
+                }
+            } else {
+                xSemaphoreTake(state_lock, portMAX_DELAY);
+                if (candidate_queued) {
+                    trial = candidate;
+                    trial_slot = candidate_slot;
+                    candidate = {};
+                    candidate_queued = false;
+                    probing = true;
+                }
+                xSemaphoreGive(state_lock);
+                if (probing) {
+                    deadline = now + attempt_timeout;
+                    start_connection(trial);
+                }
+            }
+        } else if (!setup) {
             const unsigned saved_revision = revision;
             const bool connected = online;
             const bool rotate = try_next.exchange(false);
@@ -246,7 +479,7 @@ void bibi_wifi_init() {
     const esp_err_t loop = esp_event_loop_create_default();
     if (loop != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(loop);
     esp_netif_create_default_wifi_sta();
-    esp_netif_create_default_wifi_ap();
+    ap_netif = esp_netif_create_default_wifi_ap();
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
@@ -254,7 +487,7 @@ void bibi_wifi_init() {
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, nullptr));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
-    const auto started = xTaskCreate(connection_task, "bibi_wifi", 4608, nullptr, 4, nullptr);
+    const auto started = xTaskCreate(connection_task, "bibi_wifi", 8192, nullptr, 4, nullptr);
     configASSERT(started == pdPASS);
 }
 
@@ -276,12 +509,7 @@ bool bibi_wifi_has_profiles() {
 
 bool bibi_wifi_save(const char *ssid, const char *password, int slot) {
     const size_t ssid_len = std::strlen(ssid), password_len = std::strlen(password);
-    if (!ssid_len || ssid_len > 32 || password_len > 64 ||
-        (password_len > 0 && password_len < 8) || slot < -1 || slot > 1) return false;
-    if (password_len == 64) {
-        for (size_t i = 0; i < password_len; ++i)
-            if (hex_value(password[i]) < 0) return false;
-    }
+    if (!valid_profile(ssid, password, slot)) return false;
     xSemaphoreTake(state_lock, portMAX_DELAY);
     if (slot < 0) {
         if (!profiles[0].ssid[0] || std::strcmp(profiles[0].ssid, ssid) == 0) slot = 0;
@@ -300,7 +528,7 @@ bool bibi_wifi_save(const char *ssid, const char *password, int slot) {
     }
     if (result == ESP_OK) {
         std::memcpy(profiles, updated, sizeof(profiles));
-        preferred_slot = setup_requested ? 0 : slot;
+        preferred_slot = slot;
         ++revision;
     }
     xSemaphoreGive(state_lock);
@@ -318,8 +546,14 @@ void bibi_wifi_begin_setup(char (&password)[9]) {
                   static_cast<unsigned long>(esp_random() % 100000000u));
     xSemaphoreTake(state_lock, portMAX_DELAY);
     std::memcpy(setup_password, password, sizeof(setup_password));
+    candidate_queued = false;
+    candidate = {};
+    setup_state = BibiWifiSetup::waiting;
+    phone_joined = false;
     xSemaphoreGive(state_lock);
     setup_requested = true;
 }
 
 void bibi_wifi_end_setup() { setup_requested = false; }
+BibiWifiSetup bibi_wifi_setup_state() { return setup_state.load(); }
+bool bibi_wifi_setup_phone_joined() { return phone_joined.load(); }

@@ -221,12 +221,12 @@ static void ble_init() {
     nimble_port_freertos_init(ble_host_task);
 }
 
-static esp_http_client_handle_t http_client(const char *url) {
+static esp_http_client_handle_t http_client(const char *url, int timeout_ms = 12000) {
     esp_http_client_config_t config = {};
     config.url = url;
     config.cert_pem = SITE_CA_CERT;
     config.cert_len = sizeof(SITE_CA_CERT);
-    config.timeout_ms = 12000;
+    config.timeout_ms = timeout_ms;
     config.buffer_size = 4096;
     config.buffer_size_tx = 1024;
     esp_http_client_handle_t client = esp_http_client_init(&config);
@@ -237,8 +237,8 @@ static esp_http_client_handle_t http_client(const char *url) {
 }
 
 static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &received,
-                       const char *reset = nullptr) {
-    auto client = http_client(url);
+                       const char *reset = nullptr, int timeout_ms = 12000) {
+    auto client = http_client(url, timeout_ms);
     if (!client) return false;
     if (reset) {
         esp_http_client_set_method(client, HTTP_METHOD_POST);
@@ -264,6 +264,15 @@ static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &
     esp_http_client_cleanup(client);
     if (!ok) ESP_LOGW(TAG, "Device request failed: %s", url);
     return ok;
+}
+
+bool bibi_wifi_cloud_reachable() {
+    constexpr char healthy[] = "{\"ok\":true}";
+    uint8_t response[sizeof(healthy) - 1];
+    size_t received;
+    return read_bytes("https://bibi.89.108.79.42.nip.io/health", response, sizeof(response),
+                      received, nullptr, 4500) &&
+           received == sizeof(response) && std::memcmp(response, healthy, sizeof(response)) == 0;
 }
 
 bool photo_pairing_locked(void) {

@@ -331,14 +331,25 @@ static bool pairing_open;
 static bool pairing_unlocking;
 static lv_obj_t *wifi_setup_panel;
 static lv_obj_t *wifi_setup_label;
+static lv_obj_t *wifi_setup_qr;
+static lv_obj_t *wifi_setup_qr_card;
+static lv_obj_t *wifi_setup_title;
+static lv_obj_t *wifi_setup_instruction;
+static lv_obj_t *wifi_setup_hint;
+static lv_obj_t *wifi_setup_footer;
+static lv_obj_t *pairing_qr_card;
 static bool wifi_setup_open;
-static uint32_t wifi_setup_started;
+static bool wifi_startup_wait;
+static uint32_t wifi_startup_time;
+static char wifi_setup_password[9];
+static bool wifi_qr_is_url;
+static bool wifi_qr_visible;
 static bool dog_visible = true;
 static int volume = 65;
 static constexpr gpio_num_t settings_key = GPIO_NUM_17; // PWR sense; GPIO18 holds power.
 
 static void animate_eyes(lv_timer_t *) {
-    if (photo_sync_is_open() || settings_open || pairing_open || wifi_setup_open) return;
+    if (photo_sync_is_open() || settings_open || pairing_open || wifi_setup_open || wifi_startup_wait) return;
     const uint32_t now = lv_tick_get();
     if (screen_asleep) return;
     const uint32_t idle_ms = tracking_touch ? 0 : now - last_activity;
@@ -493,7 +504,7 @@ static void animate_eyes(lv_timer_t *) {
 void start_speaker_test();
 
 static void bibi_touch(lv_event_t *event) {
-    if (pairing_open || photo_pairing_locked()) return;
+    if (pairing_open || wifi_setup_open || wifi_startup_wait || photo_pairing_locked()) return;
     const auto code = lv_event_get_code(event);
     if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING &&
         code != LV_EVENT_RELEASED && code != LV_EVENT_PRESS_LOST) return;
@@ -616,7 +627,7 @@ static bool init_bmi160() {
 }
 
 static void bmi160_tick(lv_timer_t *) {
-    if (photo_sync_is_open() || wifi_setup_open || pairing_open || photo_pairing_locked()) return;
+    if (photo_sync_is_open() || wifi_setup_open || wifi_startup_wait || pairing_open || photo_pairing_locked()) return;
     const uint32_t now = lv_tick_get();
     if (!bmi160_ok || !bmi160_device) {
         static uint32_t last_retry = 0;
@@ -798,7 +809,7 @@ static bool read_sht40(double &temperature, double &humidity) {
 }
 
 static void personality_tick(lv_timer_t *) {
-    if (photo_pairing_locked() || pairing_unlocking) return;
+    if (photo_pairing_locked() || pairing_unlocking || wifi_startup_wait || wifi_setup_open) return;
     const uint32_t now = lv_tick_get();
     // Slow evolution makes two sessions feel connected without wearing flash out.
     if (now - last_personality_tick >= 60000) {
@@ -875,6 +886,7 @@ void user_app_init(void) {
 }
 
 void set_speaker_volume(int value);
+static void show_activation_screen();
 
 static void close_pairing_screen() {
     if (!pairing_open || photo_pairing_locked() || pairing_unlocking) return;
@@ -892,16 +904,48 @@ static void close_wifi_setup() {
     start_awake_cycle(last_activity);
 }
 
+static void refresh_wifi_setup() {
+    const auto state = bibi_wifi_setup_state();
+    const bool joined = bibi_wifi_setup_phone_joined();
+    const bool waiting = state == BibiWifiSetup::waiting;
+    const bool error = state == BibiWifiSetup::bad_network || state == BibiWifiSetup::no_internet ||
+                       state == BibiWifiSetup::save_failed;
+    const bool show_qr = waiting || error;
+    const bool address_qr = joined && show_qr;
+    if (show_qr && (!wifi_qr_visible || wifi_qr_is_url != address_qr)) {
+        char uri[64];
+        std::snprintf(uri, sizeof(uri), "WIFI:T:WPA;S:BIBI-Setup;P:%s;;", wifi_setup_password);
+        lv_qrcode_set_data(wifi_setup_qr, address_qr ? "http://192.168.4.1/" : uri);
+    }
+    wifi_qr_is_url = address_qr;
+    wifi_qr_visible = show_qr;
+    lv_obj_set_hidden(wifi_setup_qr_card, !show_qr);
+    lv_label_set_text(wifi_setup_title, photo_pairing_locked() ? "1 / 2   Wi-Fi" : "Wi-Fi setup");
+    lv_label_set_text(wifi_setup_instruction,
+        state == BibiWifiSetup::connecting ? "Connecting to your network..." :
+        state == BibiWifiSetup::checking ? "Checking internet..." :
+        state == BibiWifiSetup::connected ? "Connected!" :
+        state == BibiWifiSetup::bad_network ? "Check the Wi-Fi password" :
+        state == BibiWifiSetup::no_internet ? "No internet. Try another network" :
+        state == BibiWifiSetup::save_failed ? "Could not save. Try again" :
+        joined ? "Scan to choose your Wi-Fi" : "Scan to connect your phone");
+    lv_label_set_text(wifi_setup_label, !show_qr ? "" : joined ? "192.168.4.1" : "BIBI-Setup");
+    lv_label_set_text(wifi_setup_hint, !show_qr ? "Follow the progress here" :
+                      joined ? "Or open the address in your browser" : wifi_setup_password);
+}
+
 static void open_wifi_setup() {
-    char password[9];
-    bibi_wifi_begin_setup(password);
-    lv_label_set_text(wifi_setup_label, password);
+    wifi_startup_wait = false;
+    bibi_wifi_begin_setup(wifi_setup_password);
     settings_open = false;
     wifi_setup_open = true;
-    wifi_setup_started = lv_tick_get();
+    wifi_qr_visible = false;
     lv_obj_set_hidden(settings_panel, true);
     lv_obj_set_hidden(wifi_setup_panel, false);
     lv_obj_move_foreground(wifi_setup_panel);
+    lv_label_set_text(wifi_setup_footer, photo_pairing_locked() || !bibi_wifi_has_profiles() ?
+                      "Setup finishes automatically" : "PWR to cancel");
+    refresh_wifi_setup();
     set_brightness(255);
 }
 
@@ -925,7 +969,31 @@ static void settings_tick(lv_timer_t *) {
         toggle = stable;
     }
     if (wifi_setup_open) {
-        if (toggle || now - wifi_setup_started >= 180000) close_wifi_setup();
+        static auto shown_state = BibiWifiSetup::save_failed;
+        static bool shown_joined = false;
+        const auto state = bibi_wifi_setup_state();
+        const bool joined = bibi_wifi_setup_phone_joined();
+        if (state != shown_state || shown_joined != joined) {
+            shown_state = state;
+            shown_joined = joined;
+            refresh_wifi_setup();
+        }
+        if (state == BibiWifiSetup::connected && bibi_wifi_ready()) {
+            close_wifi_setup();
+            if (photo_pairing_locked() && !pairing_open) show_activation_screen();
+        } else if (toggle && !photo_pairing_locked() && bibi_wifi_has_profiles()) {
+            close_wifi_setup();
+        }
+        return;
+    }
+    if (wifi_startup_wait) {
+        if (bibi_wifi_ready()) {
+            wifi_startup_wait = false;
+            lv_obj_set_hidden(wifi_setup_panel, true);
+            if (photo_pairing_locked() && !pairing_open) show_activation_screen();
+        } else if (toggle || now - wifi_startup_time >= 26000) {
+            open_wifi_setup();
+        }
         return;
     }
     if (pairing_unlocking) return;
@@ -997,7 +1065,8 @@ static void photo_button_tick(lv_timer_t *) {
         changed_at = now;
     } else if (stable != sampled && now - changed_at >= 40) {
         stable = sampled;
-        if (stable && !wifi_setup_open && !pairing_open && !photo_pairing_locked()) photo_sync_toggle();
+        if (stable && !wifi_setup_open && !wifi_startup_wait && !pairing_open &&
+            !photo_pairing_locked()) photo_sync_toggle();
     }
 }
 
@@ -1034,10 +1103,10 @@ static void refresh_vibration_settings() {
 static void show_activation_screen() {
     shown_pairing_code[0] = '\0';
     pairing_open = true;
-    lv_label_set_text(pairing_title, "Meet BIBI");
+    lv_label_set_text(pairing_title, "2 / 2   Activate BIBI");
     lv_label_set_text(pairing_instruction, photo_pairing_reset_pending() ?
                       "Resetting the link" : "Getting your activation code");
-    lv_qrcode_set_data(pairing_qr, BIBI_WEB_URL);
+    lv_obj_set_hidden(pairing_qr_card, true);
     lv_label_set_text(pairing_code_label, "----  ----");
     lv_label_set_text(pairing_hint, "PWR to set up Wi-Fi");
     lv_obj_set_hidden(pairing_panel, false);
@@ -1073,6 +1142,7 @@ static void settings_action(lv_event_t *event) {
         lv_label_set_text(pairing_title, "Your BIBI");
         lv_label_set_text(pairing_instruction, "Scan to open the website");
         lv_qrcode_set_data(pairing_qr, BIBI_WEB_URL);
+        lv_obj_set_hidden(pairing_qr_card, false);
         lv_label_set_text(pairing_code_label, "BIBI-7K2P9");
         lv_label_set_text(pairing_hint, "Linked  |  PWR to close");
         lv_obj_set_hidden(settings_panel, true);
@@ -1225,12 +1295,13 @@ static lv_obj_t *rounded_shape(lv_obj_t *parent, int width, int height, uint32_t
 }
 
 bool bibi_pairing_code_changed(const char *code) {
-    if (!pairing_qr) return false;
+    if (!pairing_qr || wifi_startup_wait || wifi_setup_open) return false;
     if (std::strcmp(shown_pairing_code, code) == 0) return true;
     std::memcpy(shown_pairing_code, code, sizeof(shown_pairing_code));
     char url[sizeof(BIBI_WEB_URL) + sizeof("#pair=") + 8];
     std::snprintf(url, sizeof(url), "%s#pair=%s", BIBI_WEB_URL, code);
     lv_qrcode_set_data(pairing_qr, url);
+    lv_obj_set_hidden(pairing_qr_card, false);
     lv_label_set_text(pairing_instruction, "Scan with your phone camera");
     lv_label_set_text_fmt(pairing_code_label, "%.4s-%.4s", code, code + 4);
     lv_label_set_text(pairing_hint, "Or enter this code on the site");
@@ -1239,7 +1310,7 @@ bool bibi_pairing_code_changed(const char *code) {
 }
 
 bool bibi_pairing_confirmed(void) {
-    if (!pairing_success_panel) return false;
+    if (!pairing_success_panel || wifi_startup_wait || wifi_setup_open) return false;
     close_wifi_setup();
     pairing_unlocking = true;
     lv_obj_set_hidden(pairing_panel, true);
@@ -1359,10 +1430,10 @@ void user_ui_init(void) {
 
     pairing_title = menu_label(pairing_panel, "Meet BIBI", &lv_font_montserrat_26, text_color, -162);
     pairing_instruction = menu_label(pairing_panel, "", &lv_font_montserrat_16, muted, -130);
-    auto *qr_card = menu_card(pairing_panel, 222, 222, -5);
-    lv_obj_set_style_bg_color(qr_card, lv_color_white(), 0);
-    lv_obj_set_style_radius(qr_card, 24, 0);
-    pairing_qr = lv_qrcode_create(qr_card);
+    pairing_qr_card = menu_card(pairing_panel, 222, 222, -5);
+    lv_obj_set_style_bg_color(pairing_qr_card, lv_color_white(), 0);
+    lv_obj_set_style_radius(pairing_qr_card, 24, 0);
+    pairing_qr = lv_qrcode_create(pairing_qr_card);
     lv_qrcode_set_size(pairing_qr, 192);
     lv_qrcode_set_dark_color(pairing_qr, lv_color_hex(menu_bg));
     lv_qrcode_set_light_color(pairing_qr, lv_color_white());
@@ -1380,16 +1451,22 @@ void user_ui_init(void) {
     lv_obj_remove_style_all(wifi_setup_panel);
     lv_obj_set_size(wifi_setup_panel, lv_pct(100), lv_pct(100));
     lv_obj_set_scrollable(wifi_setup_panel, false);
+    lv_obj_set_clickable(wifi_setup_panel, true);
     lv_obj_set_style_bg_color(wifi_setup_panel, lv_color_hex(menu_bg), 0);
     lv_obj_set_style_bg_opa(wifi_setup_panel, LV_OPA_COVER, 0);
-    menu_label(wifi_setup_panel, "Wi-Fi setup", &lv_font_montserrat_26, text_color, -132);
-    menu_label(wifi_setup_panel, "Join this network on your phone", &lv_font_montserrat_16, muted, -84);
-    auto *network_card = menu_card(wifi_setup_panel, 282, 102, -11);
-    menu_label(network_card, "BIBI-Setup", &lv_font_montserrat_20, text_color, -24);
-    wifi_setup_label = menu_label(network_card, "", &lv_font_montserrat_26, accent, 21);
-    menu_label(wifi_setup_panel, "Open in your browser", &lv_font_montserrat_16, muted, 71);
-    menu_label(wifi_setup_panel, "http://192.168.4.1", &lv_font_montserrat_20, text_color, 103);
-    menu_label(wifi_setup_panel, "PWR when done", &lv_font_montserrat_16, muted, 153);
+    wifi_setup_title = menu_label(wifi_setup_panel, "", &lv_font_montserrat_26, text_color, -164);
+    wifi_setup_instruction = menu_label(wifi_setup_panel, "", &lv_font_montserrat_16, muted, -129);
+    wifi_setup_qr_card = menu_card(wifi_setup_panel, 213, 213, -8);
+    lv_obj_set_style_bg_color(wifi_setup_qr_card, lv_color_white(), 0);
+    wifi_setup_qr = lv_qrcode_create(wifi_setup_qr_card);
+    lv_qrcode_set_size(wifi_setup_qr, 184);
+    lv_qrcode_set_dark_color(wifi_setup_qr, lv_color_hex(menu_bg));
+    lv_qrcode_set_light_color(wifi_setup_qr, lv_color_white());
+    lv_qrcode_set_quiet_zone(wifi_setup_qr, true);
+    lv_obj_center(wifi_setup_qr);
+    wifi_setup_label = menu_label(wifi_setup_panel, "", &lv_font_montserrat_26, accent, 119);
+    wifi_setup_hint = menu_label(wifi_setup_panel, "", &lv_font_montserrat_16, muted, 150);
+    wifi_setup_footer = menu_label(wifi_setup_panel, "", &lv_font_montserrat_16, muted, 177);
     lv_obj_set_hidden(wifi_setup_panel, true);
 
     pairing_success_panel = lv_obj_create(screen);
@@ -1419,5 +1496,16 @@ void user_ui_init(void) {
     lv_timer_t *memory_timer = lv_timer_create(log_memory, 1800, nullptr);
     lv_timer_set_repeat_count(memory_timer, 1);
     photo_sync_ui_init();
-    if (photo_pairing_locked()) show_activation_screen();
+    if (!bibi_wifi_has_profiles()) {
+        open_wifi_setup();
+    } else if (photo_pairing_locked()) {
+        wifi_startup_wait = true;
+        wifi_startup_time = lv_tick_get();
+        lv_label_set_text(wifi_setup_title, "1 / 2   Wi-Fi");
+        lv_label_set_text(wifi_setup_instruction, "Connecting to saved Wi-Fi...");
+        lv_label_set_text(wifi_setup_footer, "PWR to choose another network");
+        lv_obj_set_hidden(wifi_setup_qr_card, true);
+        lv_obj_set_hidden(wifi_setup_panel, false);
+        lv_obj_move_foreground(wifi_setup_panel);
+    }
 }
