@@ -929,7 +929,7 @@ static void refresh_wifi_setup() {
         state == BibiWifiSetup::bad_network ? "Check the Wi-Fi password" :
         state == BibiWifiSetup::save_failed ? "Could not save. Try again" :
         joined ? "Open Wi-Fi login or scan again" : "Scan to connect your phone");
-    lv_label_set_text(wifi_setup_label, !show_qr ? "" : joined ? "192.168.4.1" : "BIBI-Setup");
+    lv_label_set_text(wifi_setup_label, !show_qr ? "" : joined ? "http://192.168.4.1/" : "BIBI-Setup");
     lv_label_set_text(wifi_setup_hint, !show_qr ? "Follow the progress here" :
                       joined ? "Or open the address in your browser" : wifi_setup_password);
 }

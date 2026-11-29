@@ -55,6 +55,8 @@ void wifi_event(void *, esp_event_base_t base, int32_t id, void *) {
         online = false;
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         online = true;
+    } else if (base == IP_EVENT && id == IP_EVENT_ASSIGNED_IP_TO_CLIENT) {
+        ESP_LOGI(tag, "Setup network assigned an address to the phone");
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
         phone_joined = true;
         ESP_LOGI(tag, "Phone joined the setup access point");
@@ -235,15 +237,21 @@ int start_captive_dns(const esp_netif_ip_info_t &ip) {
         return -1;
     }
 
+    return fd;
+}
+
+void configure_setup_dhcp() {
+    // Configure the AP before it starts advertising. Restarting DHCP while
+    // the phone is joining can interrupt its first address request.
+    esp_netif_ip_info_t ap_ip = {};
+    if (esp_netif_get_ip_info(ap_netif, &ap_ip) != ESP_OK) return;
     esp_netif_dns_info_t dns = {};
     dns.ip.type = ESP_IPADDR_TYPE_V4;
-    dns.ip.u_addr.ip4 = ip.ip;
+    dns.ip.u_addr.ip4 = ap_ip.ip;
     uint8_t offer = 1;
-    esp_netif_dhcps_stop(ap_netif);
-    esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns);
-    esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
-    esp_netif_dhcps_start(ap_netif);
-    return fd;
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns));
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET,
+                                  ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer)));
 }
 
 // Answer simple IPv4 DNS queries on the setup access point so the phone can
@@ -437,6 +445,9 @@ httpd_handle_t start_portal(esp_netif_ip_info_t &ip) {
     if (esp_netif_get_netif_impl_name(ap_netif, ap_interface.ifr_name) != ESP_OK) return nullptr;
     http.if_name = &ap_interface;
     http.stack_size = 8192;
+    // A phone opens several connections for the captive portal. Leave room
+    // for the listener, its control sockets, DNS and other network work.
+    http.max_open_sockets = 4;
     http.recv_wait_timeout = 5;
     http.send_wait_timeout = 5;
     http.lru_purge_enable = true;
@@ -605,11 +616,13 @@ void bibi_wifi_init() {
     if (loop != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(loop);
     esp_netif_create_default_wifi_sta();
     ap_netif = esp_netif_create_default_wifi_ap();
+    configure_setup_dhcp();
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, nullptr));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, nullptr));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ASSIGNED_IP_TO_CLIENT, wifi_event, nullptr));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
     const auto started = xTaskCreate(connection_task, "bibi_wifi", 8192, nullptr, 4, nullptr);
