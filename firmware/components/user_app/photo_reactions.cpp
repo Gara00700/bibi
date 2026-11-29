@@ -46,16 +46,21 @@ constexpr Icon icons[] = {
 };
 constexpr const char *names[] = {"heart", "laugh", "think", "angry", "kiss"};
 constexpr const char *labels[] = {"Like", "Laugh", "Thinking", "Angry", "Kiss"};
-constexpr unsigned num_particles = 13;
-constexpr unsigned num_confetti = 16;
+constexpr unsigned echo_count = 6;
+constexpr unsigned sparkle_count = 10;
+constexpr unsigned wave_count = 2;
+constexpr unsigned burst_duration = 1580;
 constexpr unsigned choice_count = 4;
 constexpr int choice_stride = 118;
 constexpr int swipe_min = 38;
 constexpr int swipe_time_ms = 145;
 struct Position { int16_t x, y; };
-constexpr Position positions[num_particles] = {
-    {0,-14}, {-98,57}, {98,-73}, {115,98}, {-105,-88}, {16,-137}, {-154,0},
-    {154,3}, {-20,137}, {52,-55}, {43,69}, {-79,-139}, {82,139}
+constexpr Position echo_positions[echo_count] = {
+    {-120,-72}, {0,-141}, {125,-67}, {115,77}, {0,135}, {-119,76}
+};
+constexpr Position sparkle_positions[sparkle_count] = {
+    {-145,-19}, {-104,-119}, {-48,-101}, {51,-125}, {108,-104},
+    {151,6}, {121,114}, {55,121}, {-56,113}, {-134,89}
 };
 constexpr uint32_t colors[][3] = {
     {0xFF4D89, 0xFFB4CE, 0xFFDD79}, {0xFFCD46, 0x5CCEFF, 0xFF956F},
@@ -68,10 +73,11 @@ lv_obj_t *picker;
 lv_obj_t *choices[3];
 lv_obj_t *indicators[choice_count];
 lv_obj_t *label;
-lv_obj_t *halo;
 lv_obj_t *feedback;
-lv_obj_t *particles[num_particles];
-lv_obj_t *confetti[num_confetti];
+lv_obj_t *hero;
+lv_obj_t *waves[wave_count];
+lv_obj_t *echoes[echo_count];
+lv_obj_t *sparkles[sparkle_count];
 lv_timer_t *animation;
 void (*on_send)(PhotoReaction);
 void (*on_done)();
@@ -200,51 +206,84 @@ unsigned ease_out(unsigned age, unsigned duration) {
     return 256 - (256 - t) * (256 - t) / 256;
 }
 
+unsigned smooth_step(unsigned age, unsigned duration) {
+    const unsigned t = std::min(age * 256 / duration, 256u);
+    return t * t * (768 - 2 * t) / (256 * 256);
+}
+
 uint8_t fade(uint32_t elapsed, unsigned start, unsigned duration) {
     if (elapsed <= start) return LV_OPA_COVER;
     return LV_OPA_COVER - std::min<uint32_t>((elapsed - start) * LV_OPA_COVER / duration, LV_OPA_COVER);
 }
 
+void update_waves(unsigned elapsed) {
+    for (unsigned i = 0; i < wave_count; ++i) {
+        const unsigned delay = 135 + i * 150;
+        if (elapsed < delay) continue;
+        const unsigned age = elapsed - delay;
+        if (age >= 560) {
+            lv_obj_set_hidden(waves[i], true);
+            continue;
+        }
+        const unsigned diameter = 75 + (260 + i * 40) * ease_out(age, 560) / 256;
+        lv_obj_set_size(waves[i], diameter, diameter);
+        lv_obj_set_style_border_opa(waves[i], (i == 0 ? 232 : 176) * fade(age, 50, 510) / 255, 0);
+        lv_obj_set_hidden(waves[i], false);
+    }
+}
+
+void update_echoes(unsigned elapsed) {
+    for (unsigned i = 0; i < echo_count; ++i) {
+        const unsigned delay = 180 + i * 32;
+        if (elapsed < delay) continue;
+        const unsigned age = elapsed - delay;
+        const int drift = ease_out(age, 620);
+        const auto &target = echo_positions[i];
+        const int x = target.x * drift / 256;
+        const int y = -15 + target.y * drift / 256 - static_cast<int>(age) / 54;
+        const unsigned scale = 370 + (520 + i % 2 * 135) * ease_out(age, 220) / 256;
+        const unsigned opacity = smooth_step(age, 155) * fade(elapsed, 990 + i * 28, 335) / 256;
+        lv_obj_align(echoes[i], LV_ALIGN_CENTER, x, y);
+        if (lv_image_get_scale(echoes[i]) != scale) lv_image_set_scale(echoes[i], scale);
+        lv_obj_set_style_image_opa(echoes[i], opacity, 0);
+        lv_obj_set_hidden(echoes[i], opacity == 0);
+    }
+}
+
+void update_sparkles(unsigned elapsed) {
+    for (unsigned i = 0; i < sparkle_count; ++i) {
+        const unsigned delay = 265 + (i % 5) * 43;
+        if (elapsed < delay) continue;
+        const unsigned age = elapsed - delay;
+        const unsigned opacity = smooth_step(age, 140) * fade(age, 215 + (i % 3) * 65, 320) / 256;
+        const int drift = 164 + ease_out(age, 505) * 95 / 256;
+        const auto &target = sparkle_positions[i];
+        lv_obj_align(sparkles[i], LV_ALIGN_CENTER, target.x * drift / 256, target.y * drift / 256);
+        lv_obj_set_style_bg_opa(sparkles[i], opacity, 0);
+        lv_obj_set_hidden(sparkles[i], opacity == 0);
+    }
+}
+
 void animate(lv_timer_t *) {
     const uint32_t elapsed = lv_tick_elaps(started);
-    if (elapsed >= (mode == Mode::sent ? 1770u : 1400u)) {
+    if (elapsed >= (mode == Mode::sent ? burst_duration : 1400u)) {
         photo_reactions_hide();
         on_done();
         return;
     }
     if (mode != Mode::sent) return;
-    const uint8_t opacity = fade(elapsed, 1290, 430);
-    lv_obj_set_style_bg_opa(layer, 68 * opacity / 255, 0);
-    lv_obj_set_style_bg_opa(halo, 49 * opacity / 255, 0);
-    for (unsigned i = 0; i < num_particles; ++i) {
-        const unsigned delay = i * 40;
-        if (elapsed < delay) continue;
-        const unsigned age = elapsed - delay;
-        const unsigned progress = ease_out(age, 475);
-        const unsigned pop = ease_out(age, 216);
-        const unsigned peak = i == 0 ? 2560 : 900 + i % 4 * 195;
-        const unsigned settle = age > 215 ? std::min(age - 215, 125u) : 0u;
-        const unsigned scale = 110 + (peak - 110) * pop / 256 - peak * settle / 1000;
-        const int x = positions[i].x * static_cast<int>(progress) / 256;
-        const int y = positions[i].y * static_cast<int>(progress) / 256 +
-                      static_cast<int>(age) / (i == 0 ? 90 : 35);
-        lv_obj_align(particles[i], LV_ALIGN_CENTER, x, y);
-        if (lv_image_get_scale(particles[i]) != scale) lv_image_set_scale(particles[i], scale);
-        lv_obj_set_style_image_opa(particles[i], opacity, 0);
-        lv_obj_set_hidden(particles[i], false);
-    }
-    for (unsigned i = 0; i < num_confetti; ++i) {
-        const unsigned delay = 70 + i * 22;
-        if (elapsed < delay) continue;
-        const unsigned age = elapsed - delay;
-        const int progress = ease_out(age, 420);
-        const auto &point = positions[(i + 1) % num_particles];
-        const int x = (point.x + (i % 2 ? 29 : -29)) * progress / 256;
-        const int y = point.y * progress / 230 - 16 + static_cast<int>(age) / 24;
-        lv_obj_align(confetti[i], LV_ALIGN_CENTER, x, y);
-        lv_obj_set_style_bg_opa(confetti[i], fade(age, 330 + (i % 5) * 70, 470), 0);
-        lv_obj_set_hidden(confetti[i], false);
-    }
+    update_waves(elapsed);
+    update_echoes(elapsed);
+    update_sparkles(elapsed);
+
+    const unsigned rise = smooth_step(elapsed, 285);
+    const unsigned settle = elapsed < 285 ? 0 : smooth_step(elapsed - 285, 245);
+    const unsigned departure = elapsed < 1090 ? 0 : smooth_step(elapsed - 1090, 445);
+    const unsigned scale = 740 + 2100 * rise / 256 - 340 * settle / 256 - 430 * departure / 256;
+    if (lv_image_get_scale(hero) != scale) lv_image_set_scale(hero, scale);
+    lv_obj_align(hero, LV_ALIGN_CENTER, 0, -12 - static_cast<int>(departure) / 10);
+    lv_obj_set_style_image_opa(hero, fade(elapsed, 1120, 400), 0);
+    lv_obj_set_hidden(feedback, elapsed < 435 || elapsed > 1390);
 }
 }
 
@@ -261,9 +300,10 @@ void photo_reactions_hide() {
     dragging = sliding = false;
     mode = Mode::hidden;
     lv_obj_set_hidden(layer, true);
-    lv_obj_set_hidden(halo, true);
-    for (auto *icon : particles) lv_obj_set_hidden(icon, true);
-    for (auto *piece : confetti) lv_obj_set_hidden(piece, true);
+    lv_obj_set_hidden(hero, true);
+    for (auto *wave : waves) lv_obj_set_hidden(wave, true);
+    for (auto *echo : echoes) lv_obj_set_hidden(echo, true);
+    for (auto *sparkle : sparkles) lv_obj_set_hidden(sparkle, true);
 }
 
 void photo_reactions_open() {
@@ -281,8 +321,7 @@ void photo_reactions_open() {
 void photo_reactions_pending() {
     photo_reactions_hide();
     mode = Mode::sending;
-    lv_obj_set_style_bg_color(layer, lv_color_hex(0x0C0916), 0);
-    lv_obj_set_style_bg_opa(layer, LV_OPA_40, 0);
+    lv_obj_set_style_bg_opa(layer, LV_OPA_TRANSP, 0);
     lv_obj_set_hidden(layer, false);
     lv_obj_set_hidden(picker, true);
     lv_obj_set_hidden(feedback, false);
@@ -295,17 +334,20 @@ void photo_reactions_result(PhotoReaction reaction, bool sent) {
     lv_label_set_text(feedback, sent ? "Reaction sent" : "Could not send");
     if (sent) {
         const unsigned kind = static_cast<unsigned>(reaction);
-        lv_obj_set_style_bg_color(layer, lv_color_hex(colors[kind][0]), 0);
-        lv_obj_set_style_bg_opa(layer, 68, 0);
-        lv_obj_set_style_bg_color(halo, lv_color_hex(colors[kind][1]), 0);
-        lv_obj_set_style_bg_opa(halo, 49, 0);
-        lv_obj_set_hidden(halo, false);
-        for (unsigned i = 0; i < num_particles; ++i) {
-            lv_image_set_src(particles[i], &images[kind]);
-            lv_image_set_rotation(particles[i], i == 0 ? 0 : (static_cast<int>(i % 5) - 2) * 84);
+        lv_image_set_src(hero, &images[kind]);
+        lv_image_set_scale(hero, 740);
+        lv_obj_set_style_image_opa(hero, LV_OPA_COVER, 0);
+        lv_obj_align(hero, LV_ALIGN_CENTER, 0, -12);
+        lv_obj_set_hidden(hero, false);
+        lv_obj_set_hidden(feedback, true);
+        for (unsigned i = 0; i < wave_count; ++i)
+            lv_obj_set_style_border_color(waves[i], lv_color_hex(colors[kind][i]), 0);
+        for (unsigned i = 0; i < echo_count; ++i) {
+            lv_image_set_src(echoes[i], &images[kind]);
+            lv_image_set_rotation(echoes[i], (i % 2 ? 1 : -1) * (65 + static_cast<int>(i) * 21));
         }
-        for (unsigned i = 0; i < num_confetti; ++i)
-            lv_obj_set_style_bg_color(confetti[i], lv_color_hex(colors[kind][i % 3]), 0);
+        for (unsigned i = 0; i < sparkle_count; ++i)
+            lv_obj_set_style_bg_color(sparkles[i], lv_color_hex(colors[kind][i % 3]), 0);
     }
     started = lv_tick_get();
     if (animation) {
@@ -351,18 +393,24 @@ void photo_reactions_init(lv_obj_t *parent, void (*send)(PhotoReaction), void (*
     for (unsigned i = 0; i < choice_count; ++i)
         indicators[i] = dot(picker, 7, static_cast<int>(i) * 17 - 26, 94);
     message(picker, "Swipe to browse  /  Tap to send", 135, &lv_font_montserrat_16);
-    halo = dot(layer, 191, 0, -14);
-    for (unsigned i = 0; i < num_confetti; ++i)
-        confetti[i] = dot(layer, 4 + (i % 4) * 2, 0, 0);
-    for (auto *&icon : particles) {
-        icon = lv_image_create(layer);
-        lv_obj_set_clickable(icon, false);
+    for (unsigned i = 0; i < wave_count; ++i) {
+        waves[i] = dot(layer, 75, 0, -12);
+        lv_obj_set_style_bg_opa(waves[i], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(waves[i], i == 0 ? 4 : 2, 0);
     }
+    for (unsigned i = 0; i < sparkle_count; ++i)
+        sparkles[i] = dot(layer, 3 + (i % 3) * 2, 0, 0);
+    for (auto *&echo : echoes) {
+        echo = lv_image_create(layer);
+        lv_obj_set_clickable(echo, false);
+    }
+    hero = lv_image_create(layer);
+    lv_obj_set_clickable(hero, false);
     feedback = message(layer, "", 174, &lv_font_montserrat_16);
     lv_obj_set_style_bg_color(feedback, lv_color_hex(0x231B36), 0);
     lv_obj_set_style_bg_opa(feedback, LV_OPA_90, 0);
     lv_obj_set_style_pad_all(feedback, 9, 0);
     lv_obj_set_style_radius(feedback, 14, 0);
-    animation = lv_timer_create(animate, 43, nullptr);
+    animation = lv_timer_create(animate, 33, nullptr);
     photo_reactions_hide();
 }
