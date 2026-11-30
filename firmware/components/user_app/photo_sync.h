@@ -1,6 +1,6 @@
 #pragma once
 
-inline constexpr char BIBI_WEB_URL[] = "https://bibi.89.108.79.42.nip.io/";
+#include "bibi_server.h"
 
 void photo_sync_init(void);
 void photo_sync_ui_init(void);
@@ -17,4 +17,6 @@ bool bibi_pairing_confirmed(void);
 void bibi_couple_status(unsigned surprises, int days);
 bool bibi_couple_notify(const char *kind);
 bool bibi_photo_auto_ready();
+// Thread-safe: true while the screen sleeps and nothing is open.
+bool bibi_ui_resting();
 

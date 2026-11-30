@@ -40,6 +40,7 @@ std::atomic_bool phone_joined{false};
 Profile candidate = {};
 int candidate_slot = -1;
 bool candidate_queued = false;
+char setup_network[33] = {};
 esp_netif_t *ap_netif;
 struct ifreq ap_interface = {};
 int preferred_slot = 0;
@@ -393,33 +394,17 @@ esp_err_t save_form(httpd_req_t *req) {
     if (httpd_query_key_value(form, "password", raw_password, sizeof(raw_password)) != ESP_OK ||
         !decode_field(raw_password, profile.password, sizeof(profile.password)))
         return bad_form(req, "invalid_password");
-    int target = slot[0] == '-' ? -1 : slot[0] - '0';
-    if (!valid_profile(profile.ssid, profile.password, target))
-        return bad_form(req, "invalid_password");
-    xSemaphoreTake(state_lock, portMAX_DELAY);
-    const auto state = setup_state.load();
-    if (state == BibiWifiSetup::connecting || state == BibiWifiSetup::connected) {
-        xSemaphoreGive(state_lock);
-        return setup_busy(req);
+    const int target = slot[0] == '-' ? -1 : slot[0] - '0';
+    const auto result = bibi_wifi_submit(profile.ssid, profile.password, target, false);
+    std::memset(&profile, 0, sizeof(profile));
+    switch (result) {
+        case BibiWifiSubmit::invalid: return bad_form(req, "invalid_password");
+        case BibiWifiSubmit::busy: return setup_busy(req);
+        case BibiWifiSubmit::choose_slot:
+            httpd_resp_set_status(req, "409 Conflict");
+            return httpd_resp_sendstr(req, "choose_slot");
+        default: return status_page(req);
     }
-    if (target < 0) {
-        for (int i = 0; i < 2; ++i)
-            if (std::strcmp(profiles[i].ssid, profile.ssid) == 0) target = i;
-        for (int i = 0; i < 2 && target < 0; ++i)
-            if (!profiles[i].ssid[0]) target = i;
-    }
-    if (target >= 0) {
-        candidate = profile;
-        candidate_slot = target;
-        candidate_queued = true;
-        setup_state = BibiWifiSetup::connecting;
-    }
-    xSemaphoreGive(state_lock);
-    if (target < 0) {
-        httpd_resp_set_status(req, "409 Conflict");
-        return httpd_resp_sendstr(req, "choose_slot");
-    }
-    return status_page(req);
 }
 
 httpd_handle_t start_portal(esp_netif_ip_info_t &ip) {
@@ -547,7 +532,9 @@ void connection_task(void *) {
                     if (setup_requested && bibi_wifi_save(trial.ssid, trial.password, trial_slot)) {
                         setup_state = BibiWifiSetup::connected;
                         setup_completed = true;
-                        deadline = xTaskGetTickCount() + pdMS_TO_TICKS(1800);
+                        // Keep the setup network (and Bluetooth) a little longer so the
+                        // phone can read the result before they disappear.
+                        deadline = xTaskGetTickCount() + pdMS_TO_TICKS(4000);
                         ESP_LOGI(tag, "Setup joined Wi-Fi and saved profile %d", trial_slot + 1);
                     } else {
                         setup_state = BibiWifiSetup::save_failed;
@@ -673,6 +660,42 @@ bool bibi_wifi_save(const char *ssid, const char *password, int slot) {
     return result == ESP_OK;
 }
 
+BibiWifiSubmit bibi_wifi_submit(const char *ssid, const char *password, int slot, bool replace_backup) {
+    if (!valid_profile(ssid, password, slot)) return BibiWifiSubmit::invalid;
+    xSemaphoreTake(state_lock, portMAX_DELAY);
+    const auto state = setup_state.load();
+    if (!setup_requested || state == BibiWifiSetup::starting ||
+        state == BibiWifiSetup::connecting || state == BibiWifiSetup::connected) {
+        xSemaphoreGive(state_lock);
+        return BibiWifiSubmit::busy;
+    }
+    int target = slot;
+    if (target < 0) {
+        for (int i = 0; i < 2; ++i)
+            if (std::strcmp(profiles[i].ssid, ssid) == 0) target = i;
+        for (int i = 0; i < 2 && target < 0; ++i)
+            if (!profiles[i].ssid[0]) target = i;
+        if (target < 0 && replace_backup) target = 1;
+    }
+    if (target >= 0) {
+        candidate = {};
+        std::strncpy(candidate.ssid, ssid, sizeof(candidate.ssid) - 1);
+        std::strncpy(candidate.password, password, sizeof(candidate.password) - 1);
+        std::strncpy(setup_network, ssid, sizeof(setup_network) - 1);
+        candidate_slot = target;
+        candidate_queued = true;
+        setup_state = BibiWifiSetup::connecting;
+    }
+    xSemaphoreGive(state_lock);
+    return target < 0 ? BibiWifiSubmit::choose_slot : BibiWifiSubmit::queued;
+}
+
+void bibi_wifi_setup_status(char *out, size_t capacity) {
+    xSemaphoreTake(state_lock, portMAX_DELAY);
+    std::snprintf(out, capacity, "%s:%s", setup_status(), setup_network);
+    xSemaphoreGive(state_lock);
+}
+
 void bibi_wifi_status(char *out, size_t capacity) {
     xSemaphoreTake(state_lock, portMAX_DELAY);
     std::snprintf(out, capacity, "%s", status_text);
@@ -686,6 +709,7 @@ void bibi_wifi_begin_setup(char (&password)[9]) {
     std::memcpy(setup_password, password, sizeof(setup_password));
     candidate_queued = false;
     candidate = {};
+    setup_network[0] = '\0';
     setup_state = BibiWifiSetup::starting;
     phone_joined = false;
     xSemaphoreGive(state_lock);

@@ -132,7 +132,7 @@ async function connectBibiBluetooth() {
     button.textContent = 'BIBI подключён';
   } catch (error) {
     console.error(error);
-    showBleState('BIBI не найден', 'Убедись, что устройство включено и находится рядом');
+    showBleState('BIBI не найден', 'На BIBI открой PWR → Биби → Настройка Wi‑Fi и попробуй ещё раз');
     button.disabled = false;
     button.textContent = 'Найти BIBI по Bluetooth';
   }
@@ -150,13 +150,36 @@ $('#wifiForm').addEventListener('submit', async event => {
   button.textContent = 'Передаём настройки…';
   try {
     const encoder = new TextEncoder();
-    await bibiBle.ssid.writeValueWithResponse(encoder.encode(ssid));
-    await bibiBle.password.writeValueWithResponse(encoder.encode(password));
-    await bibiBle.command.writeValueWithResponse(Uint8Array.of(1));
-    showBleState('Настройки переданы', 'BIBI подключается к Wi‑Fi…', true);
-    await new Promise(resolve => setTimeout(resolve, 4500));
-    const value = await bibiBle.status.readValue();
-    const status = new TextDecoder().decode(value.buffer);
+    try {
+      await bibiBle.ssid.writeValueWithResponse(encoder.encode(ssid));
+      await bibiBle.password.writeValueWithResponse(encoder.encode(password));
+      await bibiBle.command.writeValueWithResponse(Uint8Array.of(1));
+    } catch (error) {
+      // BIBI accepts Wi-Fi only while its own Wi-Fi setup screen is open.
+      console.error(error);
+      showBleState('BIBI не принял настройки', 'Открой на BIBI PWR → Биби → Настройка Wi‑Fi', true);
+      button.disabled = false;
+      button.textContent = 'Повторить';
+      return;
+    }
+    showBleState('Настройки переданы', 'BIBI проверяет сеть…', true);
+    // BIBI tests the network before saving it, which takes up to ~12 s.
+    let status = 'connecting';
+    for (let attempt = 0; attempt < 16 && status.startsWith('connecting'); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      try {
+        status = new TextDecoder().decode((await bibiBle.status.readValue()).buffer);
+      } catch (error) {
+        // BIBI closes Bluetooth a few seconds after a successful setup.
+        status = 'closed';
+      }
+    }
+    if (status === 'closed') {
+      showBleState('Связь закрыта', 'Посмотри на экран BIBI: там виден результат', true);
+      button.disabled = false;
+      button.textContent = 'Повторить';
+      return;
+    }
     if (status.startsWith('connected')) {
       showBleState('BIBI в сети', status.split(':')[1] || ssid, true);
       toast('BIBI подключён к Wi‑Fi');

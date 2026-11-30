@@ -21,6 +21,8 @@
 #include "bibi_wifi.h"
 #include "pixel_dog.h"
 #include "haptics.h"
+#include "bibi_ota.h"
+#include <atomic>
 
 I2cMasterBus i2c_dev(ESP32_SCL_NUM,ESP32_SDA_NUM,0);
 LcdTouchPanel touch_dev(i2c_dev,TOUCH_ADDR);
@@ -191,6 +193,27 @@ static void save_personality() {
     personality_dirty = false;
 }
 
+// Resting voltage of a single LiPo cell against remaining charge. A LiPo stays
+// near 3.7-3.9 V for most of its capacity, so a straight 3.2-4.2 V line showed
+// about 60 % when the cell was half empty and dropped quickly at the end.
+static int lipo_percent(int millivolts) {
+    static constexpr int16_t curve[][2] = {
+        {3300, 0}, {3610, 5}, {3690, 10}, {3710, 15}, {3730, 20}, {3750, 25},
+        {3770, 30}, {3790, 35}, {3800, 40}, {3820, 45}, {3840, 50}, {3850, 55},
+        {3870, 60}, {3910, 65}, {3950, 70}, {3980, 75}, {4020, 80}, {4080, 85},
+        {4110, 90}, {4150, 95}, {4200, 100},
+    };
+    if (millivolts <= curve[0][0]) return 0;
+    for (size_t i = 1; i < sizeof(curve) / sizeof(curve[0]); ++i) {
+        if (millivolts <= curve[i][0]) {
+            const int v0 = curve[i - 1][0], p0 = curve[i - 1][1];
+            const int v1 = curve[i][0], p1 = curve[i][1];
+            return p0 + (millivolts - v0) * (p1 - p0) / (v1 - v0);
+        }
+    }
+    return 100;
+}
+
 static int battery_percent() {
     int total_mv = 0;
     for (int i = 0; i < 8; ++i) {
@@ -200,8 +223,8 @@ static int battery_percent() {
             adc_cali_raw_to_voltage(battery_cali, raw, &millivolts) != ESP_OK) return -1;
         total_mv += millivolts;
     }
-    int percent = (((total_mv / 8) * 2) - 3200) * 100 / 1000;
-    return percent < 0 ? 0 : (percent > 100 ? 100 : percent);
+    // The ADC sees half of the cell voltage through the board divider.
+    return lipo_percent((total_mv / 8) * 2);
 }
 
 static void update_battery(uint32_t now) {
@@ -356,10 +379,21 @@ static lv_obj_t *couple_notice_title;
 static lv_obj_t *couple_notice_icon;
 static lv_timer_t *couple_notice_timer;
 static int volume = 65;
+static lv_obj_t *update_panel;
+static lv_obj_t *update_label;
+static lv_obj_t *update_bar;
+static lv_obj_t *update_hint;
+static bool update_open;
+static std::atomic_bool ui_resting{false};
 static constexpr gpio_num_t settings_key = GPIO_NUM_17; // PWR sense; GPIO18 holds power.
 
+bool bibi_ui_resting() { return ui_resting.load(); }
+
 static void animate_eyes(lv_timer_t *) {
-    if (photo_sync_is_open() || settings_open || pairing_open || wifi_setup_open || wifi_startup_wait) return;
+    ui_resting = screen_asleep && !photo_sync_is_open() && !settings_open && !pairing_open &&
+                 !wifi_setup_open && !wifi_startup_wait && !reset_open && !update_open;
+    if (photo_sync_is_open() || settings_open || pairing_open || wifi_setup_open || wifi_startup_wait ||
+        update_open) return;
     const uint32_t now = lv_tick_get();
     if (screen_asleep) return;
     const uint32_t idle_ms = tracking_touch ? 0 : now - last_activity;
@@ -514,6 +548,13 @@ static void animate_eyes(lv_timer_t *) {
 void start_speaker_test();
 
 static void bibi_touch(lv_event_t *event) {
+    if (update_open) {
+        if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
+            screen_asleep = false;
+            set_brightness(255);
+        }
+        return;
+    }
     if (pairing_open || wifi_setup_open || wifi_startup_wait || photo_pairing_locked()) return;
     const auto code = lv_event_get_code(event);
     if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING &&
@@ -976,6 +1017,13 @@ static void settings_tick(lv_timer_t *) {
         stable = raw;
         toggle = stable;
     }
+    if (update_open) {
+        if (toggle) {
+            screen_asleep = false;
+            set_brightness(255);
+        }
+        return;
+    }
     if (wifi_setup_open) {
         static auto shown_state = BibiWifiSetup::save_failed;
         static bool shown_joined = false;
@@ -1081,7 +1129,7 @@ static void photo_button_tick(lv_timer_t *) {
     } else if (stable != sampled && now - changed_at >= 40) {
         stable = sampled;
         if (stable && !wifi_setup_open && !wifi_startup_wait && !pairing_open &&
-            !photo_pairing_locked()) photo_sync_toggle();
+            !update_open && !photo_pairing_locked()) photo_sync_toggle();
     }
 }
 
@@ -1160,7 +1208,7 @@ static void settings_action(lv_event_t *event) {
         lv_label_set_text(pairing_instruction, "Открой сайт по QR");
         lv_qrcode_set_data(pairing_qr, BIBI_WEB_URL);
         lv_obj_set_hidden(pairing_qr_card, false);
-        lv_label_set_text(pairing_code_label, "BIBI-7K2P9");
+        lv_label_set_text(pairing_code_label, BIBI_DEVICE_CODE);
         lv_label_set_text(pairing_hint, "Привязан  |  PWR — назад");
         lv_obj_set_hidden(settings_panel, true);
         lv_obj_set_hidden(pairing_panel, false);
@@ -1253,7 +1301,42 @@ void bibi_couple_status(unsigned surprises, int days) {
 
 bool bibi_photo_auto_ready() {
     return couple_notice && !settings_open && !wifi_setup_open && !wifi_startup_wait &&
-           !pairing_open && !reset_open && !photo_sync_is_open() && lv_obj_is_hidden(couple_notice);
+           !pairing_open && !reset_open && !update_open && !photo_sync_is_open() &&
+           lv_obj_is_hidden(couple_notice);
+}
+
+bool bibi_update_may_start() {
+    if (!update_panel || update_open || settings_open || wifi_setup_open || wifi_startup_wait ||
+        reset_open || pairing_unlocking || photo_sync_is_open() || !lv_obj_is_hidden(couple_notice))
+        return false;
+    // Install while nobody is looking, or while BIBI waits for activation.
+    return screen_asleep || photo_pairing_locked();
+}
+
+void bibi_update_progress(int percent) {
+    if (!update_panel) return;
+    if (percent < 0) {
+        update_open = false;
+        lv_obj_set_hidden(update_panel, true);
+        last_activity = lv_tick_get();
+        if (!pairing_open) start_awake_cycle(last_activity);
+        return;
+    }
+    if (!update_open) {
+        update_open = true;
+        lv_obj_set_hidden(update_panel, false);
+        lv_obj_move_foreground(update_panel);
+        // Keep a sleeping screen dark; a touch or PWR lights it up.
+        if (!screen_asleep) set_brightness(255);
+    }
+    lv_bar_set_value(update_bar, percent, LV_ANIM_OFF);
+    if (percent >= 100) {
+        lv_label_set_text(update_label, "Готово!");
+        lv_label_set_text(update_hint, "Биби перезапускается…");
+    } else {
+        lv_label_set_text_fmt(update_label, "%d%%", percent);
+        lv_label_set_text(update_hint, "Не выключай Биби");
+    }
 }
 
 bool bibi_couple_notify(const char *kind) {
@@ -1555,6 +1638,25 @@ void user_ui_init(void) {
     wifi_setup_hint = menu_label(wifi_setup_panel, "", &bibi_font_16, muted, 150);
     wifi_setup_footer = menu_label(wifi_setup_panel, "", &bibi_font_16, muted, 177);
     lv_obj_set_hidden(wifi_setup_panel, true);
+
+    update_panel = lv_obj_create(screen);
+    lv_obj_remove_style_all(update_panel);
+    lv_obj_set_size(update_panel, lv_pct(100), lv_pct(100));
+    lv_obj_set_scrollable(update_panel, false);
+    lv_obj_set_clickable(update_panel, true);
+    lv_obj_add_event_cb(update_panel, bibi_touch, LV_EVENT_PRESSED, nullptr);
+    lv_obj_set_style_bg_color(update_panel, lv_color_hex(menu_bg), 0);
+    lv_obj_set_style_bg_opa(update_panel, LV_OPA_COVER, 0);
+    menu_label(update_panel, "Обновляем Биби", &bibi_font_26, text_color, -62);
+    update_label = menu_label(update_panel, "0%", &bibi_font_26, accent, -10);
+    update_bar = lv_bar_create(update_panel);
+    lv_obj_set_size(update_bar, 230, 8);
+    lv_obj_align(update_bar, LV_ALIGN_CENTER, 0, 30);
+    lv_bar_set_range(update_bar, 0, 100);
+    lv_obj_set_style_bg_color(update_bar, lv_color_hex(pill_bg), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(update_bar, lv_color_hex(accent), LV_PART_INDICATOR);
+    update_hint = menu_label(update_panel, "Не выключай Биби", &bibi_font_16, muted, 64);
+    lv_obj_set_hidden(update_panel, true);
 
     pairing_success_panel = lv_obj_create(screen);
     lv_obj_remove_style_all(pairing_success_panel);
