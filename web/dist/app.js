@@ -6,7 +6,6 @@ const state = {
   replyTo: null,
 };
 
-const DEVICE_CODE = 'BIBI-7K2P9';
 const DEVICE_IMAGE_SIZE = 466;
 
 async function photoToRgb565(dataUrl, size = DEVICE_IMAGE_SIZE) {
@@ -237,7 +236,7 @@ $('#sendPhoto').addEventListener('click', async () => {
 
   try {
     const rgb565 = await photoToRgb565(photo);
-    const response = await fetch(`/app-api/devices/${DEVICE_CODE}/photo`, {
+    const response = await fetch('/app-api/couple/photo', {
       method: 'POST',
       headers: {
         'content-type': 'application/x-bibi-rgb565',
@@ -278,7 +277,7 @@ $('#sendPhoto').addEventListener('click', async () => {
 
 const photoDisplay = $('#photoDisplaySeconds');
 const photoDisplayStatus = $('#photoDisplayStatus');
-const deviceApi = `devices/${DEVICE_CODE}`;
+const deviceApi = 'couple';
 let savedPhotoSeconds = photoDisplay.value;
 
 async function loadPhotoDisplay() {
@@ -312,7 +311,7 @@ photoDisplay.addEventListener('change', async () => {
 
 $('#testDelivery').addEventListener('click', async () => {
   try {
-    const response = await fetch(`/app-api/devices/${DEVICE_CODE}/status`, {
+    const response = await fetch('/app-api/couple/status', {
       cache: 'no-store',
     });
     const status = await response.json();
@@ -614,6 +613,7 @@ const registration = $('#registration');
 const workspace = $('.workspace');
 let authenticatedName = '';
 let canManageDevice = false;
+let canInvite = false;
 let accountMode = 'register';
 let pendingPair = /^#pair=([A-Z2-9]{8})$/i.exec(location.hash)?.[1] || '';
 let pendingInvite = /^#invite=([A-Za-z0-9_-]{32})$/.exec(location.hash)?.[1] || '';
@@ -623,6 +623,8 @@ const errorMessages = {
   wrong_credentials: 'Почта или пароль не совпали.',
   invalid_pair_code: 'Код неверный или уже истёк. Возьми новый код с экрана БИБИ.',
   device_claimed: 'Этот БИБИ уже привязан к другому аккаунту.',
+  too_many_devices: 'У вашей пары уже два брелока. Отвяжи один, чтобы добавить новый.',
+  already_paired: 'Ты уже состоишь в паре. Сначала выйди из неё.',
   try_later: 'Слишком много попыток. Попробуй чуть позже.',
   login_required: 'Войди в аккаунт и повтори привязку.',
   invalid_invite: 'Ссылка истекла или уже использована. Попроси партнёра создать новую.',
@@ -659,7 +661,7 @@ function openBibi() {
   registration.classList.remove('open');
   registration.setAttribute('aria-hidden', 'true');
   workspace.inert = false;
-  $('#inviteButton').hidden = !canManageDevice;
+  $('#inviteButton').hidden = !canInvite;
   $('#wifiSetupButton').hidden = !canManageDevice;
   $('#photoDisplaySetting').hidden = !canManageDevice;
   $('#profileButton').textContent = authenticatedName.slice(0, 1).toUpperCase() || 'Б';
@@ -680,6 +682,7 @@ async function accountRequest(path, data) {
 function useSession(session) {
   authenticatedName = session.name || '';
   canManageDevice = !!session.canManageDevice;
+  canInvite = !!session.canInvite;
   if (session.paired) {
     if (pendingPair || pendingInvite) history.replaceState(null, '', location.pathname + location.search);
     pendingPair = pendingInvite = '';
@@ -703,6 +706,7 @@ async function linkDevice(code) {
   const session = await accountRequest('pair', { code });
   authenticatedName = session.name;
   canManageDevice = !!session.canManageDevice;
+  canInvite = !!session.canInvite;
   pendingPair = '';
   history.replaceState(null, '', location.pathname + location.search);
   showRegistrationStep('success');

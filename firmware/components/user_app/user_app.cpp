@@ -23,6 +23,7 @@
 #include "haptics.h"
 #include "bibi_ota.h"
 #include <atomic>
+#include <initializer_list>
 
 I2cMasterBus i2c_dev(ESP32_SCL_NUM,ESP32_SDA_NUM,0);
 LcdTouchPanel touch_dev(i2c_dev,TOUCH_ADDR);
@@ -1208,7 +1209,7 @@ static void settings_action(lv_event_t *event) {
         lv_label_set_text(pairing_instruction, "Открой сайт по QR");
         lv_qrcode_set_data(pairing_qr, BIBI_WEB_URL);
         lv_obj_set_hidden(pairing_qr_card, false);
-        lv_label_set_text(pairing_code_label, BIBI_DEVICE_CODE);
+        lv_label_set_text(pairing_code_label, bibi_device_code());
         lv_label_set_text(pairing_hint, "Привязан  |  PWR — назад");
         lv_obj_set_hidden(settings_panel, true);
         lv_obj_set_hidden(pairing_panel, false);
@@ -1286,17 +1287,77 @@ static lv_obj_t *menu_label(lv_obj_t *parent, const char *text, const lv_font_t 
     return label;
 }
 
-void bibi_couple_status(unsigned surprises, int days) {
+// Russian plural of "день" for n.
+static const char *days_word(int n) {
+    const int tens = n % 100, ones = n % 10;
+    if (tens >= 11 && tens <= 14) return "дней";
+    if (ones == 1) return "день";
+    if (ones >= 2 && ones <= 4) return "дня";
+    return "дней";
+}
+
+static const char *years_word(int n) {
+    const int tens = n % 100, ones = n % 10;
+    if (tens >= 11 && tens <= 14) return "лет";
+    if (ones == 1) return "год";
+    if (ones >= 2 && ones <= 4) return "года";
+    return "лет";
+}
+
+// The line under the face takes turns between "together", the next date and a
+// waiting surprise, so none of them hides the others.
+static unsigned couple_surprises;
+static int couple_days = -1;
+static int couple_together = -1;
+static unsigned couple_turn;
+static lv_timer_t *couple_rotation;
+
+static void show_couple_line() {
     if (!couple_status_label) return;
-    char text[80];
-    if (surprises) std::snprintf(text, sizeof(text), "Ждёт сюрприз");
-    else if (days == 0) std::snprintf(text, sizeof(text), "Сегодня наш день!");
-    else if (days > 0) std::snprintf(text, sizeof(text), "До нашей даты: %d дн.", days);
-    else text[0] = '\0';
-    if (std::strcmp(lv_label_get_text(couple_status_label), text) != 0)
+    enum Item { together, surprise, date };
+    Item items[3];
+    unsigned count = 0;
+    if (couple_together >= 0) items[count++] = together;
+    if (couple_surprises) items[count++] = surprise;
+    if (couple_days >= 0) items[count++] = date;
+    char text[64] = "";
+    bool envelope = false;
+    if (count) {
+        switch (items[couple_turn % count]) {
+            case together:
+                if (couple_together == 0) std::snprintf(text, sizeof(text), "Наш первый день вместе");
+                else std::snprintf(text, sizeof(text), "Мы вместе %d %s", couple_together, days_word(couple_together));
+                break;
+            case surprise:
+                std::snprintf(text, sizeof(text), "Ждёт сюрприз");
+                envelope = true;
+                break;
+            case date:
+                if (couple_days == 0) std::snprintf(text, sizeof(text), "Сегодня наш день!");
+                else std::snprintf(text, sizeof(text), "До нашей даты %d %s", couple_days, days_word(couple_days));
+                break;
+        }
+    }
+    if (std::strcmp(lv_label_get_text(couple_status_label), text) != 0) {
         lv_label_set_text(couple_status_label, text);
-    lv_obj_set_hidden(couple_envelope, !surprises);
-    lv_obj_align(couple_status_label, LV_ALIGN_CENTER, surprises ? 12 : 0, 145);
+        // A short fade makes the change of topic visible without a jump.
+        lv_obj_fade_in(couple_status_label, 400, 0);
+    }
+    lv_obj_set_hidden(couple_envelope, !envelope);
+    lv_obj_align(couple_status_label, LV_ALIGN_CENTER, envelope ? 12 : 0, 145);
+}
+
+void bibi_couple_status(unsigned surprises, int days, int together) {
+    couple_surprises = surprises;
+    couple_days = days;
+    couple_together = together;
+    if (!couple_rotation) {
+        couple_rotation = lv_timer_create([](lv_timer_t *) {
+            ++couple_turn;
+            show_couple_line();
+        }, 6000, nullptr);
+    }
+    show_couple_line();
 }
 
 bool bibi_photo_auto_ready() {
@@ -1339,12 +1400,34 @@ void bibi_update_progress(int percent) {
     }
 }
 
-bool bibi_couple_notify(const char *kind) {
+bool bibi_couple_notify(const char *kind, int together) {
     if (!couple_notice_timer || !bibi_photo_auto_ready()) return false;
     const bool dog = std::strcmp(kind, "dog") == 0;
-    const bool heart = std::strcmp(kind, "heart") == 0;
-    lv_label_set_text(couple_notice_title, dog ? "Пёс рад вам обоим!" :
-                      std::strcmp(kind, "date") == 0 ? "Сегодня наш день!" : "Думаю о тебе");
+    // "r-<reaction>": the partner reacted to a photo from this keychain's holder.
+    const lv_image_dsc_t *icon = nullptr;
+    if (std::strncmp(kind, "r-", 2) == 0) {
+        for (auto reaction : {PhotoReaction::heart, PhotoReaction::laugh, PhotoReaction::think,
+                              PhotoReaction::angry, PhotoReaction::kiss})
+            if (std::strcmp(kind + 2, photo_reaction_name(reaction)) == 0) icon = photo_reaction_icon(reaction);
+        if (!icon) return true;  // Unknown reaction from a newer server: drop it.
+        lv_label_set_text(couple_notice_title, "Реакция на твоё фото");
+    } else if (std::strcmp(kind, "heart") == 0) {
+        icon = photo_reaction_icon(PhotoReaction::heart);
+        lv_label_set_text(couple_notice_title, "Думаю о тебе");
+    } else if (std::strcmp(kind, "together") == 0) {
+        char text[48];
+        const int years = (together + 182) / 365;
+        if (together > 0 && together % 100 == 0)
+            std::snprintf(text, sizeof(text), "Нам %d %s!", together, days_word(together));
+        else
+            std::snprintf(text, sizeof(text), "Нам %d %s!", years, years_word(years));
+        lv_label_set_text(couple_notice_title, text);
+        icon = photo_reaction_icon(PhotoReaction::kiss);
+    } else {
+        lv_label_set_text(couple_notice_title, dog ? "Пёс рад вам обоим!" :
+                          std::strcmp(kind, "date") == 0 ? "Сегодня наш день!" : "Думаю о тебе");
+    }
+    const bool heart = icon != nullptr;
     const auto now = lv_tick_get();
     last_activity = now;
     screen_asleep = false;
@@ -1354,7 +1437,7 @@ bool bibi_couple_notify(const char *kind) {
     lv_obj_align(couple_notice_title, LV_ALIGN_CENTER, heart ? 17 : 0, 0);
     lv_obj_set_hidden(couple_notice_icon, !heart);
     if (heart) {
-        lv_image_set_src(couple_notice_icon, photo_reaction_icon(PhotoReaction::heart));
+        lv_image_set_src(couple_notice_icon, icon);
         lv_anim_t pulse;
         lv_anim_init(&pulse);
         lv_anim_set_var(&pulse, couple_notice_icon);
@@ -1373,6 +1456,15 @@ bool bibi_couple_notify(const char *kind) {
     lv_timer_reset(couple_notice_timer);
     lv_timer_resume(couple_notice_timer);
     return true;
+}
+
+void bibi_pairing_lost() {
+    if (reset_open) close_reset_screen();
+    if (wifi_setup_open || wifi_startup_wait) return;  // Activation follows Wi-Fi setup.
+    settings_open = false;
+    lv_obj_set_hidden(settings_panel, true);
+    lv_obj_set_hidden(couple_notice, true);
+    show_activation_screen();
 }
 
 static lv_obj_t *menu_card(lv_obj_t *parent, int width, int height, int y) {
@@ -1542,10 +1634,10 @@ void user_ui_init(void) {
     couple_envelope = menu_label(screen, LV_SYMBOL_ENVELOPE, &lv_font_montserrat_16, 0xF8ABD4, 145);
     lv_obj_align(couple_envelope, LV_ALIGN_CENTER, -65, 145);
     lv_obj_set_hidden(couple_envelope, true);
-    couple_notice = menu_card(screen, 285, 48, 121);
+    couple_notice = menu_card(screen, 330, 48, 121);
     couple_notice_title = menu_label(couple_notice, "", &bibi_font_20, 0xFFF4FB, 0);
     couple_notice_icon = lv_image_create(couple_notice);
-    lv_obj_align(couple_notice_icon, LV_ALIGN_CENTER, -89, 0);
+    lv_obj_align(couple_notice_icon, LV_ALIGN_CENTER, -136, 0);
     lv_obj_set_hidden(couple_notice, true);
     couple_notice_timer = lv_timer_create([](lv_timer_t *timer) {
         lv_obj_set_hidden(couple_notice, true);

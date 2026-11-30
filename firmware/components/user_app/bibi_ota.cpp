@@ -18,8 +18,6 @@
 
 namespace {
 constexpr char tag[] = "BIBI_OTA";
-constexpr char manifest_url[] = BIBI_DEVICE_API "/firmware";
-constexpr char image_url[] = BIBI_DEVICE_API "/firmware.bin";
 constexpr int64_t second_us = 1000 * 1000;
 constexpr int64_t first_check_us = 40 * second_us;
 constexpr int64_t check_interval_us = 6 * 3600 * second_us;
@@ -47,6 +45,8 @@ void save_builds() {
 }
 
 bool read_manifest(int &build, int &size) {
+    char manifest_url[128];
+    bibi_device_url(manifest_url, sizeof(manifest_url), "firmware");
     auto client = bibi_http_client(manifest_url);
     if (!client) return false;
     char body[48] = {};
@@ -89,6 +89,8 @@ esp_err_t add_headers(esp_http_client_handle_t client) {
 }
 
 bool install(int size) {
+    char image_url[128];
+    bibi_device_url(image_url, sizeof(image_url), "firmware.bin");
     esp_http_client_config_t http = {};
     http.url = image_url;
     http.cert_pem = bibi_server_ca;
