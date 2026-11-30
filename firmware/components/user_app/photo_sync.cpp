@@ -1073,5 +1073,7 @@ void photo_sync_init(void) {
     bibi_wifi_init();
     ble_init();
     reactions = xQueueCreate(2, sizeof(ReactionJob));
-    xTaskCreate(sync_task, "bibi_photo_sync", 8192, nullptr, 4, nullptr);
+    // Network work (TLS, photo downloads, OTA) runs next to Wi-Fi on core 0; the
+    // screen is drawn on core 1 (see LVGL_TASK_CORE).
+    xTaskCreatePinnedToCore(sync_task, "bibi_photo_sync", 8192, nullptr, 4, nullptr, 0);
 }

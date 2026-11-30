@@ -24,7 +24,12 @@ std::string out_dir;
 
 uint32_t tick() { return sim_ms; }
 
-void flush(lv_display_t *display, const lv_area_t *, uint8_t *) { lv_display_flush_ready(display); }
+// Pixels LVGL redrew, to compare how much work a scene costs.
+uint64_t drawn_pixels;
+void flush(lv_display_t *display, const lv_area_t *area, uint8_t *) {
+    drawn_pixels += static_cast<uint64_t>(lv_area_get_width(area)) * lv_area_get_height(area);
+    lv_display_flush_ready(display);
+}
 
 void save(const std::string &scene, int index) {
     const std::string folder = out_dir + "/" + scene;
@@ -38,6 +43,7 @@ void save(const std::string &scene, int index) {
 
 // Runs the pet for `frames` frames of 40 ms, calling `step` before each frame.
 void run(const std::string &scene, int frames, const std::function<void(int)> &step) {
+    drawn_pixels = 0;
     for (int i = 0; i < frames; ++i) {
         step(i);
         for (int sub = 0; sub < 2; ++sub) {
@@ -48,6 +54,8 @@ void run(const std::string &scene, int frames, const std::function<void(int)> &s
         lv_refr_now(nullptr);
         save(scene, i);
     }
+    std::printf("cost %s: %.1f%% of the screen redrawn per frame\n", scene.c_str(),
+                100.0 * drawn_pixels / frames / (side * side));
 }
 
 void mood_scene(const char *name, PetMood mood, int frames = 75) {

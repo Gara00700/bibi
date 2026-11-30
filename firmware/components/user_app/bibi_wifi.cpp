@@ -620,7 +620,7 @@ void bibi_wifi_init() {
     tzset();
     esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_sntp_init(&sntp));
-    const auto started = xTaskCreate(connection_task, "bibi_wifi", 8192, nullptr, 4, nullptr);
+    const auto started = xTaskCreatePinnedToCore(connection_task, "bibi_wifi", 8192, nullptr, 4, nullptr, 0);
     configASSERT(started == pdPASS);
 }
 
