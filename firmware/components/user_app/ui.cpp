@@ -230,8 +230,7 @@ void build_home(lv_obj_t *screen) {
     lv_obj_t *icon_disk = disk(notice, 38, 0x3A1724);
     lv_obj_add_event_cb(icon_disk, draw_heart, LV_EVENT_DRAW_POST, nullptr);
     notice_icon = lv_image_create(icon_disk);
-    lv_image_set_scale(notice_icon, 512);
-    lv_image_set_antialias(notice_icon, false);
+    lv_image_set_scale(notice_icon, 58);  // 128 px reaction art shown at ~29 px
     lv_obj_center(notice_icon);
     notice_title = lv_label_create(notice);
     lv_obj_set_style_text_font(notice_title, &bibi_font_20, 0);

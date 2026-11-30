@@ -164,6 +164,29 @@ int main(int argc, char **argv) {
         {"reset", [] { panel_scene("reset", ui::reset_panel, 10); }},
         {"update", [] { ui::set_update_progress(62); panel_scene("update", ui::update_panel, 10); }},
         {"welcome", [] { ui::play_welcome(); panel_scene("welcome", ui::welcome_panel, 30); }},
+        {"reactions", [] {
+            static lv_obj_t *photo = nullptr;
+            if (!photo) {
+                photo = lv_obj_create(lv_screen_active());
+                lv_obj_remove_style_all(photo);
+                lv_obj_set_size(photo, 466, 466);
+                lv_obj_set_style_bg_opa(photo, LV_OPA_COVER, 0);
+                lv_obj_set_style_bg_color(photo, lv_color_hex(0x5B8FD9), 0);
+                lv_obj_set_style_bg_grad_color(photo, lv_color_hex(0xF4B08C), 0);
+                lv_obj_set_style_bg_grad_dir(photo, LV_GRAD_DIR_VER, 0);
+                photo_reactions_init(photo, [](PhotoReaction) {}, [] {});
+            }
+            panel_scene("reactions", nullptr, 1);
+            lv_obj_move_foreground(photo);
+            photo_reactions_open();
+            run("reactions", 12, [](int) {});
+        }},
+        {"notice-reaction", [] {
+            pet_show(PetMood::love, 60000);
+            ui::show_notice("Реакция на твоё фото", photo_reaction_icon(PhotoReaction::kiss));
+            panel_scene("notice-reaction", nullptr, 20);
+            ui::hide_notice();
+        }},
         {"lean", [] {
             pet_show(PetMood::idle, 60000);
             run("lean", 100, [](int i) { pet_lean(i < 50 ? 90 : -90, 30); });
