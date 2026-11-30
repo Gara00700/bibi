@@ -46,7 +46,7 @@ constexpr Icon icons[] = {
                ".oyyyyyooogo", ".opyyyyyogo", "..oyyyyygo.r", "..ooygggo.rrr", "....ooooo..r", "", ""}),
 };
 constexpr const char *names[] = {"heart", "laugh", "think", "angry", "kiss"};
-constexpr const char *labels[] = {"Лайк", "Смех", "Задумался", "Злюсь", "Поцелуй"};
+constexpr const char *labels[] = {"Лайк", "Смех", "Хм…", "Злюсь", "Поцелуй"};
 constexpr unsigned echo_count = 6;
 constexpr unsigned sparkle_count = 10;
 constexpr unsigned wave_count = 2;
@@ -110,7 +110,7 @@ void set_selection(unsigned index) {
     for (int i = 0; i < 3; ++i) lv_image_set_src(choices[i], &images[wrapped_choice(i - 1)]);
     for (unsigned i = 0; i < choice_count; ++i) {
         lv_obj_set_style_bg_color(indicators[i], lv_color_hex(i + 1 == selection ?
-                                  colors[selection][0] : 0xC4B8D5), 0);
+                                  colors[selection][0] : 0x9C8E85), 0);
         lv_obj_set_style_bg_opa(indicators[i], i + 1 == selection ? LV_OPA_COVER : LV_OPA_50, 0);
     }
     lv_label_set_text(label, labels[index]);
@@ -316,7 +316,7 @@ void photo_reactions_open() {
     set_selection(1);
     position_choices(nullptr, 0);
     mode = Mode::choosing;
-    lv_obj_set_style_bg_color(layer, lv_color_hex(0x0C0916), 0);
+    lv_obj_set_style_bg_color(layer, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(layer, LV_OPA_70, 0);
     lv_obj_set_hidden(layer, false);
     lv_obj_set_hidden(picker, false);
@@ -412,10 +412,11 @@ void photo_reactions_init(lv_obj_t *parent, void (*send)(PhotoReaction), void (*
     hero = lv_image_create(layer);
     lv_obj_set_clickable(hero, false);
     feedback = message(layer, "", 174, &bibi_font_16);
-    lv_obj_set_style_bg_color(feedback, lv_color_hex(0x231B36), 0);
+    lv_obj_set_style_bg_color(feedback, lv_color_hex(0x251D19), 0);
     lv_obj_set_style_bg_opa(feedback, LV_OPA_90, 0);
     lv_obj_set_style_pad_all(feedback, 9, 0);
-    lv_obj_set_style_radius(feedback, 14, 0);
+    lv_obj_set_style_radius(feedback, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_hor(feedback, 16, 0);
     animation = lv_timer_create(animate, 33, nullptr);
     photo_reactions_hide();
 }

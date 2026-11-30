@@ -13,7 +13,7 @@ namespace {
 // Head-local coordinates refer to the top-left corner of pet_head (193x166).
 constexpr int screen_side = 466;
 constexpr int head_x0 = 233 - 96;
-constexpr int head_y0 = 64;
+constexpr int head_y0 = 82;
 constexpr int head_w = 193;
 constexpr int head_h = 166;
 constexpr int ear_left_x = -7, ear_right_x = 121, ear_y = -27;

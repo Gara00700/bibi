@@ -13,6 +13,8 @@
 
 #include "lvgl.h"
 #include "pet.h"
+#include "photo_reactions.h"
+#include "ui.h"
 
 namespace {
 constexpr int side = 466;
@@ -53,12 +55,23 @@ void mood_scene(const char *name, PetMood mood, int frames = 75) {
     run(name, frames, [](int) {});
 }
 
+// Shows one full-screen panel (or none) and renders a short clip.
+void panel_scene(const char *name, lv_obj_t *panel, int frames = 20) {
+    for (lv_obj_t *other : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
+                            ui::update_panel, ui::welcome_panel})
+        lv_obj_set_hidden(other, other != panel);
+    if (panel) lv_obj_move_foreground(panel);
+    run(name, frames, [](int) {});
+}
+
 struct Scene {
     const char *name;
     std::function<void()> play;
 };
 
 }  // namespace
+
+void ui::action(ui::Action) {}
 
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -78,6 +91,8 @@ int main(int argc, char **argv) {
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(screen, false);
     pet_init(screen);
+    ui::build_home(screen);
+    ui::build_panels(screen, "https://bibi.example/");
 
     const std::vector<Scene> scenes = {
         {"idle", [] { pet_set_base(PetMood::idle); run("idle", 120, [](int) {}); }},
@@ -100,6 +115,53 @@ int main(int argc, char **argv) {
         {"hot", [] { mood_scene("hot", PetMood::hot); }},
         {"cold", [] { mood_scene("cold", PetMood::cold); }},
         {"boop", [] { mood_scene("boop", PetMood::boop, 40); }},
+        {"home", [] {
+            pet_show(PetMood::idle, 60000);
+            lv_label_set_text(ui::clock_label, "14:32");
+            ui::set_battery(76);
+            ui::set_couple_line("Мы вместе 128 дней", 1);
+            panel_scene("home", nullptr, 40);
+        }},
+        {"notice", [] {
+            pet_show(PetMood::love, 60000);
+            ui::show_notice("Думаю о тебе", nullptr, true);
+            panel_scene("notice", nullptr, 30);
+            ui::hide_notice();
+        }},
+        {"settings", [] {
+            lv_label_set_text(ui::volume_value, "65%");
+            lv_label_set_text(ui::vibration_value, "Средне");
+            lv_label_set_text(ui::face_value, "Пёс");
+            for (lv_obj_t *other : {ui::reset_panel, ui::pairing_panel, ui::wifi_panel, ui::update_panel,
+                                    ui::welcome_panel}) lv_obj_set_hidden(other, true);
+            lv_obj_set_hidden(ui::settings_panel, false);
+            lv_obj_move_foreground(ui::settings_panel);
+            lv_obj_update_layout(ui::settings_panel);
+            ui::scroll_settings_to(1, false);
+            panel_scene("settings", ui::settings_panel, 10);
+        }},
+        {"pairing", [] {
+            ui::set_steps(ui::pairing_steps, 2, 2);
+            lv_label_set_text(ui::pairing_title, "Активация");
+            lv_label_set_text(ui::pairing_instruction, "Наведи камеру на QR");
+            lv_qrcode_set_data(ui::pairing_qr, "https://bibi.example/#pair=7KQ2M9XP");
+            lv_label_set_text(ui::pairing_code_label, "7KQ2-M9XP");
+            lv_label_set_text(ui::pairing_hint, "Или введи код на сайте");
+            panel_scene("pairing", ui::pairing_panel, 10);
+        }},
+        {"wifi", [] {
+            ui::set_steps(ui::wifi_steps, 1, 2);
+            lv_label_set_text(ui::wifi_title, "Wi-Fi");
+            lv_label_set_text(ui::wifi_instruction, "Подключи телефон по QR");
+            lv_qrcode_set_data(ui::wifi_qr, "WIFI:T:WPA;S:BIBI-Setup;P:48213077;;");
+            lv_label_set_text(ui::wifi_label, "BIBI-Setup");
+            lv_label_set_text(ui::wifi_hint, "Пароль 48213077");
+            lv_label_set_text(ui::wifi_footer, "Биби продолжит сам");
+            panel_scene("wifi", ui::wifi_panel, 10);
+        }},
+        {"reset", [] { panel_scene("reset", ui::reset_panel, 10); }},
+        {"update", [] { ui::set_update_progress(62); panel_scene("update", ui::update_panel, 10); }},
+        {"welcome", [] { ui::play_welcome(); panel_scene("welcome", ui::welcome_panel, 30); }},
         {"lean", [] {
             pet_show(PetMood::idle, 60000);
             run("lean", 100, [](int i) { pet_lean(i < 50 ? 90 : -90, 30); });
