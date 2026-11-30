@@ -1,5 +1,7 @@
 #include "bibi_fonts.h"
 #include "photo_sync.h"
+#include "bibi_ota.h"
+#include "bibi_server.h"
 #include "bibi_wifi.h"
 #include "haptics.h"
 #include "photo_reactions.h"
@@ -32,38 +34,18 @@
 #include "services/gatt/ble_svc_gatt.h"
 
 static const char *TAG = "BIBI_SYNC";
-static constexpr char DEVICE_NAME[] = "BIBI-7K2P9";
-static constexpr char PHOTO_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/photo";
-static constexpr char ALBUM_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/album?display=3";
-static constexpr char DEVICE_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9";
-static constexpr char PAIRING_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/pairing";
-static constexpr char RESET_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/reset";
-static constexpr char REACTION_URL[] = "https://bibi.89.108.79.42.nip.io/api/devices/BIBI-7K2P9/reaction/";
-static constexpr char DEVICE_API_KEY[] = BIBI_DEVICE_API_KEY;
+static constexpr char DEVICE_NAME[] = BIBI_DEVICE_CODE;
+static constexpr char PHOTO_URL[] = BIBI_DEVICE_API "/photo";
+static constexpr char ALBUM_URL[] = BIBI_DEVICE_API "/album?display=3";
+static constexpr char DEVICE_URL[] = BIBI_DEVICE_API;
+static constexpr char PAIRING_URL[] = BIBI_DEVICE_API "/pairing";
+static constexpr char RESET_URL[] = BIBI_DEVICE_API "/reset";
+static constexpr char REACTION_URL[] = BIBI_DEVICE_API "/reaction/";
 static std::atomic_bool pairing_locked{true};
 static std::atomic_bool reset_pending{false};
 static char reset_token[33];
 static constexpr int32_t photo_full_side = 466;
 static constexpr size_t PHOTO_BYTES = photo_full_side * photo_full_side * sizeof(uint16_t);
-
-// Let's Encrypt YE2 intermediate used by the BIBI VPS endpoint.
-static constexpr char SITE_CA_CERT[] = R"PEM(-----BEGIN CERTIFICATE-----
-MIICjDCCAhGgAwIBAgIQTfOxXdbAeExQfNN7WObxFTAKBggqhkjOPQQDAzAuMQsw
-CQYDVQQGEwJVUzENMAsGA1UEChMESVNSRzEQMA4GA1UEAxMHUm9vdCBZRTAeFw0y
-NTA5MDMwMDAwMDBaFw0yODA5MDIyMzU5NTlaMDMxCzAJBgNVBAYTAlVTMRYwFAYD
-VQQKEw1MZXQncyBFbmNyeXB0MQwwCgYDVQQDEwNZRTIwdjAQBgcqhkjOPQIBBgUr
-gQQAIgNiAARxmrQzkdbEEL3MqXt3dJQttYc47axkdDTHud5TPqM2z5uSD5cmk0Wr
-HlWXvnlvqBLqiB34kluxIbmMyAiq3/YD6e80/vV259K8XQIdjFXloYOa0mIU71f7
-HQ09PvYDlw+jge4wgeswDgYDVR0PAQH/BAQDAgGGMBMGA1UdJQQMMAoGCCsGAQUF
-BwMBMBIGA1UdEwEB/wQIMAYBAf8CAQAwHQYDVR0OBBYEFLlZ8o7PIvCG0zdI/3YU
-GLqC2FWHMB8GA1UdIwQYMBaAFKPIJlqOoUzQNWP8myPIOq5W809WMDIGCCsGAQUF
-BwEBBCYwJDAiBggrBgEFBQcwAoYWaHR0cDovL3llLmkubGVuY3Iub3JnLzATBgNV
-HSAEDDAKMAgGBmeBDAECATAnBgNVHR8EIDAeMBygGqAYhhZodHRwOi8veWUuYy5s
-ZW5jci5vcmcvMAoGCCqGSM49BAMDA2kAMGYCMQDIcnw5dcZLN9ffynXnnkLD/itS
-JEycJPb3sRkzeqBowup7vOsAwaqoCnNn/jh9wycCMQCJM6CPlaOC4pQYYbJtVPYb
-DKrIb2EKk5NpOpE6/XttQYZV/3gilB9l+Cc/DOVwmyg=
------END CERTIFICATE-----
-)PEM";
 
 static char pending_ssid[33] = {};
 static char pending_password[65] = {};
@@ -140,6 +122,9 @@ static const ble_uuid128_t status_uuid = BLE_UUID128_INIT(
     0x00, 0x21, 0x45, 0xb7, 0xf9, 0x38, 0x2a, 0x9b,
     0x74, 0x4a, 0x63, 0x7c, 0x04, 0x00, 0xc5, 0xd8);
 
+static std::atomic_bool ble_synced{false};
+static std::atomic<uint16_t> ble_connection{BLE_HS_CONN_HANDLE_NONE};
+
 static bool copy_mbuf(struct os_mbuf *om, char *dst, size_t capacity) {
     const uint16_t length = OS_MBUF_PKTLEN(om);
     if (length >= capacity) return false;
@@ -149,11 +134,15 @@ static bool copy_mbuf(struct os_mbuf *om, char *dst, size_t capacity) {
     return true;
 }
 
+// Bluetooth Wi-Fi setup works only while the Wi-Fi setup screen is open on
+// BIBI (first start or PWR -> Биби -> Настройка Wi-Fi). Someone nearby cannot
+// change the saved networks without holding the keychain.
 static int gatt_access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctxt, void *) {
     const ble_uuid_t *uuid = ctxt->chr->uuid;
+    if (!bibi_wifi_setup_active()) return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     if (ble_uuid_cmp(uuid, &status_uuid.u) == 0 && ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         char status[80];
-        bibi_wifi_status(status, sizeof(status));
+        bibi_wifi_setup_status(status, sizeof(status));
         return os_mbuf_append(ctxt->om, status, std::strlen(status)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
     }
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
@@ -167,8 +156,10 @@ static int gatt_access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctxt, void *) {
         uint8_t command = 0;
         uint16_t copied = 0;
         if (ble_hs_mbuf_to_flat(ctxt->om, &command, 1, &copied) != 0 || copied != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-        return command == 1 && bibi_wifi_save(pending_ssid, pending_password)
-            ? 0 : BLE_ATT_ERR_UNLIKELY;
+        if (command != 1) return BLE_ATT_ERR_UNLIKELY;
+        const auto result = bibi_wifi_submit(pending_ssid, pending_password, -1, true);
+        std::memset(pending_password, 0, sizeof(pending_password));
+        return result == BibiWifiSubmit::queued ? 0 : BLE_ATT_ERR_UNLIKELY;
     }
     return BLE_ATT_ERR_UNLIKELY;
 }
@@ -188,46 +179,75 @@ static const ble_gatt_svc_def gatt_services[] = {{
 }, {0}};
 #pragma GCC diagnostic pop
 
-static int gap_event(ble_gap_event *event, void *) {
-    if (event->type == BLE_GAP_EVENT_DISCONNECT || event->type == BLE_GAP_EVENT_ADV_COMPLETE) {
-        // A legacy BLE advertising packet is limited to 31 bytes. The flags,
-        // complete device name and 128-bit service UUID did not fit together,
-        // so Android could not see the BIBI name used by the web-app filter.
-        // Keep the name in the primary packet and move the UUID to scan data.
-        ble_hs_adv_fields fields = {};
-        fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-        fields.name = reinterpret_cast<const uint8_t *>(DEVICE_NAME);
-        fields.name_len = std::strlen(DEVICE_NAME);
-        fields.name_is_complete = 1;
-        int rc = ble_gap_adv_set_fields(&fields);
-        if (rc != 0) {
-            ESP_LOGE(TAG, "BLE advertising fields failed: %d", rc);
-            return 0;
-        }
+static int gap_event(ble_gap_event *event, void *);
 
-        ble_hs_adv_fields scan_fields = {};
-        scan_fields.uuids128 = const_cast<ble_uuid128_t *>(&service_uuid);
-        scan_fields.num_uuids128 = 1;
-        scan_fields.uuids128_is_complete = 1;
-        rc = ble_gap_adv_rsp_set_fields(&scan_fields);
-        if (rc != 0) ESP_LOGW(TAG, "BLE scan response failed: %d", rc);
-
-        ble_gap_adv_params params = {};
-        params.conn_mode = BLE_GAP_CONN_MODE_UND;
-        params.disc_mode = BLE_GAP_DISC_MODE_GEN;
-        rc = ble_gap_adv_start(own_addr_type, nullptr, BLE_HS_FOREVER, &params, gap_event, nullptr);
-        if (rc != 0) ESP_LOGE(TAG, "BLE advertising start failed: %d", rc);
-        else ESP_LOGI(TAG, "Bluetooth ready as %s", DEVICE_NAME);
+static void ble_advertise() {
+    // A legacy BLE advertising packet is limited to 31 bytes. The flags,
+    // complete device name and 128-bit service UUID did not fit together,
+    // so Android could not see the BIBI name used by the web-app filter.
+    // Keep the name in the primary packet and move the UUID to scan data.
+    ble_hs_adv_fields fields = {};
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.name = reinterpret_cast<const uint8_t *>(DEVICE_NAME);
+    fields.name_len = std::strlen(DEVICE_NAME);
+    fields.name_is_complete = 1;
+    int rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "BLE advertising fields failed: %d", rc);
+        return;
     }
+
+    ble_hs_adv_fields scan_fields = {};
+    scan_fields.uuids128 = const_cast<ble_uuid128_t *>(&service_uuid);
+    scan_fields.num_uuids128 = 1;
+    scan_fields.uuids128_is_complete = 1;
+    rc = ble_gap_adv_rsp_set_fields(&scan_fields);
+    if (rc != 0) ESP_LOGW(TAG, "BLE scan response failed: %d", rc);
+
+    ble_gap_adv_params params = {};
+    params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    rc = ble_gap_adv_start(own_addr_type, nullptr, BLE_HS_FOREVER, &params, gap_event, nullptr);
+    if (rc != 0) ESP_LOGE(TAG, "BLE advertising start failed: %d", rc);
+    else ESP_LOGI(TAG, "Bluetooth Wi-Fi setup open as %s", DEVICE_NAME);
+}
+
+static int gap_event(ble_gap_event *event, void *) {
+    if (event->type == BLE_GAP_EVENT_CONNECT) {
+        ble_connection = event->connect.status == 0 ? event->connect.conn_handle : BLE_HS_CONN_HANDLE_NONE;
+    } else if (event->type == BLE_GAP_EVENT_DISCONNECT) {
+        ble_connection = BLE_HS_CONN_HANDLE_NONE;
+    }
+    // Advertising restarts from ble_update() while Wi-Fi setup stays open.
     return 0;
 }
 
-static void start_advertising() {
+// Advertise only while the Wi-Fi setup screen is open and drop any Bluetooth
+// connection when it closes. Saves battery and closes the setup channel.
+static void ble_update() {
+    if (!ble_synced) return;
+    const bool wanted = bibi_wifi_setup_active();
+    const uint16_t connection = ble_connection;
+    if (wanted) {
+        if (connection == BLE_HS_CONN_HANDLE_NONE && !ble_gap_adv_active()) ble_advertise();
+        return;
+    }
+    if (ble_gap_adv_active()) {
+        ble_gap_adv_stop();
+        ESP_LOGI(TAG, "Bluetooth Wi-Fi setup closed");
+    }
+    static uint16_t terminating = BLE_HS_CONN_HANDLE_NONE;
+    if (connection != BLE_HS_CONN_HANDLE_NONE && connection != terminating) {
+        terminating = connection;
+        ble_gap_terminate(connection, BLE_ERR_REM_USER_CONN_TERM);
+    } else if (connection == BLE_HS_CONN_HANDLE_NONE) {
+        terminating = BLE_HS_CONN_HANDLE_NONE;
+    }
+}
+
+static void ble_synced_cb() {
     ble_hs_util_ensure_addr(0);
-    if (ble_hs_id_infer_auto(0, &own_addr_type) != 0) return;
-    ble_gap_event event = {};
-    event.type = BLE_GAP_EVENT_ADV_COMPLETE;
-    gap_event(&event, nullptr);
+    if (ble_hs_id_infer_auto(0, &own_addr_type) == 0) ble_synced = true;
 }
 
 static void ble_host_task(void *) {
@@ -237,7 +257,7 @@ static void ble_host_task(void *) {
 
 static void ble_init() {
     ESP_ERROR_CHECK(nimble_port_init());
-    ble_hs_cfg.sync_cb = start_advertising;
+    ble_hs_cfg.sync_cb = ble_synced_cb;
     ble_svc_gap_init();
     ble_svc_gatt_init();
     ble_gatts_count_cfg(gatt_services);
@@ -246,24 +266,9 @@ static void ble_init() {
     nimble_port_freertos_init(ble_host_task);
 }
 
-static esp_http_client_handle_t http_client(const char *url) {
-    esp_http_client_config_t config = {};
-    config.url = url;
-    config.cert_pem = SITE_CA_CERT;
-    config.cert_len = sizeof(SITE_CA_CERT);
-    config.timeout_ms = 12000;
-    config.buffer_size = 4096;
-    config.buffer_size_tx = 1024;
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (!client) return nullptr;
-    esp_http_client_set_header(client, "X-BIBI-Device-Key", DEVICE_API_KEY);
-    esp_http_client_set_header(client, "Cache-Control", "no-store");
-    return client;
-}
-
 static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &received,
                        const char *reset = nullptr, bool post = false) {
-    auto client = http_client(url);
+    auto client = bibi_http_client(url);
     if (!client) return false;
     if (reset || post) esp_http_client_set_method(client, HTTP_METHOD_POST);
     if (reset) {
@@ -286,6 +291,7 @@ static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &
         }
         esp_http_client_close(client);
     }
+    if (ok) bibi_ota_server_reached();
     if (!ok) {
         int tls_error = 0;
         int tls_flags = 0;
@@ -813,6 +819,8 @@ static void sync_task(void *) {
     uint64_t seen = 0;
     uint64_t to_deliver = 0;
     while (true) {
+        ble_update();
+        bibi_ota_tick();
         send_queued_reaction();
         if (photo_pairing_locked()) {
             summary = {};
@@ -832,7 +840,11 @@ static void sync_task(void *) {
         }
         if (bibi_wifi_ready()) {
             const TickType_t now = xTaskGetTickCount();
-            if (now - last_poll >= pdMS_TO_TICKS(5000)) {
+            // Each poll is a TLS handshake. Poll every 5 s while someone may be
+            // looking at BIBI and every 15 s while the screen sleeps; touching
+            // BIBI brings the next poll forward at once.
+            const TickType_t interval = pdMS_TO_TICKS(bibi_ui_resting() ? 15000 : 5000);
+            if (now - last_poll >= interval) {
                 last_poll = now;
                 auto ack = [](const char *action, uint64_t id) {
                     if (!id) return false;
@@ -1013,6 +1025,7 @@ void photo_sync_init(void) {
     pairing_locked.store(confirmed != 1 || photo_pairing_reset_pending());
     ESP_LOGI("BIBI_PAIR", "%s", photo_pairing_reset_pending() ? "Resuming ownership reset" :
              photo_pairing_locked() ? "Waiting for web activation" : "Activated");
+    bibi_ota_init();
     bibi_wifi_init();
     ble_init();
     reactions = xQueueCreate(2, sizeof(ReactionJob));
