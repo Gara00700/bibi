@@ -20,3 +20,5 @@ firmware/sdkconfig.old
 firmware/vendor/esp_codec_dev/.component_hash
 firmware/vendor/esp_codec_dev/.vscode/
 web/dist/server/
+firmware/tools/sim/build/
+firmware/tools/sim/out/

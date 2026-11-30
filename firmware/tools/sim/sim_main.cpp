@@ -1,0 +1,216 @@
+// Desktop preview of BIBI's round screen. Renders scenes into raw RGB565
+// frames that build.py turns into PNG and GIF files.
+//
+//   bibi_sim <out-dir> [scene ...]
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <sys/stat.h>
+#include <vector>
+
+#include "lvgl.h"
+#include "pet.h"
+#include "photo_reactions.h"
+#include "ui.h"
+
+namespace {
+constexpr int side = 466;
+uint16_t framebuffer[side * side];
+uint32_t sim_ms = 1000;
+std::string out_dir;
+
+uint32_t tick() { return sim_ms; }
+
+void flush(lv_display_t *display, const lv_area_t *, uint8_t *) { lv_display_flush_ready(display); }
+
+void save(const std::string &scene, int index) {
+    const std::string folder = out_dir + "/" + scene;
+    mkdir(folder.c_str(), 0755);
+    char name[32];
+    std::snprintf(name, sizeof(name), "/%04d.rgb565", index);
+    FILE *file = std::fopen((folder + name).c_str(), "wb");
+    std::fwrite(framebuffer, sizeof(framebuffer), 1, file);
+    std::fclose(file);
+}
+
+// Runs the pet for `frames` frames of 40 ms, calling `step` before each frame.
+void run(const std::string &scene, int frames, const std::function<void(int)> &step) {
+    for (int i = 0; i < frames; ++i) {
+        step(i);
+        for (int sub = 0; sub < 2; ++sub) {
+            sim_ms += 20;
+            pet_update(sim_ms, 0);
+            lv_timer_handler();
+        }
+        lv_refr_now(nullptr);
+        save(scene, i);
+    }
+}
+
+void mood_scene(const char *name, PetMood mood, int frames = 75) {
+    pet_show(mood, 60000);
+    run(name, frames, [](int) {});
+}
+
+// Shows one full-screen panel (or none) and renders a short clip.
+void panel_scene(const char *name, lv_obj_t *panel, int frames = 20) {
+    for (lv_obj_t *other : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
+                            ui::update_panel, ui::welcome_panel})
+        lv_obj_set_hidden(other, other != panel);
+    if (panel) lv_obj_move_foreground(panel);
+    run(name, frames, [](int) {});
+}
+
+struct Scene {
+    const char *name;
+    std::function<void()> play;
+};
+
+}  // namespace
+
+void ui::action(ui::Action) {}
+
+int main(int argc, char **argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: %s <out-dir> [scene ...]\n", argv[0]);
+        return 1;
+    }
+    out_dir = argv[1];
+    std::srand(4);
+    lv_init();
+    lv_tick_set_cb(tick);
+    lv_display_t *display = lv_display_create(side, side);
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(display, framebuffer, nullptr, sizeof(framebuffer), LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_flush_cb(display, flush);
+    lv_obj_t *screen = lv_screen_active();
+    lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+    lv_obj_set_scrollable(screen, false);
+    pet_init(screen);
+    ui::build_home(screen);
+    ui::build_panels(screen, "https://bibi.example/");
+    lv_obj_set_hidden(ui::battery_ring, true);  // shown only in the home scenes
+
+    const std::vector<Scene> scenes = {
+        {"idle", [] { pet_set_base(PetMood::idle); run("idle", 120, [](int) {}); }},
+        {"happy", [] { mood_scene("happy", PetMood::happy); }},
+        {"excited", [] { mood_scene("excited", PetMood::excited); }},
+        {"love", [] { mood_scene("love", PetMood::love); }},
+        {"sleepy", [] { mood_scene("sleepy", PetMood::sleepy); }},
+        {"sleeping", [] {
+            pet_show(PetMood::idle, 1);
+            run("sleeping", 90, [](int) {});  // warm up
+        }},
+        {"surprised", [] { mood_scene("surprised", PetMood::surprised); }},
+        {"dizzy", [] {
+            pet_show(PetMood::dizzy, 60000);
+            run("dizzy", 90, [](int i) { if (i % 12 == 0 && i < 40) pet_shake(100); });
+        }},
+        {"grumpy", [] { mood_scene("grumpy", PetMood::grumpy); }},
+        {"curious", [] { mood_scene("curious", PetMood::curious); }},
+        {"sad", [] { mood_scene("sad", PetMood::sad); }},
+        {"hot", [] { mood_scene("hot", PetMood::hot); }},
+        {"cold", [] { mood_scene("cold", PetMood::cold); }},
+        {"boop", [] { mood_scene("boop", PetMood::boop, 40); }},
+        {"home", [] {
+            pet_show(PetMood::idle, 60000);
+            lv_label_set_text(ui::clock_label, "14:32");
+            ui::set_battery(76);
+            lv_obj_set_hidden(ui::battery_ring, false);
+            ui::set_couple_line("Мы вместе 128 дней", 1);
+            panel_scene("home", nullptr, 40);
+        }},
+        {"notice", [] {
+            pet_show(PetMood::love, 60000);
+            ui::show_notice("Думаю о тебе", nullptr, true);
+            panel_scene("notice", nullptr, 30);
+            ui::hide_notice();
+        }},
+        {"settings", [] {
+            lv_label_set_text(ui::volume_value, "65%");
+            lv_label_set_text(ui::vibration_value, "Средне");
+            lv_label_set_text(ui::face_value, "Пёс");
+            for (lv_obj_t *other : {ui::reset_panel, ui::pairing_panel, ui::wifi_panel, ui::update_panel,
+                                    ui::welcome_panel}) lv_obj_set_hidden(other, true);
+            lv_obj_set_hidden(ui::settings_panel, false);
+            lv_obj_move_foreground(ui::settings_panel);
+            lv_obj_update_layout(ui::settings_panel);
+            ui::scroll_settings_to(1, false);
+            panel_scene("settings", ui::settings_panel, 10);
+        }},
+        {"pairing", [] {
+            ui::set_steps(ui::pairing_steps, 2, 2);
+            lv_label_set_text(ui::pairing_title, "Активация");
+            lv_label_set_text(ui::pairing_instruction, "Наведи камеру на QR");
+            lv_qrcode_set_data(ui::pairing_qr, "https://bibi.example/#pair=7KQ2M9XP");
+            lv_label_set_text(ui::pairing_code_label, "7KQ2-M9XP");
+            lv_label_set_text(ui::pairing_hint, "Или введи код на сайте");
+            panel_scene("pairing", ui::pairing_panel, 10);
+        }},
+        {"wifi", [] {
+            ui::set_steps(ui::wifi_steps, 1, 2);
+            lv_label_set_text(ui::wifi_title, "Wi-Fi");
+            lv_label_set_text(ui::wifi_instruction, "Подключи телефон по QR");
+            lv_qrcode_set_data(ui::wifi_qr, "WIFI:T:WPA;S:BIBI-Setup;P:48213077;;");
+            lv_label_set_text(ui::wifi_label, "BIBI-Setup");
+            lv_label_set_text(ui::wifi_hint, "Пароль 48213077");
+            lv_label_set_text(ui::wifi_footer, "Биби продолжит сам");
+            panel_scene("wifi", ui::wifi_panel, 10);
+        }},
+        {"reset", [] { panel_scene("reset", ui::reset_panel, 10); }},
+        {"update", [] { ui::set_update_progress(62); panel_scene("update", ui::update_panel, 10); }},
+        {"welcome", [] { ui::play_welcome(); panel_scene("welcome", ui::welcome_panel, 30); }},
+        {"reactions", [] {
+            static lv_obj_t *photo = nullptr;
+            if (!photo) {
+                photo = lv_obj_create(lv_screen_active());
+                lv_obj_remove_style_all(photo);
+                lv_obj_set_size(photo, 466, 466);
+                lv_obj_set_style_bg_opa(photo, LV_OPA_COVER, 0);
+                lv_obj_set_style_bg_color(photo, lv_color_hex(0x5B8FD9), 0);
+                lv_obj_set_style_bg_grad_color(photo, lv_color_hex(0xF4B08C), 0);
+                lv_obj_set_style_bg_grad_dir(photo, LV_GRAD_DIR_VER, 0);
+                photo_reactions_init(photo, [](PhotoReaction) {}, [] {});
+            }
+            panel_scene("reactions", nullptr, 1);
+            lv_obj_move_foreground(photo);
+            photo_reactions_open();
+            run("reactions", 12, [](int) {});
+        }},
+        {"notice-reaction", [] {
+            pet_show(PetMood::love, 60000);
+            ui::show_notice("Реакция на твоё фото", photo_reaction_icon(PhotoReaction::kiss));
+            panel_scene("notice-reaction", nullptr, 20);
+            ui::hide_notice();
+        }},
+        {"lean", [] {
+            pet_show(PetMood::idle, 60000);
+            run("lean", 100, [](int i) { pet_lean(i < 50 ? 90 : -90, 30); });
+            pet_lean(0, 0);
+        }},
+    };
+    for (const auto &scene : scenes) {
+        bool wanted = argc == 2;
+        for (int i = 2; i < argc; ++i) wanted |= std::strcmp(argv[i], scene.name) == 0;
+        if (!wanted) continue;
+        if (std::strcmp(scene.name, "sleeping") == 0) {
+            pet_set_base(PetMood::idle);
+            for (int i = 0; i < 90; ++i) {
+                for (int sub = 0; sub < 2; ++sub) {
+                    sim_ms += 20;
+                    pet_update(sim_ms, 1000);
+                    lv_timer_handler();
+                }
+                lv_refr_now(nullptr);
+                save("sleeping", i);
+            }
+            continue;
+        }
+        scene.play();
+    }
+    return 0;
+}

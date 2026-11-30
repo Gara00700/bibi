@@ -1009,12 +1009,12 @@ void photo_sync_ui_init(void) {
     sync_badge = lv_label_create(screen);
     lv_label_set_text(sync_badge, bibi_wifi_has_profiles() ? "Подключаемся…" : "PWR — настроить Wi-Fi");
     lv_obj_set_style_text_font(sync_badge, &bibi_font_16, 0);
-    lv_obj_set_style_text_color(sync_badge, lv_color_hex(0x8A8591), 0);
-    lv_obj_align(sync_badge, LV_ALIGN_BOTTOM_MID, 0, -42);
+    lv_obj_set_style_text_color(sync_badge, lv_color_hex(0x9C8E85), 0);
+    lv_obj_align(sync_badge, LV_ALIGN_BOTTOM_MID, 0, -22);
     lv_timer_create([](lv_timer_t *) {
         const auto state = album_connection.load();
         const char *status = !bibi_wifi_ready() ? "Подключаемся к Wi-Fi…" :
-                             state == ServerStatus::ready ? "Биби на связи" :
+                             state == ServerStatus::ready ? "" :
                              state == ServerStatus::retrying ? "Сервер молчит. Повторяем…" :
                              "Подключаемся к серверу…";
         if (std::strcmp(lv_label_get_text(sync_badge), status) != 0)

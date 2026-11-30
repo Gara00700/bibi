@@ -19,7 +19,8 @@
 | Настройка Wi-Fi | `firmware/components/user_app/bibi_wifi.cpp` |
 | Адрес сервера, код брелока, номер сборки, сертификаты | `firmware/components/user_app/bibi_server.h`, `bibi_server.cpp` |
 | Обновление по воздуху | `firmware/components/user_app/bibi_ota.cpp`, `vps-api/publish_firmware.py` |
-| Пиксельная собака | `firmware/components/user_app/pixel_dog.cpp` |
+| Питомец: настроения, мимика, физика | `firmware/components/user_app/pet.cpp`; слои меха — `firmware/tools/pet/make_pet_art.py` → `pet_art.c` |
+| Предпросмотр экрана на компьютере | `firmware/tools/sim/build.py` (PNG и GIF в `firmware/tools/sim/out/`) |
 | Веб-интерфейс | `web/dist/index.html`, `web/dist/styles.css`, `web/dist/app.js` |
 | Сервер и тесты | `vps-api/` |
 

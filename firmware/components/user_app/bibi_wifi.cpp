@@ -8,6 +8,9 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_netif_sntp.h"
+#include <cstdlib>
+#include <ctime>
 #include "esp_random.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -612,6 +615,11 @@ void bibi_wifi_init() {
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ASSIGNED_IP_TO_CLIENT, wifi_event, nullptr));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+    // Wall clock for the home screen. SNTP keeps retrying until Wi-Fi is up.
+    setenv("TZ", "MSK-3", 1);
+    tzset();
+    esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_sntp_init(&sntp));
     const auto started = xTaskCreate(connection_task, "bibi_wifi", 8192, nullptr, 4, nullptr);
     configASSERT(started == pdPASS);
 }

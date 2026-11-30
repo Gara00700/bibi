@@ -3,234 +3,224 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#17131f">
-  <title>BIBI — питомец для двоих</title>
-  <meta name="description" content="Интерактивный прототип BIBI — общий питомец и фоторамка для пары.">
+  <meta name="theme-color" content="#0d0a09">
+  <title>Биби</title>
+  <meta name="description" content="Биби — брелок и общий пёс для двоих.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="ambient ambient-one"></div>
-  <div class="ambient ambient-two"></div>
+  <div class="app" id="app" inert>
+    <header class="top">
+      <div class="brand"><span class="brand-dot"></span>Биби</div>
+      <p class="couple-names" id="coupleNames"></p>
+      <button class="avatar" id="profileButton" aria-label="Профиль">Б</button>
+    </header>
 
-  <main class="workspace" inert>
-    <section class="phone" aria-label="Прототип приложения BIBI">
-      <header class="topbar">
-        <div class="brand"><span class="brand-mark">✶</span> BIBI</div>
-        <button class="avatar-button" id="profileButton" aria-label="Профиль">И</button>
-      </header>
-
-      <div class="screens">
-        <section class="screen active" data-screen="home">
-          <div class="couple-row">
-            <div>
-              <p class="eyebrow">Ваш общий малыш</p>
-              <h1>Ваш пёс Биби</h1>
-            </div>
+    <main class="screens">
+      <section class="screen active" data-screen="home" aria-label="Главная">
+        <article class="hero">
+          <div class="disc"><img id="petImage" src="pet-idle.webp" alt="Пёс на экране Биби" width="360" height="360"></div>
+          <div class="counter" id="counter">
+            <b id="togetherDays">—</b>
+            <span id="togetherLabel">дней вместе</span>
           </div>
+          <button class="link" id="setTogether" hidden>Указать, с какого дня вы вместе</button>
+        </article>
+        <p class="next-date" id="nextDate"></p>
 
-          <article class="pet-card" id="petCard">
-            <div class="sparkle s1">✦</div><div class="sparkle s2">✦</div><div class="sparkle s3">·</div>
-            <div class="pet-shadow"></div>
-            <div class="pet" id="pet" role="img" aria-label="Общий питомец Биби">
-              <div class="pet-face">
-                <div class="eye"><div class="pupil"><b></b></div></div>
-                <div class="eye"><div class="pupil"><b></b></div></div>
-              </div>
-            </div>
-            <div class="speech" id="speech">Покажем мне что-нибудь новое?</div>
-          </article>
+        <div class="quick">
+          <button class="primary wide" id="openPhoto"><span aria-hidden="true">+</span> Отправить фото</button>
+          <button class="tile love" id="thinkingOfYou"><span aria-hidden="true">♥</span>Думаю о тебе</button>
+          <button class="tile" data-care="feed"><span aria-hidden="true">🍓</span>Угостить</button>
+          <button class="tile" data-care="play"><span aria-hidden="true">🎾</span>Поиграть</button>
+        </div>
+        <p class="care" id="careLine" role="status"></p>
 
-          <p id="dogCareStatus" class="shared-status" role="status">Загружаем состояние питомца…</p>
+        <button class="card latest" id="latestCard" hidden>
+          <canvas id="latestThumb" width="116" height="116" aria-hidden="true"></canvas>
+          <span><b id="latestTitle"></b><small id="latestMeta"></small></span>
+        </button>
+      </section>
 
-          <div class="actions">
-            <button class="action" data-care="feed"><span>🍓</span><b>Угостить</b></button>
-            <button class="action primary" id="openCamera"><span>📸</span><b>Фото</b></button>
-            <button class="action" data-care="play"><span>🎈</span><b>Играть</b></button>
-          </div>
+      <section class="screen" data-screen="album" aria-label="Альбом">
+        <div class="screen-head"><h1>Альбом</h1><button class="round" id="albumAdd" aria-label="Отправить фото">+</button></div>
+        <p class="muted" id="albumStatus" role="status"></p>
+        <div class="grid" id="albumGrid"></div>
+      </section>
 
-          <button class="wide-button" id="thinkingOfYou">♥ Думаю о тебе</button>
-          <section class="today-card dates-panel">
-            <h2>Наши даты</h2>
-            <ul id="coupleDates"></ul>
-            <details>
-              <summary>Добавить дату</summary>
-              <form id="dateForm" class="profile-form">
-                <label for="dateTitle">Название</label><input id="dateTitle" maxlength="38" required placeholder="Например, наша годовщина">
-                <label for="dateWhen">День</label><input id="dateWhen" type="date" required>
-                <label for="datePhoto">Фото на этот день</label><select id="datePhoto"><option value="">Без фото</option></select>
-                <button class="wide-button">Сохранить дату</button>
-              </form>
-            </details>
-          </section>
-        </section>
+      <section class="screen" data-screen="dates" aria-label="Даты">
+        <div class="screen-head"><h1>Даты</h1></div>
+        <article class="card">
+          <h2>Мы вместе с</h2>
+          <form class="inline" id="sinceForm">
+            <input type="date" id="sinceDate" required aria-label="Дата начала отношений">
+            <button class="primary">Сохранить</button>
+          </form>
+          <p class="muted" id="sinceHint">Брелоки покажут, сколько дней вы вместе, и поздравят каждые 100 дней.</p>
+        </article>
+        <ul class="dates" id="datesList"></ul>
+        <article class="card">
+          <h2>Новая дата</h2>
+          <form class="stack" id="dateForm">
+            <label>Что за день<input id="dateTitle" maxlength="38" required placeholder="Например, встреча в аэропорту"></label>
+            <label>Когда<input id="dateWhen" type="date" required></label>
+            <label>Фото на этот день<select id="datePhoto"><option value="">Без фото</option></select></label>
+            <button class="primary">Добавить</button>
+          </form>
+        </article>
+      </section>
 
-        <section class="screen" data-screen="moments">
-          <div class="page-heading"><p class="eyebrow">Только для вас двоих</p><h1>Моменты</h1><button class="round-add" id="momentsAdd">+</button></div>
-          <p id="momentStatus" role="status"></p>
-          <article class="moment hero-moment" id="heroMoment" hidden>
-            <canvas id="momentPhoto" width="466" height="466" aria-label="Фото на БИБИ"></canvas>
-            <div class="moment-meta"><strong id="momentDate"></strong><span id="momentReaction"></span></div>
-            <p class="moment-detail" id="momentDelivery"></p>
-            <button class="ghost-button" id="momentParent" hidden>К исходному фото</button>
-            <button class="ghost-button" id="replyPhoto">Ответить фото</button>
-          </article>
-          <div class="moment-grid" id="momentGrid"></div>
-        </section>
+      <section class="screen" data-screen="devices" aria-label="Брелоки">
+        <div class="screen-head"><h1>Брелоки</h1></div>
+        <div class="devices" id="deviceList"></div>
+        <article class="card">
+          <h2>Новое фото на экране</h2>
+          <select id="photoDisplaySeconds" aria-describedby="photoDisplayStatus">
+            <option value="5">5 секунд</option>
+            <option value="10" selected>10 секунд</option>
+            <option value="30">30 секунд</option>
+            <option value="60">1 минута</option>
+          </select>
+          <p class="muted" id="photoDisplayStatus">Из альбома на брелоке фото можно смотреть без таймера.</p>
+        </article>
+        <div class="buttons">
+          <button class="secondary" id="addDevice">Добавить брелок</button>
+          <button class="secondary" id="wifiSetupButton">Wi‑Fi через Bluetooth</button>
+          <button class="secondary" id="inviteButton">Пригласить в пару</button>
+          <button class="ghost" id="signOutButton">Выйти из аккаунта</button>
+        </div>
+      </section>
+    </main>
 
-        <section class="screen" data-screen="device">
-          <div class="page-heading"><h1>Мой Биби</h1><span class="online-dot" id="deviceConnection">Проверяем связь</span></div>
-          <div class="device-stage">
-            <div class="device-star">
-              <div class="device-screen" id="deviceScreen">
-                <div class="device-eyes"><i></i><i></i></div>
-                <img id="devicePhoto" alt="Фотография на экране BIBI">
-              </div>
-            </div>
-            <p>Фото и уведомления приходят по Wi-Fi</p>
-          </div>
-          <div class="photo-display-setting" id="photoDisplaySetting">
-            <label for="photoDisplaySeconds">Показ нового фото</label>
-            <select id="photoDisplaySeconds" aria-describedby="photoDisplayStatus" disabled>
-              <option value="5">5 секунд</option>
-              <option value="10" selected>10 секунд</option>
-              <option value="30">30 секунд</option>
-              <option value="60">1 минута</option>
-            </select>
-            <p id="photoDisplayStatus" role="status">Фото из галереи можно смотреть без таймера.</p>
-          </div>
-          <button class="wide-button" id="testDelivery">Проверить доставку фото</button>
-          <button class="wide-button bluetooth-button" id="wifiSetupButton">Настроить Wi‑Fi через Bluetooth</button>
-          <button class="ghost-button" id="signOutButton">Выйти из аккаунта</button>
-          <button class="ghost-button" id="inviteButton">Пригласить партнёра</button>
-        </section>
-      </div>
-
-      <nav class="tabbar" aria-label="Основная навигация">
-        <button class="active" data-tab="home"><span>✦</span><b>Биби</b></button>
-        <button data-tab="moments"><span>▣</span><b>Моменты</b></button>
-        <button data-tab="device"><span>◉</span><b>Устройство</b></button>
-      </nav>
-    </section>
-
-    <aside class="concept-panel">
-      <div class="panel-badge">Интерактивный прототип</div>
-      <h2>Вы далеко.<br><em>Биби рядом.</em></h2>
-      <p>Делитесь фото, отправляйте сердечки и заботьтесь об общем псе.</p>
-      <div class="flow-list">
-        <div><span>01</span><p><b>Подключи Биби</b><small>Подключение и привязка по подсказкам на экране брелока.</small></p></div>
-        <div><span>02</span><p><b>Пригласи партнёра</b><small>Ссылка откроет общие фото и питомца.</small></p></div>
-        <div><span>03</span><p><b>Растите вместе</b><small>Фото, реакции и забота формируют его характер.</small></p></div>
-      </div>
-      <button class="demo-button" id="restartDemo">Сменить аккаунт</button>
-    </aside>
-  </main>
+    <nav class="tabbar" aria-label="Разделы">
+      <button class="active" data-tab="home"><svg viewBox="0 0 24 24"><path d="M12 21s-7.5-4.6-9.3-9.4C1.6 8.5 3.7 5 7.1 5c2 0 3.3 1.1 4.9 3 1.6-1.9 2.9-3 4.9-3 3.4 0 5.5 3.5 4.4 6.6C19.5 16.4 12 21 12 21z"/></svg><b>Главная</b></button>
+      <button data-tab="album"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="9" cy="10" r="2"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg><b>Альбом</b></button>
+      <button data-tab="dates"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="4"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><b>Даты</b></button>
+      <button data-tab="devices"><svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="7"/><path d="M12 3v3"/><circle cx="12" cy="13" r="2"/></svg><b>Брелоки</b></button>
+    </nav>
+  </div>
 
   <div class="sheet-backdrop" id="photoSheet" aria-hidden="true">
     <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="photoTitle">
       <button class="sheet-close" data-close aria-label="Закрыть">×</button>
-      <p class="eyebrow">Момент для двоих</p>
-      <h2 id="photoTitle">Отправить фото на БИБИ</h2>
-      <label class="photo-drop" id="photoDrop">
+      <h2 id="photoTitle">Фото на брелок</h2>
+      <p class="muted" id="photoReplyHint" hidden></p>
+      <label class="picker" id="photoDrop">
         <input type="file" id="photoInput" accept="image/*">
-        <span>🖼️</span><b>Выбрать фотографию</b><small>Мы обрежем её под круглый экран</small>
-        <img id="photoPreview" alt="Предпросмотр фото">
+        <img id="photoPreview" alt="Так фото будет выглядеть на круглом экране">
+        <span class="picker-empty"><b>Выбрать фото</b><small>Обрежем под круглый экран</small></span>
       </label>
-      <p id="photoReplyHint" class="shared-status" hidden></p>
-      <details class="surprise-setting"><summary>Отправить сюрприз</summary>
-        <label for="photoUnlock">Когда показать фото</label><input id="photoUnlock" type="datetime-local">
+      <details class="surprise"><summary>Сделать сюрпризом</summary>
+        <label>Показать в<input id="photoUnlock" type="datetime-local"></label>
+        <small class="muted">До этого времени брелок покажет только конверт.</small>
       </details>
-      <button class="wide-button" id="sendPhoto" disabled>Отправить на BIBI</button>
+      <button class="primary wide" id="sendPhoto" disabled>Отправить</button>
+    </section>
+  </div>
+
+  <div class="sheet-backdrop" id="viewerSheet" aria-hidden="true">
+    <section class="sheet viewer" role="dialog" aria-modal="true" aria-labelledby="viewerTitle">
+      <button class="sheet-close" data-close aria-label="Закрыть">×</button>
+      <canvas id="viewerPhoto" width="466" height="466" aria-label="Фото"></canvas>
+      <div class="envelope" id="viewerLocked" hidden>✉</div>
+      <h2 id="viewerTitle"></h2>
+      <p class="muted" id="viewerMeta"></p>
+      <div class="reactions" id="viewerReactions" role="group" aria-label="Реакция"></div>
+      <div class="buttons">
+        <button class="secondary" id="viewerReply">Ответить фото</button>
+        <button class="ghost" id="viewerParent" hidden>К исходному фото</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="sheet-backdrop" id="pairSheet" aria-hidden="true">
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="pairSheetTitle">
+      <button class="sheet-close" data-close aria-label="Закрыть">×</button>
+      <h2 id="pairSheetTitle">Новый брелок</h2>
+      <p class="muted">Включи брелок, подключи его к Wi‑Fi и наведи камеру на QR. Или введи код с экрана.</p>
+      <form class="stack" id="addDeviceForm">
+        <label>Код с экрана<input id="addDeviceCode" placeholder="XXXX-XXXX" maxlength="9" required autocapitalize="characters" spellcheck="false" autocomplete="one-time-code"></label>
+        <p class="error" id="addDeviceError" role="alert"></p>
+        <button class="primary">Привязать</button>
+      </form>
     </section>
   </div>
 
   <div class="sheet-backdrop" id="inviteSheet" aria-hidden="true">
-    <section class="sheet compact" role="dialog" aria-modal="true" aria-labelledby="inviteTitle">
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="inviteTitle">
       <button class="sheet-close" data-close aria-label="Закрыть">×</button>
-      <div class="invite-icon">♥</div><h2 id="inviteTitle">Пригласить в пару</h2>
-      <p id="inviteStatus">Партнёр сможет отправлять фото на твой БИБИ и видеть реакции в «Моментах».</p>
-      <input id="inviteLink" aria-label="Ссылка для партнёра" readonly hidden>
-      <button class="wide-button" id="copyCode">Создать ссылку</button>
+      <div class="badge-heart" aria-hidden="true">♥</div>
+      <h2 id="inviteTitle">Пригласить в пару</h2>
+      <p class="muted" id="inviteStatus">По ссылке твоя половинка увидит общий альбом, даты и сможет отправлять фото на твой брелок.</p>
+      <input id="inviteLink" aria-label="Ссылка-приглашение" readonly hidden>
+      <button class="primary wide" id="copyCode">Создать ссылку</button>
     </section>
   </div>
 
   <div class="sheet-backdrop" id="wifiSheet" aria-hidden="true">
     <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="wifiTitle">
       <button class="sheet-close" data-close aria-label="Закрыть">×</button>
-      <p class="eyebrow">Настройка устройства</p>
-      <h2 id="wifiTitle">Подключить BIBI к Wi‑Fi</h2>
-      <div class="ble-state" id="bleState"><i></i><span><b>BIBI ещё не подключён</b><small>Сначала открой на BIBI: PWR → Биби → Настройка Wi‑Fi</small></span></div>
-      <form class="wifi-form" id="wifiForm">
-        <label for="wifiSsid">Название сети</label>
-        <input id="wifiSsid" autocomplete="off" maxlength="32" placeholder="Например, Home Wi‑Fi" required>
-        <label for="wifiPassword">Пароль</label>
-        <input id="wifiPassword" type="password" autocomplete="current-password" maxlength="63" placeholder="Пароль сети">
-        <button class="wide-button" id="connectBibi" type="button">Найти BIBI по Bluetooth</button>
-        <button class="wide-button" id="sendWifi" type="submit" disabled>Передать Wi‑Fi на BIBI</button>
+      <h2 id="wifiTitle">Wi‑Fi через Bluetooth</h2>
+      <div class="ble-state" id="bleState"><i></i><span><b>Брелок не подключён</b><small>Сначала открой на брелоке: PWR → Wi‑Fi</small></span></div>
+      <form class="stack" id="wifiForm">
+        <label>Название сети<input id="wifiSsid" autocomplete="off" maxlength="32" placeholder="Например, Home" required></label>
+        <label>Пароль<input id="wifiPassword" type="password" autocomplete="current-password" maxlength="63"></label>
+        <button class="secondary" id="connectBibi" type="button">Найти брелок</button>
+        <button class="primary" id="sendWifi" type="submit" disabled>Передать Wi‑Fi</button>
       </form>
-      <p class="ble-help">BIBI включает Bluetooth только на экране настройки Wi‑Fi, поэтому изменить сеть может лишь тот, у кого брелок в руках. Пароль остаётся внутри устройства.</p>
+      <p class="muted small">Брелок включает Bluetooth только на экране настройки Wi‑Fi, поэтому сеть может поменять лишь тот, у кого он в руках.</p>
     </section>
   </div>
 
-  <div class="registration open" id="registration" aria-hidden="false">
-    <section class="registration-card" aria-label="Аккаунт БИБИ">
-      <div class="registration-step active" data-register-step="welcome">
-        <div class="welcome-orbit" aria-hidden="true">
-          <div class="mini-device register-device"><div class="mini-face"><i></i><i></i></div></div>
-          <span class="orbit-dot one"></span><span class="orbit-dot two"></span>
-        </div>
-        <h2>Познакомься с БИБИ</h2>
-        <p>Сначала подключи БИБИ к Wi-Fi по шагам на его экране. Затем отсканируй QR активации и привяжи брелок к своему аккаунту.</p>
-        <button class="wide-button" id="startRegistration">Создать аккаунт</button>
-        <button class="text-button" id="existingAccount">Войти</button>
+  <div class="onboarding open" id="registration" aria-hidden="false">
+    <section class="onboarding-card" aria-label="Аккаунт Биби">
+      <div class="step active" data-register-step="welcome">
+        <div class="disc small"><img src="pet-happy.webp" alt="" width="360" height="360"></div>
+        <h1>Биби</h1>
+        <p class="muted">Брелок и общий пёс для двоих. Фото, реакции и ваши даты — на экране, который всегда с собой.</p>
+        <button class="primary wide" id="startRegistration">Создать аккаунт</button>
+        <button class="link" id="existingAccount">У меня уже есть аккаунт</button>
       </div>
 
-      <div class="registration-step" data-register-step="account">
-        <button class="registration-back" id="accountBack" aria-label="Назад">‹</button>
-        <h2 id="accountTitle">Создай аккаунт</h2>
-        <form id="accountForm" class="profile-form">
-          <label id="nameField">Имя
-            <input id="registerName" maxlength="24" autocomplete="nickname" placeholder="Твоё имя">
-          </label>
-          <label>Почта
-            <input id="registerEmail" required type="email" autocomplete="username" maxlength="254">
-          </label>
-          <label>Пароль
-            <input id="registerPassword" required type="password" minlength="10" maxlength="128" autocomplete="new-password">
-          </label>
-          <p id="accountError" class="form-error" role="alert"></p>
-          <button class="wide-button" id="accountSubmit">Создать аккаунт</button>
+      <div class="step" data-register-step="account">
+        <button class="back" id="accountBack" aria-label="Назад">‹</button>
+        <h1 id="accountTitle">Создай аккаунт</h1>
+        <form class="stack" id="accountForm">
+          <label id="nameField">Имя<input id="registerName" maxlength="24" autocomplete="nickname" placeholder="Как тебя зовут"></label>
+          <label>Почта<input id="registerEmail" required type="email" autocomplete="username" maxlength="254"></label>
+          <label>Пароль<input id="registerPassword" required type="password" minlength="10" maxlength="128" autocomplete="new-password" placeholder="Не меньше 10 символов"></label>
+          <p class="error" id="accountError" role="alert"></p>
+          <button class="primary wide" id="accountSubmit">Создать аккаунт</button>
         </form>
-        <button class="text-button" id="switchAccountMode">Уже есть аккаунт? Войти</button>
+        <button class="link" id="switchAccountMode">Уже есть аккаунт? Войти</button>
       </div>
 
-      <div class="registration-step" data-register-step="pair">
-        <h2>Привяжи своего БИБИ</h2>
-        <p>Открой камеру телефона и наведи её на QR на экране БИБИ. Если сайт уже открыт по QR, код подставится сам.</p>
-        <form id="pairForm" class="profile-form">
-          <label>Код с экрана БИБИ
-            <input id="deviceCode" autocomplete="one-time-code" placeholder="XXXX-XXXX" maxlength="9" required autocapitalize="characters" spellcheck="false">
-          </label>
-          <p id="codeError" class="form-error" role="alert"></p>
-          <button class="wide-button">Привязать БИБИ</button>
+      <div class="step" data-register-step="pair">
+        <h1>Привяжи брелок</h1>
+        <p class="muted">Наведи камеру телефона на QR на экране брелока. Если сайт открыт по QR, код уже подставлен.</p>
+        <form class="stack" id="pairForm">
+          <label>Код с экрана<input id="deviceCode" autocomplete="one-time-code" placeholder="XXXX-XXXX" maxlength="9" required autocapitalize="characters" spellcheck="false"></label>
+          <p class="error" id="codeError" role="alert"></p>
+          <button class="primary wide">Привязать</button>
         </form>
-        <button class="text-button" id="pairLogout">Выйти из аккаунта</button>
+        <button class="link" id="pairLogout">Выйти</button>
       </div>
 
-      <div class="registration-step" data-register-step="invite">
-        <h2>Приглашение в пару</h2>
-        <p>После принятия откроются общие фото и реакции БИБИ.</p>
-        <form id="joinForm" class="profile-form">
-          <p id="joinError" class="form-error" role="alert"></p>
-          <button class="wide-button">Принять приглашение</button>
+      <div class="step" data-register-step="invite">
+        <h1>Приглашение в пару</h1>
+        <p class="muted">Вы будете видеть общий альбом и даты, а фото будут приходить друг другу на брелоки.</p>
+        <form class="stack" id="joinForm">
+          <p class="error" id="joinError" role="alert"></p>
+          <button class="primary wide">Принять приглашение</button>
         </form>
-        <button class="text-button" id="inviteLogout">Выйти из аккаунта</button>
+        <button class="link" id="inviteLogout">Выйти</button>
       </div>
 
-      <div class="registration-step success-step" data-register-step="success">
-        <div class="success-ring" aria-hidden="true"><div class="mini-device"><div class="mini-face"><i></i><i></i></div></div><b>✓</b></div>
-        <h2>БИБИ теперь твой</h2>
-        <p>Брелок привязан к твоему аккаунту. Теперь можно отправить ему первое фото.</p>
-        <button class="wide-button" id="finishRegistration">Открыть БИБИ</button>
+      <div class="step" data-register-step="success">
+        <div class="disc small"><img src="pet-love.webp" alt="" width="360" height="360"></div>
+        <h1>Брелок привязан</h1>
+        <p class="muted">Теперь можно отправить первое фото.</p>
+        <button class="primary wide" id="finishRegistration">Открыть Биби</button>
       </div>
     </section>
   </div>

@@ -19,7 +19,9 @@
 #include "nvs.h"
 #include "photo_sync.h"
 #include "bibi_wifi.h"
-#include "pixel_dog.h"
+#include "pet.h"
+#include "ui.h"
+#include <ctime>
 #include "haptics.h"
 #include "bibi_ota.h"
 #include <atomic>
@@ -79,7 +81,6 @@ static constexpr uint32_t eyelid_close_ms = 1950;
 static constexpr uint32_t battery_interval_ms = 10000;
 static constexpr uint32_t moment_duration_ms = 1850;
 static Eye eyes[2];
-static lv_obj_t *battery_label;
 static adc_oneshot_unit_handle_t battery_adc;
 static adc_cali_handle_t battery_cali;
 static uint32_t last_activity;
@@ -156,7 +157,20 @@ static void change_personality(int mood_delta, int energy_delta, int curiosity_d
     personality_dirty = true;
 }
 
+// The eye faces and the puppy share one emotion vocabulary.
+static PetMood pet_mood_for(const Expression *expression) {
+    if (expression == &happy) return PetMood::happy;
+    if (expression == &excited) return PetMood::excited;
+    if (expression == &sleepy) return PetMood::sleepy;
+    if (expression == &curious || expression == &alien) return PetMood::curious;
+    if (expression == &angry) return PetMood::grumpy;
+    if (expression == &surprised) return PetMood::surprised;
+    if (expression == &secret) return PetMood::love;
+    return PetMood::idle;
+}
+
 static void force_emotion(const Expression *expression, uint32_t duration_ms, int sound = -1) {
+    pet_show(pet_mood_for(expression), duration_ms);
     forced_expression = expression;
     forced_started = lv_tick_get();
     forced_until = forced_started + duration_ms;
@@ -233,7 +247,7 @@ static void update_battery(uint32_t now) {
     const int percent = battery_percent();
     if (percent >= 0 && (battery_shown < 0 || percent - battery_shown >= 2 || battery_shown - percent >= 2)) {
         battery_shown = percent;
-        lv_label_set_text_fmt(battery_label, "%d%%", percent);
+        ui::set_battery(percent);
     }
 }
 
@@ -331,41 +345,35 @@ static void draw_star(lv_event_t *event) {
     }
 }
 
-static lv_obj_t *settings_panel;
-static lv_obj_t *volume_label;
-static lv_obj_t *volume_bar;
-static lv_obj_t *sensor_status_label;
-static lv_obj_t *settings_pages[3];
-static lv_obj_t *settings_tabs[3];
-static lv_obj_t *vibration_levels[4];
-static lv_obj_t *vibration_test;
-static lv_obj_t *vibration_status;
+// Screens live in ui.cpp; these names keep the application logic readable.
+static lv_obj_t *&settings_panel = ui::settings_panel;
+static lv_obj_t *&pairing_panel = ui::pairing_panel;
+static lv_obj_t *&pairing_qr = ui::pairing_qr;
+static lv_obj_t *&pairing_title = ui::pairing_title;
+static lv_obj_t *&pairing_instruction = ui::pairing_instruction;
+static lv_obj_t *&pairing_code_label = ui::pairing_code_label;
+static lv_obj_t *&pairing_hint = ui::pairing_hint;
+static lv_obj_t *&pairing_qr_card = ui::pairing_qr_card;
+static lv_obj_t *&pairing_success_panel = ui::welcome_panel;
+static lv_obj_t *&reset_panel = ui::reset_panel;
+static lv_obj_t *&reset_hint = ui::reset_hint;
+static lv_obj_t *&wifi_setup_panel = ui::wifi_panel;
+static lv_obj_t *&wifi_setup_label = ui::wifi_label;
+static lv_obj_t *&wifi_setup_qr = ui::wifi_qr;
+static lv_obj_t *&wifi_setup_qr_card = ui::wifi_qr_card;
+static lv_obj_t *&wifi_setup_title = ui::wifi_title;
+static lv_obj_t *&wifi_setup_instruction = ui::wifi_instruction;
+static lv_obj_t *&wifi_setup_hint = ui::wifi_hint;
+static lv_obj_t *&wifi_setup_footer = ui::wifi_footer;
+static lv_obj_t *&couple_notice = ui::notice;
+static lv_obj_t *&update_panel = ui::update_panel;
 static bool settings_open;
-static lv_obj_t *pairing_panel;
-static lv_obj_t *pairing_qr;
-static lv_obj_t *pairing_title;
-static lv_obj_t *pairing_instruction;
-static lv_obj_t *pairing_code_label;
-static lv_obj_t *pairing_hint;
-static lv_obj_t *pairing_success_panel;
-static lv_obj_t *pairing_success_disk;
-static lv_obj_t *reset_panel;
-static lv_obj_t *reset_hint;
 static bool reset_open;
 static char shown_pairing_code[9];
 static bool pairing_open;
 static bool pairing_unlocking;
 static uint32_t pairing_wait_started;
 static bool pairing_wait_notified;
-static lv_obj_t *wifi_setup_panel;
-static lv_obj_t *wifi_setup_label;
-static lv_obj_t *wifi_setup_qr;
-static lv_obj_t *wifi_setup_qr_card;
-static lv_obj_t *wifi_setup_title;
-static lv_obj_t *wifi_setup_instruction;
-static lv_obj_t *wifi_setup_hint;
-static lv_obj_t *wifi_setup_footer;
-static lv_obj_t *pairing_qr_card;
 static bool wifi_setup_open;
 static bool wifi_startup_wait;
 static uint32_t wifi_startup_time;
@@ -373,17 +381,8 @@ static char wifi_setup_password[9];
 static bool wifi_qr_is_url;
 static bool wifi_qr_visible;
 static bool dog_visible = true;
-static lv_obj_t *couple_status_label;
-static lv_obj_t *couple_envelope;
-static lv_obj_t *couple_notice;
-static lv_obj_t *couple_notice_title;
-static lv_obj_t *couple_notice_icon;
 static lv_timer_t *couple_notice_timer;
 static int volume = 65;
-static lv_obj_t *update_panel;
-static lv_obj_t *update_label;
-static lv_obj_t *update_bar;
-static lv_obj_t *update_hint;
 static bool update_open;
 static std::atomic_bool ui_resting{false};
 static constexpr gpio_num_t settings_key = GPIO_NUM_17; // PWR sense; GPIO18 holds power.
@@ -482,7 +481,14 @@ static void animate_eyes(lv_timer_t *) {
         }
     }
     if (dog_visible) {
-        pixel_dog_update(now, pose == &sleepy, tracking_touch || pose == &happy || pose == &excited);
+        // Drowsiness first lowers the eyelids, then the closing blink shuts them.
+        const int sleep = idle_ms >= sleep_start_ms || waking_up ? LV_MAX(amount * 4 / 10, blink) : 0;
+        static const Expression *shown_moment = nullptr;
+        if (moment != shown_moment) {
+            shown_moment = moment;
+            if (moment && moment != &normal) pet_show(pet_mood_for(moment), moment_duration_ms);
+        }
+        pet_update(now, sleep);
         return;
     }
     const int x = ease_toward(shown_x, LV_CLAMP(-27, gaze_x + blend(0, pose->look_x, amount), 27));
@@ -593,6 +599,9 @@ static void bibi_touch(lv_event_t *event) {
         } else {
             last_tap_at = now;
             change_personality(1, 0, 1, -1);
+            lv_point_t point;
+            lv_indev_get_point(lv_indev_active(), &point);
+            if (dog_visible && pet_is_nose(point.x, point.y)) pet_show(PetMood::boop, 900);
             if (secret_step == 3 && now - secret_step_at < 3500) {
                 secret_step = 0;
                 change_personality(12, 4, 8, -12);
@@ -600,9 +609,13 @@ static void bibi_touch(lv_event_t *event) {
             }
         }
     }
-    if (!tracking_touch) return;
+    if (!tracking_touch) {
+        pet_release_look();
+        return;
+    }
     lv_point_t point;
     lv_indev_get_point(lv_indev_active(), &point);
+    pet_look(point.x, point.y);
     touch_x = (LV_CLAMP(0, point.x, LCD_H_RES - 1) - LCD_H_RES / 2) / 10;
     touch_y = (LV_CLAMP(0, point.y, LCD_V_RES - 1) - LCD_V_RES / 2) / 17;
 }
@@ -690,11 +703,6 @@ static void bmi160_tick(lv_timer_t *) {
                 bmi160_device = nullptr;
             }
             bmi160_ok = init_bmi160();
-            if (sensor_status_label && bmi160_ok) {
-                lv_label_set_text_fmt(sensor_status_label, "BMI160: OK  |  SHT40: %s",
-                                      environment_ok ? "ОК" : "...");
-                lv_obj_set_style_text_color(sensor_status_label, lv_color_hex(0x68F59A), 0);
-            }
         }
         return;
     }
@@ -704,10 +712,6 @@ static void bmi160_tick(lv_timer_t *) {
         bmi160_ok = false;
         i2c_master_bus_rm_device(bmi160_device);
         bmi160_device = nullptr;
-        if (sensor_status_label) {
-            lv_label_set_text(sensor_status_label, "BMI160: ошибка");
-            lv_obj_set_style_text_color(sensor_status_label, lv_color_hex(0xFF5B5B), 0);
-        }
         return;
     }
     const int16_t x = static_cast<int16_t>((data[1] << 8) | data[0]);
@@ -727,10 +731,18 @@ static void bmi160_tick(lv_timer_t *) {
     const int target_y = LV_CLAMP(-14, tilt_y / 950, 14);
     inertial_x += (target_x - inertial_x) / 4;
     inertial_y += (target_y - inertial_y) / 4;
+    pet_lean(inertial_x * 5, inertial_y * 7);
 
     if (jerk > 23000 && now - last_shake > 1700) {
         last_shake = now;
         angry_until = now + 1450;
+        // Shaken three times within 12 s, the puppy stops finding it funny.
+        static uint32_t shakes[2];
+        const bool too_much = shakes[0] && now - shakes[0] < 12000;
+        shakes[0] = shakes[1];
+        shakes[1] = now;
+        pet_shake(100);
+        pet_show(too_much ? PetMood::grumpy : PetMood::dizzy, too_much ? 4000 : 2400);
         change_personality(-4, -2, 0, 12);
         start_bibi_sound(SOUND_ANGRY);
         last_activity = now;
@@ -751,6 +763,7 @@ static void bmi160_tick(lv_timer_t *) {
         last_activity = now;
         change_personality(1, 1, 4, 0);
         force_emotion(&surprised, 1250, SOUND_SURPRISE);
+        pet_shake(35);
         if (screen_asleep) {
             screen_asleep = false;
             waking_up = true;
@@ -869,6 +882,9 @@ static void personality_tick(lv_timer_t *) {
         change_personality(screen_asleep ? 0 : -1, screen_asleep ? 2 : -1,
             screen_asleep ? 0 : 1, irritation > 0 ? -1 : 0);
     }
+    // Long-term personality decides the mood the puppy rests in.
+    pet_set_base(irritation > 60 ? PetMood::grumpy : mood < 30 ? PetMood::sad :
+                 energy < 22 ? PetMood::sleepy : PetMood::idle);
     if (personality_dirty && now - last_personality_save >= 120000) {
         save_personality();
         last_personality_save = now;
@@ -889,10 +905,12 @@ static void personality_tick(lv_timer_t *) {
     if (temperature >= 28.0) {
         change_personality(-2, -4, 0, 2);
         force_emotion(&sleepy, 1800, SOUND_SLEEP);
+        pet_show(PetMood::hot, 3000);
         last_environment_reaction = now;
     } else if (temperature <= 18.0) {
         change_personality(-1, -2, 1, 1);
         force_emotion(&surprised, 1500, SOUND_SURPRISE);
+        pet_show(PetMood::cold, 3000);
         last_environment_reaction = now;
     } else if (humidity >= 70.0) {
         change_personality(0, -1, 5, 0);
@@ -939,6 +957,7 @@ void user_app_init(void) {
 
 void set_speaker_volume(int value);
 static void show_activation_screen();
+static void refresh_settings_values();
 
 static void close_pairing_screen() {
     if (!pairing_open || photo_pairing_locked() || pairing_unlocking) return;
@@ -971,7 +990,8 @@ static void refresh_wifi_setup() {
     wifi_qr_is_url = address_qr;
     wifi_qr_visible = show_qr;
     lv_obj_set_hidden(wifi_setup_qr_card, !show_qr);
-    lv_label_set_text(wifi_setup_title, photo_pairing_locked() ? "1 / 2   Wi-Fi" : "Настройка Wi-Fi");
+    ui::set_steps(ui::wifi_steps, photo_pairing_locked() ? 1 : 0, photo_pairing_locked() ? 2 : 0);
+    lv_label_set_text(wifi_setup_title, "Wi-Fi");
     lv_label_set_text(wifi_setup_instruction,
         state == BibiWifiSetup::starting ? "Запускаем сеть Биби…" :
         state == BibiWifiSetup::connecting ? "Подключаемся к сети…" :
@@ -980,8 +1000,10 @@ static void refresh_wifi_setup() {
         state == BibiWifiSetup::save_failed ? "Не удалось сохранить" :
         joined ? "Открой страницу по QR" : "Подключи телефон по QR");
     lv_label_set_text(wifi_setup_label, !show_qr ? "" : joined ? "http://192.168.4.1/" : "BIBI-Setup");
+    char password_line[32];
+    std::snprintf(password_line, sizeof(password_line), "Пароль %s", wifi_setup_password);
     lv_label_set_text(wifi_setup_hint, !show_qr ? "Статус будет на экране" :
-                      joined ? "Или введи адрес в браузере" : wifi_setup_password);
+                      joined ? "Или введи адрес в браузере" : password_line);
 }
 
 static void open_wifi_setup() {
@@ -1090,11 +1112,11 @@ static void settings_tick(lv_timer_t *) {
     waking_up = false;
     screen_asleep = timeout;
     set_brightness(timeout ? 0 : 255);
-    if (settings_open && sensor_status_label) {
-        lv_label_set_text_fmt(sensor_status_label, "BMI160: %s  |  SHT40: %s",
-                              bmi160_ok ? "ОК" : "Ошибка", environment_ok ? "ОК" : "...");
-        lv_obj_set_style_text_color(sensor_status_label,
-            lv_color_hex(bmi160_ok ? 0x68F59A : 0xFF5B5B), 0);
+    if (settings_open) {
+        ESP_LOGI("BIBI", "Sensors: BMI160 %s, SHT40 %s", bmi160_ok ? "ok" : "error", environment_ok ? "ok" : "waiting");
+        refresh_settings_values();
+        lv_obj_update_layout(settings_panel);
+        ui::scroll_settings_to(0, false);
     }
     if (!settings_open) start_awake_cycle(now);
 }
@@ -1134,34 +1156,11 @@ static void photo_button_tick(lv_timer_t *) {
     }
 }
 
-static constexpr uint32_t menu_bg = 0x100F1B;
-static constexpr uint32_t card_bg = 0x211F35;
-static constexpr uint32_t pill_bg = 0x34304A;
-static constexpr uint32_t accent = 0xB6A0F9;
-static constexpr uint32_t muted = 0xB1ABC7;
-static constexpr uint32_t text_color = 0xFFF7EF;
-
-static void skin_button(lv_obj_t *button, bool selected) {
-    lv_obj_set_style_bg_color(button, lv_color_hex(selected ? accent : pill_bg), LV_PART_MAIN);
-    auto *label = lv_obj_get_child(button, 0);
-    if (label) lv_obj_set_style_text_color(label, lv_color_hex(selected ? menu_bg : text_color), 0);
-}
-
-static void select_settings_page(unsigned selected) {
-    for (unsigned i = 0; i < 3; ++i) {
-        lv_obj_set_hidden(settings_pages[i], i != selected);
-        skin_button(settings_tabs[i], i == selected);
-    }
-}
-
-static void refresh_vibration_settings() {
-    const unsigned level = haptics_level();
-    for (unsigned i = 0; i < 4; ++i) skin_button(vibration_levels[i], i == level);
-    const bool available = haptics_available();
-    if (available && level) lv_obj_remove_state(vibration_test, LV_STATE_DISABLED);
-    else lv_obj_add_state(vibration_test, LV_STATE_DISABLED);
-    lv_label_set_text(vibration_status, !available ? "Нет вибромотора" :
-                      level ? "Вибрация на новое фото" : "Вибрация выключена");
+static void refresh_settings_values() {
+    lv_label_set_text_fmt(ui::volume_value, "%d%%", volume);
+    static const char *const levels[] = {"Выкл", "Слабо", "Средне", "Сильно"};
+    lv_label_set_text(ui::vibration_value, haptics_available() ? levels[haptics_level()] : "Нет вибромотора");
+    lv_label_set_text(ui::face_value, dog_visible ? "Пёс" : "Глаза");
 }
 
 static void show_activation_screen() {
@@ -1169,122 +1168,83 @@ static void show_activation_screen() {
     pairing_open = true;
     pairing_wait_started = lv_tick_get();
     pairing_wait_notified = false;
-    lv_label_set_text(pairing_title, "2 / 2   Активация");
+    ui::set_steps(ui::pairing_steps, 2, 2);
+    lv_label_set_text(pairing_title, "Привязка");
     lv_label_set_text(pairing_instruction, photo_pairing_reset_pending() ?
                       "Отвязываем Биби…" : "Подключаемся к серверу…");
     lv_obj_set_hidden(pairing_qr_card, true);
-    lv_label_set_text(pairing_code_label, "----  ----");
+    lv_label_set_text(pairing_code_label, "");
     lv_label_set_text(pairing_hint, "PWR — настроить Wi-Fi");
     lv_obj_set_hidden(pairing_panel, false);
     lv_obj_move_foreground(pairing_panel);
     set_brightness(255);
 }
 
-static void settings_action(lv_event_t *event) {
-    if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
-    const auto action = reinterpret_cast<intptr_t>(lv_event_get_user_data(event));
+void ui::action(ui::Action id) {
     last_activity = lv_tick_get();
-    if (action >= 200 && action <= 202) {
-        select_settings_page(action - 200);
-        return;
+    switch (id) {
+        case ui::Action::volume:
+            volume = volume >= 100 ? 0 : (volume / 25 + 1) * 25;
+            set_speaker_volume(volume);
+            refresh_settings_values();
+            start_speaker_test();
+            break;
+        case ui::Action::vibration:
+            if (!haptics_available()) break;
+            haptics_set_level((haptics_level() + 1) % 4);
+            refresh_settings_values();
+            haptics_pulse();
+            break;
+        case ui::Action::sound_test:
+            start_speaker_test();
+            break;
+        case ui::Action::face:
+            dog_visible = !dog_visible;
+            pet_set_visible(dog_visible);
+            refresh_settings_values();
+            break;
+        case ui::Action::wifi_setup:
+            open_wifi_setup();
+            break;
+        case ui::Action::my_bibi:
+            settings_open = false;
+            pairing_open = true;
+            ui::set_steps(ui::pairing_steps, 0, 0);
+            lv_label_set_text(pairing_title, "Мой Биби");
+            lv_label_set_text(pairing_instruction, "Открой сайт по QR");
+            lv_qrcode_set_data(pairing_qr, BIBI_WEB_URL);
+            lv_obj_set_hidden(pairing_qr_card, false);
+            lv_label_set_text(pairing_code_label, bibi_device_code());
+            lv_label_set_text(pairing_hint, "Коснись, чтобы закрыть");
+            lv_obj_set_hidden(settings_panel, true);
+            lv_obj_set_hidden(pairing_panel, false);
+            lv_obj_move_foreground(pairing_panel);
+            set_brightness(255);
+            break;
+        case ui::Action::reset_open:
+            reset_open = true;
+            lv_label_set_text(reset_hint, "");
+            lv_obj_set_hidden(reset_panel, false);
+            lv_obj_move_foreground(reset_panel);
+            set_brightness(255);
+            break;
+        case ui::Action::reset_cancel:
+            close_reset_screen();
+            break;
+        case ui::Action::reset_confirm:
+            if (!photo_pairing_request_reset()) {
+                lv_label_set_text(reset_hint, "Не получилось. Попробуй ещё");
+                break;
+            }
+            close_reset_screen();
+            settings_open = false;
+            lv_obj_set_hidden(settings_panel, true);
+            show_activation_screen();
+            break;
+        case ui::Action::pairing_close:
+            close_pairing_screen();
+            break;
     }
-    if (action >= 300 && action <= 303) {
-        const bool saved = haptics_set_level(action - 300);
-        refresh_vibration_settings();
-        if (!saved) lv_label_set_text(vibration_status, "Не удалось сохранить");
-        return;
-    }
-    if (action == 304) {
-        haptics_pulse();
-        return;
-    }
-    if (action == 0) {
-        start_speaker_test();
-        return;
-    }
-    if (action == 100) {
-        settings_open = false;
-        pairing_open = true;
-        lv_label_set_text(pairing_title, "Твой Биби");
-        lv_label_set_text(pairing_instruction, "Открой сайт по QR");
-        lv_qrcode_set_data(pairing_qr, BIBI_WEB_URL);
-        lv_obj_set_hidden(pairing_qr_card, false);
-        lv_label_set_text(pairing_code_label, bibi_device_code());
-        lv_label_set_text(pairing_hint, "Привязан  |  PWR — назад");
-        lv_obj_set_hidden(settings_panel, true);
-        lv_obj_set_hidden(pairing_panel, false);
-        lv_obj_move_foreground(pairing_panel);
-        set_brightness(255);
-        return;
-    }
-    if (action == 101) {
-        open_wifi_setup();
-        return;
-    }
-    if (action == 102) {
-        dog_visible = !dog_visible;
-        pixel_dog_set_visible(dog_visible);
-        return;
-    }
-    if (action == 103) {
-        reset_open = true;
-        lv_label_set_text(reset_hint, "Для сброса нужен Wi-Fi");
-        lv_obj_set_hidden(reset_panel, false);
-        lv_obj_move_foreground(reset_panel);
-        set_brightness(255);
-        return;
-    }
-    if (action == 104) {
-        close_reset_screen();
-        return;
-    }
-    if (action == 105) {
-        if (!photo_pairing_request_reset()) {
-            lv_label_set_text(reset_hint, "Ошибка. Попробуй ещё");
-            return;
-        }
-        close_reset_screen();
-        settings_open = false;
-        lv_obj_set_hidden(settings_panel, true);
-        show_activation_screen();
-        return;
-    }
-    volume = LV_CLAMP(0, volume + action, 100);
-    set_speaker_volume(volume);
-    lv_label_set_text_fmt(volume_label, "%d%%", volume);
-    lv_bar_set_value(volume_bar, volume, LV_ANIM_OFF);
-}
-
-static lv_obj_t *menu_button(lv_obj_t *parent, const char *text, int x, int y,
-                             int width, int height, intptr_t action) {
-    auto *button = lv_button_create(parent);
-    lv_obj_remove_style_all(button);
-    lv_obj_set_size(button, width, height);
-    lv_obj_align(button, LV_ALIGN_CENTER, x, y);
-    lv_obj_set_style_radius(button, height / 2, 0);
-    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_opa(button, LV_OPA_60, LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(button, LV_OPA_40, LV_STATE_DISABLED);
-    lv_obj_set_style_text_font(button, &bibi_font_16, 0);
-    lv_obj_add_event_cb(button, settings_action, LV_EVENT_CLICKED, reinterpret_cast<void *>(action));
-    auto *label = lv_label_create(button);
-    lv_label_set_text(label, text);
-    lv_obj_center(label);
-    skin_button(button, false);
-    return button;
-}
-
-static lv_obj_t *menu_label(lv_obj_t *parent, const char *text, const lv_font_t *font,
-                            uint32_t color, int y) {
-    auto *label = lv_label_create(parent);
-    lv_label_set_text(label, text);
-    lv_obj_set_style_text_font(label, font, 0);
-    lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_max_width(label, 304, 0);
-    lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_align(label, LV_ALIGN_CENTER, 0, y);
-    return label;
 }
 
 // Russian plural of "день" for n.
@@ -1313,7 +1273,6 @@ static unsigned couple_turn;
 static lv_timer_t *couple_rotation;
 
 static void show_couple_line() {
-    if (!couple_status_label) return;
     enum Item { together, surprise, date };
     Item items[3];
     unsigned count = 0;
@@ -1321,7 +1280,7 @@ static void show_couple_line() {
     if (couple_surprises) items[count++] = surprise;
     if (couple_days >= 0) items[count++] = date;
     char text[64] = "";
-    bool envelope = false;
+    int icon = 1;
     if (count) {
         switch (items[couple_turn % count]) {
             case together:
@@ -1330,7 +1289,7 @@ static void show_couple_line() {
                 break;
             case surprise:
                 std::snprintf(text, sizeof(text), "Ждёт сюрприз");
-                envelope = true;
+                icon = 2;
                 break;
             case date:
                 if (couple_days == 0) std::snprintf(text, sizeof(text), "Сегодня наш день!");
@@ -1338,13 +1297,11 @@ static void show_couple_line() {
                 break;
         }
     }
-    if (std::strcmp(lv_label_get_text(couple_status_label), text) != 0) {
-        lv_label_set_text(couple_status_label, text);
+    if (std::strcmp(lv_label_get_text(ui::couple_label), text) != 0) {
+        ui::set_couple_line(text, icon);
         // A short fade makes the change of topic visible without a jump.
-        lv_obj_fade_in(couple_status_label, 400, 0);
+        if (text[0]) lv_obj_fade_in(ui::couple_label, 400, 0);
     }
-    lv_obj_set_hidden(couple_envelope, !envelope);
-    lv_obj_align(couple_status_label, LV_ALIGN_CENTER, envelope ? 12 : 0, 145);
 }
 
 void bibi_couple_status(unsigned surprises, int days, int together) {
@@ -1390,14 +1347,7 @@ void bibi_update_progress(int percent) {
         // Keep a sleeping screen dark; a touch or PWR lights it up.
         if (!screen_asleep) set_brightness(255);
     }
-    lv_bar_set_value(update_bar, percent, LV_ANIM_OFF);
-    if (percent >= 100) {
-        lv_label_set_text(update_label, "Готово!");
-        lv_label_set_text(update_hint, "Биби перезапускается…");
-    } else {
-        lv_label_set_text_fmt(update_label, "%d%%", percent);
-        lv_label_set_text(update_hint, "Не выключай Биби");
-    }
+    ui::set_update_progress(percent);
 }
 
 bool bibi_couple_notify(const char *kind, int together) {
@@ -1405,54 +1355,39 @@ bool bibi_couple_notify(const char *kind, int together) {
     const bool dog = std::strcmp(kind, "dog") == 0;
     // "r-<reaction>": the partner reacted to a photo from this keychain's holder.
     const lv_image_dsc_t *icon = nullptr;
+    bool heart = false;
+    char title[48];
     if (std::strncmp(kind, "r-", 2) == 0) {
         for (auto reaction : {PhotoReaction::heart, PhotoReaction::laugh, PhotoReaction::think,
                               PhotoReaction::angry, PhotoReaction::kiss})
             if (std::strcmp(kind + 2, photo_reaction_name(reaction)) == 0) icon = photo_reaction_icon(reaction);
         if (!icon) return true;  // Unknown reaction from a newer server: drop it.
-        lv_label_set_text(couple_notice_title, "Реакция на твоё фото");
-    } else if (std::strcmp(kind, "heart") == 0) {
-        icon = photo_reaction_icon(PhotoReaction::heart);
-        lv_label_set_text(couple_notice_title, "Думаю о тебе");
+        if (icon == photo_reaction_icon(PhotoReaction::heart)) {
+            icon = nullptr;
+            heart = true;
+        }
+        std::snprintf(title, sizeof(title), "Реакция на твоё фото");
     } else if (std::strcmp(kind, "together") == 0) {
-        char text[48];
         const int years = (together + 182) / 365;
         if (together > 0 && together % 100 == 0)
-            std::snprintf(text, sizeof(text), "Нам %d %s!", together, days_word(together));
+            std::snprintf(title, sizeof(title), "Нам %d %s!", together, days_word(together));
         else
-            std::snprintf(text, sizeof(text), "Нам %d %s!", years, years_word(years));
-        lv_label_set_text(couple_notice_title, text);
-        icon = photo_reaction_icon(PhotoReaction::kiss);
+            std::snprintf(title, sizeof(title), "Нам %d %s!", years, years_word(years));
+        heart = true;
     } else {
-        lv_label_set_text(couple_notice_title, dog ? "Пёс рад вам обоим!" :
-                          std::strcmp(kind, "date") == 0 ? "Сегодня наш день!" : "Думаю о тебе");
+        heart = !dog;
+        std::snprintf(title, sizeof(title), "%s", dog ? "Пёс рад вам обоим!" :
+                      std::strcmp(kind, "date") == 0 ? "Сегодня наш день!" : "Думаю о тебе");
     }
-    const bool heart = icon != nullptr;
     const auto now = lv_tick_get();
     last_activity = now;
     screen_asleep = false;
     set_brightness(255);
     start_awake_cycle(now);
     if (dog) force_emotion(&excited, 3800, SOUND_CURIOUS);
-    lv_obj_align(couple_notice_title, LV_ALIGN_CENTER, heart ? 17 : 0, 0);
-    lv_obj_set_hidden(couple_notice_icon, !heart);
-    if (heart) {
-        lv_image_set_src(couple_notice_icon, icon);
-        lv_anim_t pulse;
-        lv_anim_init(&pulse);
-        lv_anim_set_var(&pulse, couple_notice_icon);
-        lv_anim_set_values(&pulse, 330, 700);
-        lv_anim_set_duration(&pulse, 290);
-        lv_anim_set_playback_duration(&pulse, 360);
-        lv_anim_set_repeat_count(&pulse, 3);
-        lv_anim_set_path_cb(&pulse, lv_anim_path_ease_in_out);
-        lv_anim_set_exec_cb(&pulse, [](void *object, int32_t scale) {
-            lv_image_set_scale(static_cast<lv_obj_t *>(object), scale);
-        });
-        lv_anim_start(&pulse);
-    }
-    lv_obj_set_hidden(couple_notice, false);
-    lv_obj_move_foreground(couple_notice);
+    else if (std::strcmp(kind, "date") == 0) pet_show(PetMood::excited, 3600);
+    else pet_show(PetMood::love, 3600);
+    ui::show_notice(title, icon, heart);
     lv_timer_reset(couple_notice_timer);
     lv_timer_resume(couple_notice_timer);
     return true;
@@ -1465,69 +1400,6 @@ void bibi_pairing_lost() {
     lv_obj_set_hidden(settings_panel, true);
     lv_obj_set_hidden(couple_notice, true);
     show_activation_screen();
-}
-
-static lv_obj_t *menu_card(lv_obj_t *parent, int width, int height, int y) {
-    auto *card = lv_obj_create(parent);
-    lv_obj_remove_style_all(card);
-    lv_obj_set_size(card, width, height);
-    lv_obj_align(card, LV_ALIGN_CENTER, 0, y);
-    lv_obj_set_style_radius(card, 30, 0);
-    lv_obj_set_style_bg_color(card, lv_color_hex(card_bg), 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_scrollable(card, false);
-    lv_obj_set_clickable(card, false);
-    return card;
-}
-
-static void build_settings(lv_obj_t *screen) {
-    settings_panel = lv_obj_create(screen);
-    lv_obj_remove_style_all(settings_panel);
-    lv_obj_set_size(settings_panel, lv_pct(100), lv_pct(100));
-    lv_obj_set_scrollable(settings_panel, false);
-    lv_obj_set_style_bg_color(settings_panel, lv_color_hex(menu_bg), 0);
-    lv_obj_set_style_bg_opa(settings_panel, LV_OPA_COVER, 0);
-    menu_label(settings_panel, "Настройки", &bibi_font_26, text_color, -142);
-    const char *tabs[] = {"Звук", "Вибро", "Биби"};
-    for (unsigned i = 0; i < 3; ++i)
-        settings_tabs[i] = menu_button(settings_panel, tabs[i], (static_cast<int>(i) - 1) * 101,
-                                       -85, 94, 44, 200 + i);
-    for (auto &page : settings_pages) page = menu_card(settings_panel, 324, 196, 43);
-    auto *sound = settings_pages[0];
-    menu_label(sound, "Громкость", &bibi_font_16, muted, -66);
-    volume_label = menu_label(sound, "", &bibi_font_26, text_color, -23);
-    lv_label_set_text_fmt(volume_label, "%d%%", volume);
-    menu_button(sound, "-", -95, -23, 56, 44, -5);
-    menu_button(sound, "+", 95, -23, 56, 44, 5);
-    volume_bar = lv_bar_create(sound);
-    lv_obj_set_size(volume_bar, 214, 6);
-    lv_obj_align(volume_bar, LV_ALIGN_CENTER, 0, 13);
-    lv_obj_set_style_bg_color(volume_bar, lv_color_hex(pill_bg), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(volume_bar, lv_color_hex(accent), LV_PART_INDICATOR);
-    lv_bar_set_value(volume_bar, volume, LV_ANIM_OFF);
-    menu_button(sound, "Проверить звук", 0, 54, 150, 44, 0);
-
-    auto *vibe = settings_pages[1];
-    menu_label(vibe, "Сила вибрации", &bibi_font_16, muted, -64);
-    const char *levels[] = {"Выкл", "Слабо", "Средне", "Сильно"};
-    for (unsigned i = 0; i < 4; ++i)
-        vibration_levels[i] = menu_button(vibe, levels[i], static_cast<int>(i) * 70 - 105,
-                                          -23, 64, 44, 300 + i);
-    vibration_test = menu_button(vibe, "Проверить", 0, 28, 166, 44, 304);
-    vibration_status = menu_label(vibe, "", &bibi_font_16, muted, 67);
-    refresh_vibration_settings();
-
-    auto *device = settings_pages[2];
-    menu_button(device, "Пёс / Глаза", 0, -63, 244, 44, 102);
-    menu_button(device, "Настройка Wi-Fi", 0, -13, 244, 44, 101);
-    menu_button(device, "Мой Биби", -64, 37, 116, 44, 100);
-    auto *reset_button = menu_button(device, "Отвязать", 64, 37, 116, 44, 103);
-    lv_obj_set_style_text_color(lv_obj_get_child(reset_button, 0), lv_color_hex(0xFFD0CB), 0);
-    sensor_status_label = menu_label(device, "", &bibi_font_16, muted, 74);
-    menu_label(settings_panel, "PWR — закрыть", &bibi_font_16, muted, 164);
-    select_settings_page(0);
-    lv_obj_set_hidden(settings_panel, true);
-    lv_timer_create(settings_tick, 20, nullptr);
 }
 
 static lv_obj_t *rounded_shape(lv_obj_t *parent, int width, int height, uint32_t color) {
@@ -1566,17 +1438,7 @@ bool bibi_pairing_confirmed(void) {
     lv_obj_move_foreground(pairing_success_panel);
     set_brightness(255);
 
-    lv_anim_t reveal;
-    lv_anim_init(&reveal);
-    lv_anim_set_var(&reveal, pairing_success_disk);
-    lv_anim_set_values(&reveal, 50, 148);
-    lv_anim_set_duration(&reveal, 760);
-    lv_anim_set_path_cb(&reveal, lv_anim_path_overshoot);
-    lv_anim_set_exec_cb(&reveal, [](void *object, int32_t size) {
-        auto *disk = static_cast<lv_obj_t *>(object);
-        lv_obj_set_size(disk, size, size);
-    });
-    lv_anim_start(&reveal);
+    ui::play_welcome();
     lv_timer_t *finish = lv_timer_create([](lv_timer_t *) {
         pairing_unlocking = false;
         lv_obj_set_hidden(pairing_success_panel, true);
@@ -1629,25 +1491,24 @@ void user_ui_init(void) {
         lv_obj_set_hidden(eye.smile, true);
     }
 
-    pixel_dog_init(screen);
-    couple_status_label = menu_label(screen, "", &bibi_font_16, 0xDCC7FC, 145);
-    couple_envelope = menu_label(screen, LV_SYMBOL_ENVELOPE, &lv_font_montserrat_16, 0xF8ABD4, 145);
-    lv_obj_align(couple_envelope, LV_ALIGN_CENTER, -65, 145);
-    lv_obj_set_hidden(couple_envelope, true);
-    couple_notice = menu_card(screen, 330, 48, 121);
-    couple_notice_title = menu_label(couple_notice, "", &bibi_font_20, 0xFFF4FB, 0);
-    couple_notice_icon = lv_image_create(couple_notice);
-    lv_obj_align(couple_notice_icon, LV_ALIGN_CENTER, -136, 0);
-    lv_obj_set_hidden(couple_notice, true);
+    pet_init(screen);
+    ui::build_home(screen);
     couple_notice_timer = lv_timer_create([](lv_timer_t *timer) {
-        lv_obj_set_hidden(couple_notice, true);
+        ui::hide_notice();
         lv_timer_pause(timer);
     }, 3600, nullptr);
     if (couple_notice_timer) lv_timer_pause(couple_notice_timer);
-    battery_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(battery_label, &bibi_font_16, 0);
-    lv_obj_set_style_text_color(battery_label, lv_color_white(), 0);
-    lv_obj_align(battery_label, LV_ALIGN_TOP_RIGHT, -90, 90);
+    // Wall clock from the network (SNTP); shown once the time is known.
+    lv_timer_create([](lv_timer_t *) {
+        const time_t now = time(nullptr);
+        char text[8] = "";
+        if (now > 1700000000) {
+            tm local;
+            localtime_r(&now, &local);
+            std::strftime(text, sizeof(text), "%H:%M", &local);
+        }
+        if (std::strcmp(lv_label_get_text(ui::clock_label), text) != 0) lv_label_set_text(ui::clock_label, text);
+    }, 1000, nullptr);
 
     // One transparent touch target covers the whole face and battery indicator.
     lv_obj_t *touch_area = lv_obj_create(screen);
@@ -1659,117 +1520,18 @@ void user_ui_init(void) {
     lv_obj_add_event_cb(touch_area, bibi_touch, LV_EVENT_ALL, nullptr);
 
     lv_timer_create(photo_button_tick, 20, nullptr);
-    build_settings(screen);
-
-    reset_panel = lv_obj_create(screen);
-    lv_obj_remove_style_all(reset_panel);
-    lv_obj_set_size(reset_panel, lv_pct(100), lv_pct(100));
-    lv_obj_set_scrollable(reset_panel, false);
-    lv_obj_set_clickable(reset_panel, true);
-    lv_obj_set_style_bg_color(reset_panel, lv_color_hex(menu_bg), 0);
-    lv_obj_set_style_bg_opa(reset_panel, LV_OPA_COVER, 0);
-    menu_label(reset_panel, "Отвязать Биби?", &bibi_font_26, text_color, -117);
-    auto *reset_card = menu_card(reset_panel, 300, 110, -23);
-    menu_label(reset_card, "Старый аккаунт потеряет доступ.\nБиби покажет новый код.\nАльбом начнётся заново.",
-               &bibi_font_16, text_color, 0);
-    reset_hint = menu_label(reset_panel, "", &bibi_font_16, muted, 56);
-    menu_button(reset_panel, "Отмена", -73, 112, 132, 46, 104);
-    auto *confirm_reset = menu_button(reset_panel, "Отвязать", 73, 112, 132, 46, 105);
-    lv_obj_set_style_bg_color(confirm_reset, lv_color_hex(0x8A394A), 0);
-    lv_obj_set_hidden(reset_panel, true);
-
-    pairing_panel = lv_obj_create(screen);
-    lv_obj_remove_style_all(pairing_panel);
-    lv_obj_set_size(pairing_panel, lv_pct(100), lv_pct(100));
-    lv_obj_center(pairing_panel);
-    lv_obj_set_scrollable(pairing_panel, false);
-    lv_obj_set_clickable(pairing_panel, true);
-    lv_obj_set_style_bg_color(pairing_panel, lv_color_hex(menu_bg), 0);
-    lv_obj_set_style_bg_opa(pairing_panel, LV_OPA_COVER, 0);
-    lv_obj_add_event_cb(pairing_panel, [](lv_event_t *event) {
-        if (lv_event_get_code(event) == LV_EVENT_CLICKED) close_pairing_screen();
-    }, LV_EVENT_CLICKED, nullptr);
-
-    pairing_title = menu_label(pairing_panel, "Знакомься, Биби", &bibi_font_26, text_color, -162);
-    pairing_instruction = menu_label(pairing_panel, "", &bibi_font_16, muted, -130);
-    pairing_qr_card = menu_card(pairing_panel, 222, 222, -5);
-    lv_obj_set_style_bg_color(pairing_qr_card, lv_color_white(), 0);
-    lv_obj_set_style_radius(pairing_qr_card, 24, 0);
-    pairing_qr = lv_qrcode_create(pairing_qr_card);
-    lv_qrcode_set_size(pairing_qr, 192);
-    lv_qrcode_set_dark_color(pairing_qr, lv_color_hex(menu_bg));
-    lv_qrcode_set_light_color(pairing_qr, lv_color_white());
-    lv_qrcode_set_quiet_zone(pairing_qr, true);
-    lv_qrcode_set_data(pairing_qr, BIBI_WEB_URL);
-    lv_obj_center(pairing_qr);
-
-    auto *code_card = menu_card(pairing_panel, 204, 42, 133);
-    pairing_code_label = menu_label(code_card, "----  ----", &bibi_font_26, accent, 0);
-    lv_obj_set_style_text_letter_space(pairing_code_label, 2, 0);
-    pairing_hint = menu_label(pairing_panel, "PWR — настроить Wi-Fi", &bibi_font_16, muted, 169);
-    lv_obj_set_hidden(pairing_panel, true);
-
-    wifi_setup_panel = lv_obj_create(screen);
-    lv_obj_remove_style_all(wifi_setup_panel);
-    lv_obj_set_size(wifi_setup_panel, lv_pct(100), lv_pct(100));
-    lv_obj_set_scrollable(wifi_setup_panel, false);
-    lv_obj_set_clickable(wifi_setup_panel, true);
-    lv_obj_set_style_bg_color(wifi_setup_panel, lv_color_hex(menu_bg), 0);
-    lv_obj_set_style_bg_opa(wifi_setup_panel, LV_OPA_COVER, 0);
-    wifi_setup_title = menu_label(wifi_setup_panel, "", &bibi_font_26, text_color, -164);
-    wifi_setup_instruction = menu_label(wifi_setup_panel, "", &bibi_font_16, muted, -129);
-    wifi_setup_qr_card = menu_card(wifi_setup_panel, 213, 213, -8);
-    lv_obj_set_style_bg_color(wifi_setup_qr_card, lv_color_white(), 0);
-    wifi_setup_qr = lv_qrcode_create(wifi_setup_qr_card);
-    lv_qrcode_set_size(wifi_setup_qr, 184);
-    lv_qrcode_set_dark_color(wifi_setup_qr, lv_color_hex(menu_bg));
-    lv_qrcode_set_light_color(wifi_setup_qr, lv_color_white());
-    lv_qrcode_set_quiet_zone(wifi_setup_qr, true);
-    lv_obj_center(wifi_setup_qr);
-    wifi_setup_label = menu_label(wifi_setup_panel, "", &bibi_font_26, accent, 119);
-    wifi_setup_hint = menu_label(wifi_setup_panel, "", &bibi_font_16, muted, 150);
-    wifi_setup_footer = menu_label(wifi_setup_panel, "", &bibi_font_16, muted, 177);
-    lv_obj_set_hidden(wifi_setup_panel, true);
-
-    update_panel = lv_obj_create(screen);
-    lv_obj_remove_style_all(update_panel);
-    lv_obj_set_size(update_panel, lv_pct(100), lv_pct(100));
-    lv_obj_set_scrollable(update_panel, false);
-    lv_obj_set_clickable(update_panel, true);
+    ui::build_panels(screen, BIBI_WEB_URL);
+    lv_obj_add_event_cb(ui::settings_list, [](lv_event_t *) { last_activity = lv_tick_get(); },
+                        LV_EVENT_SCROLL, nullptr);
     lv_obj_add_event_cb(update_panel, bibi_touch, LV_EVENT_PRESSED, nullptr);
-    lv_obj_set_style_bg_color(update_panel, lv_color_hex(menu_bg), 0);
-    lv_obj_set_style_bg_opa(update_panel, LV_OPA_COVER, 0);
-    menu_label(update_panel, "Обновляем Биби", &bibi_font_26, text_color, -62);
-    update_label = menu_label(update_panel, "0%", &bibi_font_26, accent, -10);
-    update_bar = lv_bar_create(update_panel);
-    lv_obj_set_size(update_bar, 230, 8);
-    lv_obj_align(update_bar, LV_ALIGN_CENTER, 0, 30);
-    lv_bar_set_range(update_bar, 0, 100);
-    lv_obj_set_style_bg_color(update_bar, lv_color_hex(pill_bg), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(update_bar, lv_color_hex(accent), LV_PART_INDICATOR);
-    update_hint = menu_label(update_panel, "Не выключай Биби", &bibi_font_16, muted, 64);
-    lv_obj_set_hidden(update_panel, true);
-
-    pairing_success_panel = lv_obj_create(screen);
-    lv_obj_remove_style_all(pairing_success_panel);
-    lv_obj_set_size(pairing_success_panel, lv_pct(100), lv_pct(100));
-    lv_obj_set_scrollable(pairing_success_panel, false);
-    lv_obj_set_clickable(pairing_success_panel, true);
-    lv_obj_set_style_bg_color(pairing_success_panel, lv_color_hex(menu_bg), 0);
-    lv_obj_set_style_bg_opa(pairing_success_panel, LV_OPA_COVER, 0);
-    pairing_success_disk = rounded_shape(pairing_success_panel, 50, 50, accent);
-    lv_obj_align(pairing_success_disk, LV_ALIGN_CENTER, 0, -47);
-    menu_label(pairing_success_disk, "+", &bibi_font_26, menu_bg, 0);
-    menu_label(pairing_success_panel, "Биби теперь твой!", &bibi_font_26, text_color, 71);
-    menu_label(pairing_success_panel, "Можно отправить первое фото", &bibi_font_16, muted, 106);
-    lv_obj_set_hidden(pairing_success_panel, true);
+    refresh_settings_values();
+    lv_timer_create(settings_tick, 20, nullptr);
 
     last_activity = lv_tick_get();
     last_personality_tick = last_activity;
     last_personality_save = last_activity;
     last_environment_read = last_activity - 15000;
     start_awake_cycle(last_activity);
-    lv_label_set_text(battery_label, "--");
     update_battery(last_activity);
     lv_timer_create(animate_eyes, 25, nullptr);
     lv_timer_create(bmi160_tick, 40, nullptr);
@@ -1782,7 +1544,8 @@ void user_ui_init(void) {
     } else if (photo_pairing_locked()) {
         wifi_startup_wait = true;
         wifi_startup_time = lv_tick_get();
-        lv_label_set_text(wifi_setup_title, "1 / 2   Wi-Fi");
+        ui::set_steps(ui::wifi_steps, 1, 2);
+        lv_label_set_text(wifi_setup_title, "Wi-Fi");
         lv_label_set_text(wifi_setup_instruction, "Подключаемся к Wi-Fi…");
         lv_label_set_text(wifi_setup_footer, "PWR — выбрать другую сеть");
         lv_obj_set_hidden(wifi_setup_qr_card, true);

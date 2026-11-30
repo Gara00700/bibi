@@ -1,0 +1,45 @@
+#pragma once
+// The puppy on BIBI's main screen.
+//
+// Fur layers come from pet_art.c; the face is drawn live, so every mood has
+// its own eyes, brows and mouth. Head, ears and tail hang on springs: tilting
+// BIBI leans the puppy, shaking it makes the ears flop and the head wobble.
+// Call pet_update() regularly (every 20-40 ms) with the LVGL lock held.
+
+#include <cstdint>
+#include "lvgl.h"
+
+enum class PetMood : uint8_t {
+    idle,       // looks around, blinks, wags a little
+    happy,      // being petted: smiling eyes, blush, fast wag
+    excited,    // hops, sparkles, tongue out
+    love,       // heart eyes, floating hearts
+    sleepy,     // heavy eyelids, droopy ears
+    surprised,  // round eyes, small mouth, ears up
+    dizzy,      // after a shake: spiral eyes, stars, wobbly head
+    grumpy,     // shaken too often: frown, ears back
+    curious,    // head tilt, one ear up, question mark
+    sad,        // lonely: big shiny eyes, droopy ears
+    hot,        // panting with a sweat drop
+    cold,       // shivering
+    boop,       // nose was tapped: eyes squeezed shut
+};
+
+void pet_init(lv_obj_t *parent);
+void pet_set_visible(bool visible);
+// Mood the puppy returns to when no temporary emotion is showing.
+void pet_set_base(PetMood mood);
+// Shows an emotion for duration_ms, then returns to the base mood.
+void pet_show(PetMood mood, uint32_t duration_ms);
+PetMood pet_current_mood();
+// Gaze towards a point on the screen while a finger is on it.
+void pet_look(int screen_x, int screen_y);
+void pet_release_look();
+// Accelerometer tilt, -100..100 on each axis; the puppy leans with it.
+void pet_lean(int x, int y);
+// Sudden movement, 0..100. Strong shakes make the puppy dizzy.
+void pet_shake(int strength);
+// sleep: 0 awake .. 1000 fully asleep (drives eyelids and breathing).
+void pet_update(uint32_t now, int sleep);
+// True when a screen point is on the puppy's nose.
+bool pet_is_nose(int screen_x, int screen_y);

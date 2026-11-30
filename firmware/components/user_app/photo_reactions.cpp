@@ -1,5 +1,6 @@
 #include "bibi_fonts.h"
 #include "photo_reactions.h"
+#include "reaction_art.h"
 
 #include <algorithm>
 #include <array>
@@ -7,46 +8,15 @@
 #include <cstdlib>
 
 namespace {
-constexpr int icon_side = 13;
-using Icon = std::array<uint32_t, icon_side * icon_side>;
-
-constexpr uint32_t pixel(char symbol) {
-    switch (symbol) {
-        case 'o': return 0xFF49243E;
-        case 'r': return 0xFFF54D83;
-        case 'y': return 0xFFFFCB56;
-        case 'p': return 0xFFFFA2AB;
-        case 'b': return 0xFF6FCDF8;
-        case 'w': return 0xFFFFF8EA;
-        case 'g': return 0xFFFFA838;
-        case 'l': return 0xFFFFEB93;
-        case 's': return 0xFFE53B59;
-        default: return 0;
-    }
-}
-
-constexpr Icon make_icon(const std::array<const char *, icon_side> &rows) {
-    Icon result = {};
-    for (int y = 0; y < icon_side; ++y)
-        for (int x = 0; x < icon_side && rows[y][x]; ++x)
-            result[y * icon_side + x] = pixel(rows[y][x]);
-    return result;
-}
-
-constexpr Icon icons[] = {
-    make_icon({"", "..ooo...ooo", ".oppro.orrro", "opwprrorrrrro", "opprrrrrrrrso",
-               "oprrrrrrrrsso", ".orrrrrrrsso", "..orrrrrsso", "...orrrsso", "....orrso", ".....oso", "......o", ""}),
-    make_icon({"", "....ooooo", "..oolllyoo", "..olylyyygo", ".oyoyyyoygo", ".ooyoyoyogo",
-               ".byyyyyyybo", ".byowwwogbo", "..oyoooygo", "..ooygggoo", "....ooooo", "", ""}),
-    make_icon({"", "....ooooo", "..oolllyoo", "..olyyyyygo", ".oyooyyyygo", ".oyyyyyoygo",
-               ".oyoyyyoogo", ".oyyyyyyygo", "..oyyooogo", "..ooyywwgo", "....oowwo", "......o", ""}),
-    make_icon({"", "....ooooo", "..oopprroo", "..oprrrrrso", ".oorrrrrsoo", ".oroorrooso",
-               ".orrororrso", ".orrrrrrrso", "..orroorso", "..oorsssoo", "....ooooo", "", ""}),
-    make_icon({"", "....ooooo", "..oolllyoo", "..olyyyyygo", ".oyoyyyoygo", ".ooyoyyyygo",
-               ".oyyyyyooogo", ".opyyyyyogo", "..oyyyyygo.r", "..ooygggo.rrr", "....ooooo..r", "", ""}),
-};
+// Shaded 128 px icons from tools/pet/make_reaction_art.py. The animation
+// below was tuned for 13 px icons, so its scales go through icon_scale().
+constexpr int art_side = 128;
+constexpr int legacy_side = 13;
+constexpr uint32_t icon_scale(uint32_t legacy) { return legacy * legacy_side / art_side; }
+const lv_image_dsc_t *const art[] = {&reaction_heart, &reaction_laugh, &reaction_think,
+                                     &reaction_angry, &reaction_kiss};
 constexpr const char *names[] = {"heart", "laugh", "think", "angry", "kiss"};
-constexpr const char *labels[] = {"Лайк", "Смех", "Задумался", "Злюсь", "Поцелуй"};
+constexpr const char *labels[] = {"Лайк", "Смех", "Хм…", "Злюсь", "Поцелуй"};
 constexpr unsigned echo_count = 6;
 constexpr unsigned sparkle_count = 10;
 constexpr unsigned wave_count = 2;
@@ -68,7 +38,6 @@ constexpr uint32_t colors[][3] = {
     {0xFFC34D, 0x9A87FF, 0x78E3D8}, {0xFF5A76, 0xFF903D, 0xFFDD77},
     {0xFF7CA8, 0xFFC65E, 0xC79CFF},
 };
-lv_image_dsc_t images[5];
 lv_obj_t *layer;
 lv_obj_t *picker;
 lv_obj_t *choices[3];
@@ -100,17 +69,17 @@ void position_choices(void *, int32_t offset) {
         const int distance = std::min(std::abs(x), choice_stride);
         auto *icon = choices[i];
         lv_obj_align(icon, LV_ALIGN_CENTER, x, -19);
-        lv_image_set_scale(icon, 2300 - 1220 * distance / choice_stride);
+        lv_image_set_scale(icon, icon_scale(2300 - 1220 * distance / choice_stride));
         lv_obj_set_style_image_opa(icon, LV_OPA_COVER - 150 * distance / choice_stride, 0);
     }
 }
 
 void set_selection(unsigned index) {
     selection = index;
-    for (int i = 0; i < 3; ++i) lv_image_set_src(choices[i], &images[wrapped_choice(i - 1)]);
+    for (int i = 0; i < 3; ++i) lv_image_set_src(choices[i], art[wrapped_choice(i - 1)]);
     for (unsigned i = 0; i < choice_count; ++i) {
         lv_obj_set_style_bg_color(indicators[i], lv_color_hex(i + 1 == selection ?
-                                  colors[selection][0] : 0xC4B8D5), 0);
+                                  colors[selection][0] : 0x9C8E85), 0);
         lv_obj_set_style_bg_opa(indicators[i], i + 1 == selection ? LV_OPA_COVER : LV_OPA_50, 0);
     }
     lv_label_set_text(label, labels[index]);
@@ -245,7 +214,7 @@ void update_echoes(unsigned elapsed) {
         const unsigned scale = 370 + (520 + i % 2 * 135) * ease_out(age, 220) / 256;
         const unsigned opacity = smooth_step(age, 155) * fade(elapsed, 990 + i * 28, 335) / 256;
         lv_obj_align(echoes[i], LV_ALIGN_CENTER, x, y);
-        if (lv_image_get_scale(echoes[i]) != scale) lv_image_set_scale(echoes[i], scale);
+        if (lv_image_get_scale(echoes[i]) != icon_scale(scale)) lv_image_set_scale(echoes[i], icon_scale(scale));
         lv_obj_set_style_image_opa(echoes[i], opacity, 0);
         lv_obj_set_hidden(echoes[i], opacity == 0);
     }
@@ -281,7 +250,7 @@ void animate(lv_timer_t *) {
     const unsigned settle = elapsed < 285 ? 0 : smooth_step(elapsed - 285, 245);
     const unsigned departure = elapsed < 1090 ? 0 : smooth_step(elapsed - 1090, 445);
     const unsigned scale = 740 + 2100 * rise / 256 - 340 * settle / 256 - 430 * departure / 256;
-    if (lv_image_get_scale(hero) != scale) lv_image_set_scale(hero, scale);
+    if (lv_image_get_scale(hero) != icon_scale(scale)) lv_image_set_scale(hero, icon_scale(scale));
     lv_obj_align(hero, LV_ALIGN_CENTER, 0, -12 - static_cast<int>(departure) / 10);
     lv_obj_set_style_image_opa(hero, fade(elapsed, 1120, 400), 0);
     lv_obj_set_hidden(feedback, elapsed < 435 || elapsed > 1390);
@@ -293,7 +262,7 @@ const char *photo_reaction_name(PhotoReaction reaction) {
 }
 
 const lv_image_dsc_t *photo_reaction_icon(PhotoReaction reaction) {
-    return &images[static_cast<unsigned>(reaction)];
+    return art[static_cast<unsigned>(reaction)];
 }
 
 bool photo_reactions_visible() { return layer && !lv_obj_is_hidden(layer); }
@@ -316,7 +285,7 @@ void photo_reactions_open() {
     set_selection(1);
     position_choices(nullptr, 0);
     mode = Mode::choosing;
-    lv_obj_set_style_bg_color(layer, lv_color_hex(0x0C0916), 0);
+    lv_obj_set_style_bg_color(layer, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(layer, LV_OPA_70, 0);
     lv_obj_set_hidden(layer, false);
     lv_obj_set_hidden(picker, false);
@@ -339,8 +308,8 @@ void photo_reactions_result(PhotoReaction reaction, bool sent) {
     lv_label_set_text(feedback, sent ? "Реакция отправлена" : "Не удалось отправить");
     if (sent) {
         const unsigned kind = static_cast<unsigned>(reaction);
-        lv_image_set_src(hero, &images[kind]);
-        lv_image_set_scale(hero, 740);
+        lv_image_set_src(hero, art[kind]);
+        lv_image_set_scale(hero, icon_scale(740));
         lv_obj_set_style_image_opa(hero, LV_OPA_COVER, 0);
         lv_obj_align(hero, LV_ALIGN_CENTER, 0, -12);
         lv_obj_set_hidden(hero, false);
@@ -348,7 +317,7 @@ void photo_reactions_result(PhotoReaction reaction, bool sent) {
         for (unsigned i = 0; i < wave_count; ++i)
             lv_obj_set_style_border_color(waves[i], lv_color_hex(colors[kind][i]), 0);
         for (unsigned i = 0; i < echo_count; ++i) {
-            lv_image_set_src(echoes[i], &images[kind]);
+            lv_image_set_src(echoes[i], art[kind]);
             lv_image_set_rotation(echoes[i], (i % 2 ? 1 : -1) * (65 + static_cast<int>(i) * 21));
         }
         for (unsigned i = 0; i < sparkle_count; ++i)
@@ -367,14 +336,6 @@ void photo_reactions_result(PhotoReaction reaction, bool sent) {
 void photo_reactions_init(lv_obj_t *parent, void (*send)(PhotoReaction), void (*done)()) {
     on_send = send;
     on_done = done;
-    for (unsigned i = 0; i < 5; ++i) {
-        images[i].header.magic = LV_IMAGE_HEADER_MAGIC;
-        images[i].header.cf = LV_COLOR_FORMAT_ARGB8888;
-        images[i].header.w = images[i].header.h = icon_side;
-        images[i].header.stride = icon_side * sizeof(uint32_t);
-        images[i].data_size = icon_side * icon_side * sizeof(uint32_t);
-        images[i].data = reinterpret_cast<const uint8_t *>(icons[i].data());
-    }
     layer = lv_obj_create(parent);
     lv_obj_remove_style_all(layer);
     lv_obj_set_size(layer, lv_pct(100), lv_pct(100));
@@ -412,10 +373,11 @@ void photo_reactions_init(lv_obj_t *parent, void (*send)(PhotoReaction), void (*
     hero = lv_image_create(layer);
     lv_obj_set_clickable(hero, false);
     feedback = message(layer, "", 174, &bibi_font_16);
-    lv_obj_set_style_bg_color(feedback, lv_color_hex(0x231B36), 0);
+    lv_obj_set_style_bg_color(feedback, lv_color_hex(0x251D19), 0);
     lv_obj_set_style_bg_opa(feedback, LV_OPA_90, 0);
     lv_obj_set_style_pad_all(feedback, 9, 0);
-    lv_obj_set_style_radius(feedback, 14, 0);
+    lv_obj_set_style_radius(feedback, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_hor(feedback, 16, 0);
     animation = lv_timer_create(animate, 33, nullptr);
     photo_reactions_hide();
 }
