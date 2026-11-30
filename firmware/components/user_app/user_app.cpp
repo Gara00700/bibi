@@ -21,6 +21,9 @@
 #include "bibi_wifi.h"
 #include "pet.h"
 #include "tama.h"
+#include "shop.h"
+#include "family.h"
+#include "pet_link.h"
 #include "icons.h"
 #include "esp_timer.h"
 #include "catch_game.h"
@@ -104,13 +107,26 @@ static void force_emotion(PetMood mood, uint32_t duration_ms, int sound = -1) {
 // The rules live in tama.cpp; this file stores the state, shows it and turns
 // touches and care buttons into care actions.
 
+// tama_state is what the screen shows: this keychain's own puppy, or after the
+// wedding the couple's puppy computed from `family` and the queued actions.
 static tama::State tama_state;
+static family::Family couple_family;
+static bool married;
+static shop::Wallet wallet;
 static int64_t clock_base;   // wall time at boot, used until SNTP knows the time
 static uint32_t last_tama_save;
 static int egg_taps;
 static bool care_open;     // the care screen
 static bool status_open;   // the status screen
 static bool games_open;    // the game picker
+static bool shop_open;
+static bool proposal_open;  // the partner's puppy proposes
+static bool wedding_open;
+static int shop_page;
+// From the server's PET line.
+static int love;
+static int partner_form = -1;
+static uint32_t handled_pet_event;
 static bool alarmed[tama::need_count];
 
 // "Угадайка": five rounds of guessing which way the puppy will look.
@@ -124,7 +140,9 @@ struct GuessGame {
 static GuessGame guess;
 
 // Any pet screen or game that covers the puppy.
-static bool pet_panel_open() { return care_open || status_open || games_open || catch_game_running(); }
+static bool pet_panel_open() {
+    return care_open || status_open || games_open || shop_open || proposal_open || wedding_open || catch_game_running();
+}
 static lv_timer_t *couple_notice_timer;
 static void tama_refresh();
 
@@ -145,30 +163,74 @@ static void init_storage() {
     if (init != ESP_OK) ESP_LOGE("BIBI", "NVS: %s", esp_err_to_name(init));
 }
 
-static void save_tama() {
+static void save_blob(const char *key, const void *data, size_t size) {
     nvs_handle_t handle;
     if (nvs_open("tama", NVS_READWRITE, &handle) != ESP_OK) return;
-    if (nvs_set_blob(handle, "state", &tama_state, sizeof(tama_state)) == ESP_OK) nvs_commit(handle);
+    if (nvs_set_blob(handle, key, data, size) == ESP_OK) nvs_commit(handle);
     nvs_close(handle);
+}
+
+static bool load_blob(const char *key, void *data, size_t size) {
+    nvs_handle_t handle;
+    if (nvs_open("tama", NVS_READONLY, &handle) != ESP_OK) return false;
+    size_t stored = size;
+    const bool ok = nvs_get_blob(handle, key, data, &stored) == ESP_OK && stored == size;
+    nvs_close(handle);
+    return ok;
+}
+
+// The shared puppy is stored as its family; the keychain's own puppy stays
+// saved under "state" as it was on the wedding day.
+static void save_tama() {
+    if (married) save_blob("family", &couple_family, sizeof(couple_family));
+    else save_blob("state", &tama_state, sizeof(tama_state));
     last_tama_save = lv_tick_get();
 }
 
+static void save_wallet() { save_blob("wallet", &wallet, sizeof(wallet)); }
+
+// The shared puppy as the screen shows it: the family's checkpoint with the
+// actions still on their way to the server, moved to now.
+static void compute_shared() {
+    family::Pending pending[8];
+    const int count = pet_link_pending(pending, 8);
+    tama_state = family::view(couple_family, pending, count, wall_now());
+}
+
 static void load_tama() {
-    bool loaded = false;
-    nvs_handle_t handle;
-    if (nvs_open("tama", NVS_READONLY, &handle) == ESP_OK) {
-        size_t size = sizeof(tama_state);
-        loaded = nvs_get_blob(handle, "state", &tama_state, &size) == ESP_OK && size == sizeof(tama_state) &&
-                 tama::valid(tama_state);
-        nvs_close(handle);
+    if (!load_blob("wallet", &wallet, sizeof(wallet)) || !shop::valid(wallet)) {
+        wallet = shop::new_wallet();
+        save_wallet();
     }
+    married = load_blob("family", &couple_family, sizeof(couple_family)) && family::valid(couple_family);
+    const bool loaded = load_blob("state", &tama_state, sizeof(tama_state)) && tama::valid(tama_state);
     // 2026-01-01 when nothing is known; a new egg does not age anyway.
-    clock_base = loaded ? tama_state.updated : 1767225600;
-    if (!loaded) {
+    clock_base = married ? couple_family.checkpoint.updated : loaded ? tama_state.updated : 1767225600;
+    if (married) {
+        pet_link_family(couple_family.header.id, couple_family.applied);
+        compute_shared();
+    } else if (!loaded) {
         tama_state = tama::new_egg(wall_now());
         save_tama();
     }
-    ESP_LOGI("TAMA", "Pet %s, phase %d", loaded ? "loaded" : "created", static_cast<int>(tama_state.phase));
+    ESP_LOGI("TAMA", "Pet %s, phase %d, %u coins", married ? "shared" : loaded ? "loaded" : "created",
+             static_cast<int>(tama_state.phase), static_cast<unsigned>(wallet.coins));
+}
+
+// Every care action goes through here. The keychain's own puppy changes at
+// once; for the shared puppy an accepted action is also queued for the server,
+// which shares it with the partner's keychain.
+static tama::Result apply_care(tama::Care care) {
+    const int64_t now = wall_now();
+    if (!married) return tama::care(tama_state, care, now);
+    tama::State probe = tama_state;
+    const tama::Result result = tama::care(probe, care, now);
+    using tama::Result;
+    if (result == Result::done || result == Result::still_sick || result == Result::unfair) {
+        if (!pet_link_act({now, care})) return Result::unavailable;  // the queue is full: offline too long
+        tama_state = probe;
+    }
+    return result;
 }
 
 static bool pet_alive() { return tama_state.phase == tama::Phase::alive; }
@@ -411,7 +473,7 @@ static void bibi_touch(lv_event_t *event) {
             say("Тсс, Биби спит");
         } else {
             // Stroking: a little fun, counted at most every 30 seconds.
-            tama::care(tama_state, tama::Care::pet, wall_now());
+            apply_care(tama::Care::pet);
             force_emotion(PetMood::happy, 1500, SOUND_HAPPY);
             tama_refresh();
         }
@@ -437,7 +499,7 @@ static void bibi_touch(lv_event_t *event) {
             if (pet_is_nose(point.x, point.y)) pet_show(PetMood::boop, 900);
             if (secret_step == 3 && now - secret_step_at < 3500) {
                 secret_step = 0;
-                tama::care(tama_state, tama::Care::pet, wall_now());
+                apply_care(tama::Care::pet);
                 force_emotion(PetMood::love, 2800, SOUND_SECRET);
             }
         }
@@ -587,7 +649,7 @@ static void bmi160_tick(lv_timer_t *) {
         } else {
             if (tama_state.asleep) {
                 // Shaking wakes a sleeping puppy, and it is not pleased.
-                tama::care(tama_state, tama::Care::wake, wall_now());
+                apply_care(tama::Care::wake);
                 save_tama();
                 say("Биби проснулся");
                 tama_refresh();
@@ -720,7 +782,9 @@ static void tama_levels(int levels[tama::need_count]) {
 }
 
 static const char *const form_names[tama::form_count] = {
-    "Малыш", "Щенок", "Подросток", "Хулиган", "Золотце", "Пятныш", "Рыжик", "Шоколадка", "Лохматик"};
+    "Малыш", "Щенок", "Подросток", "Хулиган", "Золотце", "Пятныш", "Рыжик", "Шоколадка", "Лохматик", "Амурчик"};
+
+static const char *form_name(int form) { return form >= 0 && form < tama::form_count ? form_names[form] : "Биби"; }
 static const char *const stage_names[] = {"Малыш", "Ребёнок", "Подросток", "Взрослый", "Старичок"};
 
 static PetMood base_mood_for_needs() {
@@ -792,6 +856,7 @@ static void tama_refresh() {
         return;
     }
     pet_set_form(static_cast<int>(tama_state.form));
+    pet_set_wear(wallet.worn == shop::nothing_worn ? -1 : wallet.worn);
     pet_set_age(tama_state.stage <= tama::Stage::child ? PetAge::young :
                 tama_state.stage == tama::Stage::senior ? PetAge::old : PetAge::grown);
     int levels[tama::need_count];
@@ -852,23 +917,31 @@ static void refresh_care_panel() {
 }
 
 static void refresh_status_panel() {
-    char age[48], weight[16];
+    char age[48], weight[16], parents[64];
     age_text(age, sizeof(age));
     std::snprintf(weight, sizeof(weight), "%.1f кг", tama_state.weight);
     for (char *c = weight; *c; ++c)
         if (*c == '.') *c = ',';
+    if (married)
+        std::snprintf(parents, sizeof(parents), "Родители: %s и %s", form_name(couple_family.header.mother),
+                      form_name(couple_family.header.father));
     ui::set_status({form_names[static_cast<int>(tama_state.form)], age, weight,
                     static_cast<int>(tama::level(tama_state, tama::Need::food)),
                     static_cast<int>(tama::level(tama_state, tama::Need::fun)),
-                    static_cast<int>(tama_state.discipline), tama_state.generation, tama_state.mistakes});
+                    static_cast<int>(tama_state.discipline), tama_state.generation, tama_state.mistakes,
+                    wallet.coins, married ? 4 : love, married ? parents : nullptr});
 }
 
 static void show_pet_panel(lv_obj_t *panel) {
-    for (lv_obj_t *other : {ui::care_panel, ui::status_panel, ui::games_panel})
+    for (lv_obj_t *other : {ui::care_panel, ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel,
+                            ui::wedding_panel})
         lv_obj_set_hidden(other, other != panel);
     care_open = panel == ui::care_panel;
     status_open = panel == ui::status_panel;
     games_open = panel == ui::games_panel;
+    shop_open = panel == ui::shop_panel;
+    proposal_open = panel == ui::proposal_panel;
+    wedding_open = panel == ui::wedding_panel;
     if (panel) lv_obj_move_foreground(panel);
     last_activity = lv_tick_get();
     tracking_touch = false;
@@ -884,9 +957,10 @@ static void open_care() {
     haptics_pulse();
 }
 
-// Closes the care, status and games screens (not a running catch game).
+// Closes the care, status, games and shop screens (not a running catch game,
+// not the proposal or the wedding).
 static void close_care() {
-    if (!care_open && !status_open && !games_open) return;
+    if (!care_open && !status_open && !games_open && !shop_open) return;
     show_pet_panel(nullptr);
     start_awake_cycle(last_activity);
 }
@@ -903,7 +977,9 @@ static void refusal(tama::Result result, tama::Care care) {
         say("Тсс, Биби спит");
         return;
     }
-    const char *why = result == Result::not_hungry ? (care == tama::Care::treat ? "Хватит вкусняшек" : "Биби не голоден") :
+    const bool snack = care == tama::Care::treat || care == tama::Care::cake || care == tama::Care::ice_cream;
+    const char *why = result == Result::unavailable ? "Нет связи, попробуй позже" :
+                      result == Result::not_hungry ? (snack ? "Хватит вкусняшек" : "Биби не голоден") :
                       result == Result::too_tired ? "Биби устал играть" :
                       result == Result::not_tired ? "Биби не хочет спать" :
                       result == Result::not_sick ? "Биби здоров" :
@@ -914,9 +990,16 @@ static void refusal(tama::Result result, tama::Care care) {
     if (why) say(why);
 }
 
-static void game_result(bool won, const char *text) {
-    tama::care(tama_state, won ? tama::Care::game_won : tama::Care::game_lost, wall_now());
+static void earn(int coins) {
+    if (coins <= 0) return;
+    shop::earn(wallet, coins);
+    save_wallet();
+}
+
+static void game_result(bool won, int coins, const char *text) {
+    apply_care(won ? tama::Care::game_won : tama::Care::game_lost);
     save_tama();
+    earn(coins);
     last_activity = lv_tick_get();
     start_awake_cycle(last_activity);
     force_emotion(won ? PetMood::excited : PetMood::sad, 2200, won ? SOUND_SECRET : SOUND_REFUSE);
@@ -957,9 +1040,10 @@ static void end_guess(bool counted) {
         tama_refresh();
         return;
     }
-    char text[48];
-    std::snprintf(text, sizeof(text), wins >= 3 ? "Победа! %d из 5" : "Не вышло: %d из 5", wins);
-    game_result(wins >= 3, text);
+    char text[64];
+    const int coins = shop::guess_coins(wins, wins >= 3);
+    std::snprintf(text, sizeof(text), wins >= 3 ? "Победа! %d из 5, +%d монет" : "%d из 5, +%d монет", wins, coins);
+    game_result(wins >= 3, coins, text);
 }
 
 static void guess_tap(int x) {
@@ -992,11 +1076,12 @@ static void guess_tick(lv_timer_t *) {
 static void start_catch() {
     close_care();
     catch_game_start([](int caught, int dropped) {
-        char text[48];
+        char text[64];
         // Most of the bones, and at least eight of them.
         const bool won = caught >= 8 && caught * 10 >= (caught + dropped) * 6;
-        std::snprintf(text, sizeof(text), won ? "Поймал %d! Победа" : "Поймал %d. Ещё разок?", caught);
-        game_result(won, text);
+        const int coins = shop::catch_coins(caught, won);
+        std::snprintf(text, sizeof(text), won ? "Поймал %d! +%d монет" : "Поймал %d, +%d монет", caught, coins);
+        game_result(won, coins, text);
     }, [] { start_bibi_sound(SOUND_TOUCH); });
     set_brightness(255);
 }
@@ -1011,11 +1096,359 @@ static void open_games() {
     show_pet_panel(ui::games_panel);
 }
 
+// ------------------------------------------------------------------- shop
+
+static void call_attention(const char *text, int sound);
+
+static void refresh_shop() {
+    using shop::Item;
+    using shop::Kind;
+    const auto item = static_cast<Item>(shop_page);
+    const shop::Info &info = shop::info(item);
+    static char note[40];
+    ui::ShopView view = {shop_page, shop_page + 1, shop::item_count, wallet.coins, note, true,
+                         wallet.coins >= info.price, nullptr};
+    note[0] = '\0';
+    switch (info.kind) {
+        case Kind::food: {
+            const int count = wallet.stock[shop_page];
+            if (count) std::snprintf(note, sizeof(note), "В сумке: %d", count);
+            if (count) view.use = "Дать";
+            if (count >= shop::most_food) {
+                view.can_buy = false;
+                std::snprintf(note, sizeof(note), "Сумка полна");
+            }
+            break;
+        }
+        case Kind::wear:
+            if (shop::has(wallet, item)) {
+                const bool on = wallet.worn == shop_page;
+                std::snprintf(note, sizeof(note), on ? "Надето" : "Куплено");
+                view.show_buy = false;
+                view.use = on ? "Снять" : "Надеть";
+            }
+            break;
+        case Kind::ring:
+            if (married) std::snprintf(note, sizeof(note), "Вы уже одна семья");
+            else std::snprintf(note, sizeof(note), "Симпатия %d из 4", love);
+            if (shop::has(wallet, item)) {
+                view.show_buy = false;
+                if (!married) view.use = "Предложение";
+            }
+            break;
+    }
+    if (view.show_buy && wallet.coins < info.price && (!note[0] || info.kind == Kind::ring))
+        std::snprintf(note, sizeof(note), "Нужно %d монет", info.price);
+    ui::set_shop(view);
+}
+
+static void open_shop() {
+    refresh_shop();
+    show_pet_panel(ui::shop_panel);
+}
+
+static void shop_turn(int step) {
+    shop_page = (shop_page + step + shop::item_count) % shop::item_count;
+    start_bibi_sound(SOUND_TOUCH);
+    refresh_shop();
+}
+
+static void shop_buy() {
+    const auto item = static_cast<shop::Item>(shop_page);
+    switch (shop::buy(wallet, item)) {
+        case shop::Buy::done:
+            save_wallet();
+            haptics_pulse();
+            start_bibi_sound(SOUND_HAPPY);
+            break;
+        case shop::Buy::too_poor:
+            start_bibi_sound(SOUND_REFUSE);
+            say("Не хватает монет. Сыграй в игры");
+            break;
+        default:
+            start_bibi_sound(SOUND_REFUSE);
+            break;
+    }
+    refresh_shop();
+}
+
+static void propose();
+
+// Gives food from the bag, puts on clothes or proposes with the ring.
+static void shop_use() {
+    using shop::Kind;
+    const auto item = static_cast<shop::Item>(shop_page);
+    const shop::Info &info = shop::info(item);
+    if (info.kind == Kind::wear) {
+        shop::wear(wallet, item);
+        save_wallet();
+        pet_set_wear(wallet.worn == shop::nothing_worn ? -1 : wallet.worn);
+        start_bibi_sound(SOUND_HAPPY);
+        refresh_shop();
+        return;
+    }
+    if (info.kind == Kind::ring) {
+        propose();
+        return;
+    }
+    if (!shop::has(wallet, item)) return;
+    close_care();
+    const tama::Result result = apply_care(info.care);
+    haptics_pulse();
+    if (result != tama::Result::done) {
+        refusal(result, info.care);  // the food stays in the bag
+        tama_refresh();
+        return;
+    }
+    shop::take(wallet, item);
+    save_wallet();
+    save_tama();
+    if (info.care == tama::Care::vitamins) {
+        force_emotion(PetMood::healed, 2600, SOUND_SECRET);
+    } else {
+        pet_prop(info.care == tama::Care::steak ? PetProp::bowl : PetProp::bone, 2800);
+        force_emotion(PetMood::eating, 2800, SOUND_EAT);
+    }
+    char text[40];
+    std::snprintf(text, sizeof(text), "Ням! %s", info.name);
+    say(text);
+    tama_refresh();
+}
+
+// ---------------------------------------------------- visits and the wedding
+// The partner's puppy appears as a still portrait next to ours.
+
+static uint32_t guest_started, guest_until;
+static bool guest_shown;
+
+static void hide_guest() {
+    if (!guest_shown) return;
+    guest_shown = false;
+    pet_portrait_hide(0);
+    pet_set_offset(0);
+}
+
+static void show_guest(int form, const char *text) {
+    if (form < 0 || form >= tama::form_count || !pet_alive() || pet_panel_open()) {
+        say(text);
+        return;
+    }
+    pet_set_offset(-92);
+    pet_portrait_show(0, nullptr, form, 332, 352, 0.62f, true);
+    guest_shown = true;
+    guest_started = lv_tick_get();
+    guest_until = guest_started + 6500;
+    call_attention(text, SOUND_HAPPY);
+    force_emotion(PetMood::love, 6000);
+}
+
+// Hops of the guest, and of both puppies at the wedding.
+static void guest_tick(lv_timer_t *) {
+    const uint32_t now = lv_tick_get();
+    const float t = (now - guest_started) / 1000.0f;
+    if (guest_shown) {
+        if (static_cast<int32_t>(now - guest_until) >= 0 || pet_panel_open() || guess.active) hide_guest();
+        else pet_portrait_move(0, 332, 352 - static_cast<int>(std::fabs(std::sin(t * 5)) * 14));
+    }
+    if (wedding_open && t < 12) {
+        pet_portrait_move(0, 150, 322 - static_cast<int>(std::fabs(std::sin(t * 5)) * 12));
+        pet_portrait_move(1, 316, 322 - static_cast<int>(std::fabs(std::cos(t * 5)) * 12));
+    }
+}
+
+static void start_visit() {
+    if (married) {
+        close_care();
+        say("Вы уже одна семья");
+        return;
+    }
+    tama::State probe = tama_state;
+    const tama::Result check = tama::care(probe, tama::Care::visit, wall_now());
+    close_care();
+    if (check != tama::Result::done) {
+        refusal(check, tama::Care::visit);
+        return;
+    }
+    if (!pet_link_request(PetRequest::visit, static_cast<int>(tama_state.form))) return;
+    say("Биби собирается в гости...");
+}
+
+static void propose() {
+    close_care();
+    if (married) return;
+    if (!tama::can_marry(tama_state)) {
+        say("Сначала Биби должен вырасти");
+        return;
+    }
+    if (love < 4) {
+        say("Нужно 4 сердца: ходите в гости");
+        return;
+    }
+    if (pet_link_request(PetRequest::propose, static_cast<int>(tama_state.form))) say("Отправляем предложение...");
+}
+
+static void open_proposal(int form) {
+    char text[96];
+    std::snprintf(text, sizeof(text), "%s делает предложение. Поженим щенков?", form_name(form));
+    lv_label_set_text(ui::proposal_text, text);
+    show_pet_panel(ui::proposal_panel);
+    pet_portrait_show(0, ui::proposal_panel, form >= 0 && form < tama::form_count ? form : 6, 233, 340, 0.6f, true);
+    call_attention("Предложение!", SOUND_SECRET);
+    set_brightness(255);
+}
+
+static void answer_proposal(bool yes) {
+    pet_portrait_hide(0);
+    show_pet_panel(nullptr);
+    start_awake_cycle(lv_tick_get());
+    if (!yes) {
+        pet_link_request(PetRequest::answer_no, 0);
+        say("Может, в другой раз");
+        return;
+    }
+    if (!tama::can_marry(tama_state)) {
+        say("Сначала Биби должен вырасти");
+        pet_link_request(PetRequest::answer_no, 0);
+        return;
+    }
+    if (pet_link_request(PetRequest::answer_yes, static_cast<int>(tama_state.form))) say("Ура! Готовим свадьбу...");
+}
+
+static void open_wedding(int ours, int theirs) {
+    hide_guest();
+    char text[96];
+    std::snprintf(text, sizeof(text), "%s и %s теперь семья.\nСкоро у них будет щенок!", form_name(ours),
+                  form_name(theirs));
+    lv_label_set_text(ui::wedding_text, text);
+    show_pet_panel(ui::wedding_panel);
+    pet_set_visible(false);
+    pet_portrait_show(0, ui::wedding_panel, ours, 150, 322, 0.55f, true);
+    pet_portrait_show(1, ui::wedding_panel, theirs, 316, 322, 0.55f, true);
+    guest_started = lv_tick_get();
+    // The proposer's ring is used up; both get a wedding gift.
+    shop::take(wallet, shop::Item::ring);
+    earn(50);
+    call_attention("Свадьба!", SOUND_SECRET);
+    set_brightness(255);
+}
+
+static void close_wedding() {
+    pet_portrait_hide(0);
+    pet_portrait_hide(1);
+    show_pet_panel(nullptr);
+    pet_set_visible(true);
+    start_awake_cycle(lv_tick_get());
+    tama_refresh();
+    if (tama_state.phase == tama::Phase::egg) say("Ваше общее яйцо! Стучите по нему");
+}
+
+// Notifications from the server's PET line, one at a time.
+void bibi_pet_status(const PetStatus &status) {
+    love = status.love;
+    partner_form = status.partner_form;
+    if (!status.event || status.event == handled_pet_event) return;
+    const bool ready = !settings_open && !photo_sync_is_open() && !pairing_open && !wifi_setup_open &&
+                       !wifi_startup_wait && !reset_open && !update_open && !guess.active && !catch_game_running() &&
+                       !proposal_open && !wedding_open;
+    if (!ready) return;  // the same event comes again with the next poll
+    const char *kind = status.kind;
+    if (std::strcmp(kind, "wedding") == 0) {
+        close_care();
+        open_wedding(married ? couple_family.header.mother : static_cast<int>(tama_state.form),
+                     status.partner_form >= 0 ? status.partner_form : 6);
+    } else if (pet_panel_open()) {
+        return;  // after the open screen closes
+    } else if (std::strcmp(kind, "visit") == 0) {
+        char text[64];
+        std::snprintf(text, sizeof(text), "В гости пришёл %s", form_name(status.arg));
+        if (pet_alive() && !tama_state.asleep) {
+            apply_care(tama::Care::visit);
+            save_tama();
+        }
+        show_guest(status.arg, text);
+    } else if (std::strcmp(kind, "proposal") == 0) {
+        open_proposal(status.arg);
+    } else if (std::strcmp(kind, "declined") == 0) {
+        call_attention("Предложение отклонили", SOUND_SAD);
+        force_emotion(PetMood::sad, 2500);
+    }
+    handled_pet_event = status.event;
+    pet_link_seen(status.event);
+}
+
+void bibi_pet_reply(PetRequest request, const char *reply) {
+    if (!reply) {
+        say("Нет связи с сервером");
+        return;
+    }
+    const bool refused = std::strncmp(reply, "NO ", 3) == 0;
+    const char *why = refused ? reply + 3 : "";
+    auto is = [&](const char *reason) { return std::strncmp(why, reason, std::strlen(reason)) == 0 &&
+                                               (why[std::strlen(reason)] == '\n' || !why[std::strlen(reason)]); };
+    if (refused) {
+        say(is("no_partner") ? "У партнёра пока нет Биби" : is("family") ? "Вы уже одна семья" :
+            is("love") ? "Нужно 4 сердца: ходите в гости" : is("young") ? "Сначала Биби должен вырасти" :
+            is("partner_young") ? "Щенку партнёра надо подрасти" : is("expired") ? "Предложение уже не действует" :
+            "Не получилось");
+        return;
+    }
+    switch (request) {
+        case PetRequest::visit: {
+            unsigned long value = 0;
+            if (std::sscanf(reply, "WAIT %lu", &value) == 1) {
+                char text[48];
+                if (value >= 3600) std::snprintf(text, sizeof(text), "В гости снова через %lu ч", value / 3600 + 1);
+                else std::snprintf(text, sizeof(text), "В гости снова через %lu мин", value / 60 + 1);
+                say(text);
+            } else if (std::sscanf(reply, "LOVE %lu", &value) == 1) {
+                love = static_cast<int>(value);
+                apply_care(tama::Care::visit);
+                save_tama();
+                earn(shop::visit_reward);
+                char text[64];
+                std::snprintf(text, sizeof(text), "Биби в гостях! Симпатия %d из 4", love);
+                if (partner_form >= 0) show_guest(partner_form, text);
+                else say(text);
+            }
+            break;
+        }
+        case PetRequest::propose:
+            call_attention("Предложение отправлено!", SOUND_SECRET);
+            force_emotion(PetMood::love, 3000);
+            break;
+        default:
+            break;  // the wedding itself comes as a notification
+    }
+}
+
+// New actions of the shared puppy. A new family is the wedding: from now on
+// the screen shows the couple's puppy.
+void bibi_pet_actions(const family::Header &header, const family::Action *actions, int count) {
+    if (!married || couple_family.header.id != header.id) {
+        if (!married) save_blob("state", &tama_state, sizeof(tama_state));  // the own puppy, as it was
+        couple_family = family::start(header);
+        married = true;
+        egg_taps = 0;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (actions[i].n <= couple_family.applied) continue;
+        if (!family::apply(couple_family, actions[i])) break;  // a gap: fetched again next time
+    }
+    pet_link_family(couple_family.header.id, couple_family.applied);
+    compute_shared();
+    save_tama();
+    if (!wedding_open) tama_refresh();
+}
+
 static void do_care(ui::CareButton button) {
     using tama::Care;
     using tama::Result;
     if (button == ui::CareButton::games) {
         open_games();
+        return;
+    }
+    if (button == ui::CareButton::shop) {
+        open_shop();
         return;
     }
     Care care = Care::meal;
@@ -1029,11 +1462,12 @@ static void do_care(ui::CareButton button) {
         case ui::CareButton::wash: care = Care::wash; break;
         case ui::CareButton::flush: care = Care::flush; break;
         case ui::CareButton::scold: care = Care::scold; break;
-        case ui::CareButton::games: break;
+        case ui::CareButton::games:
+        case ui::CareButton::shop: break;
     }
     const bool was_asleep = tama_state.asleep;
     close_care();
-    const Result result = tama::care(tama_state, care, wall_now());
+    const Result result = apply_care(care);
     save_tama();
     haptics_pulse();
     if (result == Result::done || result == Result::still_sick || result == Result::unfair) {
@@ -1079,7 +1513,7 @@ static void do_care(ui::CareButton button) {
 
 static void hatch_egg() {
     egg_taps = 0;
-    if (tama::care(tama_state, tama::Care::hatch, wall_now()) != tama::Result::done) return;
+    if (apply_care(tama::Care::hatch) != tama::Result::done) return;
     save_tama();
     for (bool &alarm : alarmed) alarm = false;
     tama_refresh();
@@ -1089,7 +1523,7 @@ static void hatch_egg() {
 
 static void start_new_egg() {
     if (tama_state.phase != tama::Phase::dead) return;
-    tama::care(tama_state, tama::Care::hatch, wall_now());
+    apply_care(tama::Care::hatch);
     egg_taps = 0;
     save_tama();
     tama_refresh();
@@ -1115,13 +1549,27 @@ static void call_attention(const char *text, int sound) {
 static void tama_tick(lv_timer_t *) {
     if (photo_pairing_locked() || pairing_unlocking || wifi_startup_wait || wifi_setup_open) return;
     const uint32_t now = lv_tick_get();
-    const bool was_alive = pet_alive();
-    const auto stage = tama_state.stage;
+    // Remembered across ticks: the shared puppy can also change when the
+    // partner's actions arrive.
+    static auto seen_phase = tama_state.phase;
+    static auto stage = tama_state.stage;
+    const bool was_alive = seen_phase == tama::Phase::alive;
     const bool was_naughty = tama_state.misbehaving;
     const bool was_dark_wanted = tama::calling(tama_state) && tama_state.asleep;
     const int poops = tama_state.poops;
     tama::advance(tama_state, wall_now());
+    pet_link_report(static_cast<int>(tama_state.phase), static_cast<int>(tama_state.stage),
+                    static_cast<int>(tama_state.form), tama_state.generation);
     const bool quiet = settings_open || photo_sync_is_open() || pet_panel_open() || guess.active;
+    seen_phase = tama_state.phase;
+    if (!quiet && !screen_asleep && time(nullptr) > 1700000000) {
+        // A gift on the first look each day, Moscow time like the clock.
+        const int32_t day = static_cast<int32_t>((time(nullptr) + 3 * 3600) / 86400);
+        if (shop::take_daily_gift(wallet, day)) {
+            save_wallet();
+            say("Подарок дня: +10 монет");
+        }
+    }
     if (was_alive && tama_state.phase == tama::Phase::dead) {
         save_tama();
         end_guess(false);
@@ -1134,14 +1582,18 @@ static void tama_tick(lv_timer_t *) {
     }
     if (pet_alive()) {
         if (tama_state.stage != stage) {
+            const bool grew = tama_state.stage > stage;
+            stage = tama_state.stage;
             save_tama();
-            char text[48];
+            if (grew) earn(shop::grow_reward);
+            char text[64];
             if (tama_state.stage == tama::Stage::adult)
-                std::snprintf(text, sizeof(text), "Биби вырос: %s!", form_names[static_cast<int>(tama_state.form)]);
+                std::snprintf(text, sizeof(text), "Биби вырос: %s! +%d монет", form_names[static_cast<int>(tama_state.form)],
+                              shop::grow_reward);
             else if (tama_state.stage == tama::Stage::senior)
                 std::snprintf(text, sizeof(text), "Биби стал старичком");
             else
-                std::snprintf(text, sizeof(text), "Биби подрос!");
+                std::snprintf(text, sizeof(text), "Биби подрос! +%d монет", shop::grow_reward);
             tama_refresh();
             if (!quiet) {
                 call_attention(text, SOUND_SECRET);
@@ -1176,8 +1628,10 @@ static void tama_tick(lv_timer_t *) {
         if (care_open) refresh_care_panel();
         if (status_open) refresh_status_panel();
     }
+    if (!pet_alive()) stage = tama_state.stage;
     tama_refresh();
-    if (now - last_tama_save >= 10 * 60 * 1000) save_tama();
+    // The shared puppy's checkpoint only changes with actions, saved then.
+    if (!married && now - last_tama_save >= 10 * 60 * 1000) save_tama();
 }
 
 static void environment_tick(lv_timer_t *) {
@@ -1387,7 +1841,12 @@ static void settings_tick(lv_timer_t *) {
         end_guess(false);
         return;
     }
-    if (care_open || status_open || games_open) {
+    if (wedding_open || proposal_open) {
+        // These wait for an answer; PWR only closes the wedding.
+        if (toggle && wedding_open) close_wedding();
+        return;
+    }
+    if (care_open || status_open || games_open || shop_open) {
         // PWR or a quiet while closes the pet screens.
         if (toggle) close_care();
         else if (now - last_activity >= idle_timeout_ms) {
@@ -1568,6 +2027,34 @@ void ui::action(ui::Action id) {
             break;
         case ui::Action::new_egg:
             start_new_egg();
+            break;
+        case ui::Action::game_visit:
+            start_visit();
+            break;
+        case ui::Action::shop_prev:
+            shop_turn(-1);
+            break;
+        case ui::Action::shop_next:
+            shop_turn(1);
+            break;
+        case ui::Action::shop_buy:
+            shop_buy();
+            break;
+        case ui::Action::shop_use:
+            shop_use();
+            break;
+        case ui::Action::shop_close:
+            refresh_care_panel();
+            show_pet_panel(ui::care_panel);
+            break;
+        case ui::Action::proposal_yes:
+            answer_proposal(true);
+            break;
+        case ui::Action::proposal_no:
+            answer_proposal(false);
+            break;
+        case ui::Action::wedding_close:
+            close_wedding();
             break;
         default: {
             const auto index = static_cast<intptr_t>(id) - static_cast<intptr_t>(ui::Action::care_first);
@@ -1825,6 +2312,7 @@ void user_ui_init(void) {
     lv_timer_create(bmi160_tick, 40, nullptr);
     lv_timer_create(tama_tick, 1000, nullptr);
     lv_timer_create(guess_tick, 100, nullptr);
+    lv_timer_create(guest_tick, 40, nullptr);
     lv_timer_create(environment_tick, 1000, nullptr);
     tama_refresh();
     if (tama_state.phase == tama::Phase::egg) say("Постучи по яйцу");

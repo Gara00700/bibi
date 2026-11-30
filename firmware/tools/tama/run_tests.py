@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile and run the host tests for the pet rules (tama.cpp).
+"""Compile and run the host tests for the pet rules, the shop and the shared puppy.
 
     python3 firmware/tools/tama/run_tests.py
 
@@ -20,5 +20,6 @@ CXX = shlex.split(os.environ.get("CXX", f"{sys.executable} -m ziglang c++"))
 with tempfile.TemporaryDirectory() as folder:
     binary = Path(folder) / "test_tama"
     subprocess.run([*CXX, "-std=c++17", "-O1", "-Wall", "-Wextra", f"-I{APP}",
-                    str(HERE / "test_tama.cpp"), str(APP / "tama.cpp"), "-o", str(binary)], check=True)
+                    str(HERE / "test_tama.cpp"), *(str(APP / name) for name in ("tama.cpp", "shop.cpp", "family.cpp")),
+                    "-o", str(binary)], check=True)
     sys.exit(subprocess.run([str(binary)]).returncode)

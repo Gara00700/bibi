@@ -70,7 +70,7 @@ void mood_scene(const char *name, PetMood mood, int frames = 75) {
 void panel_scene(const char *name, lv_obj_t *panel, int frames = 20) {
     for (lv_obj_t *other : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
                             ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
-                            ui::status_panel, ui::games_panel})
+                            ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel})
         lv_obj_set_hidden(other, other != panel);
     if (panel) lv_obj_move_foreground(panel);
     run(name, frames, [](int) {});
@@ -217,10 +217,66 @@ int main(int argc, char **argv) {
             ui::set_care({{82, 64, 71, 90, 100}, false, true, false, false, 0, 0});
         }},
         {"status", [] {
-            ui::set_status({"Пятныш", "Взрослый, 6 дней", "10,4 кг", 62, 88, 75, 2, 3});
+            ui::set_status({"Пятныш", "Взрослый, 6 дней", "10,4 кг", 62, 88, 75, 2, 3, 146, 3, nullptr});
             panel_scene("status", ui::status_panel, 10);
         }},
         {"games", [] { panel_scene("games", ui::games_panel, 10); }},
+        {"status-family", [] {
+            ui::set_status({"Амурчик", "Взрослый, 4 дня", "9,6 кг", 88, 75, 80, 3, 0, 212, 4,
+                            "Родители: Рыжик и Пятныш"});
+            panel_scene("status-family", ui::status_panel, 10);
+        }},
+        {"shop", [] {
+            ui::set_shop({1, 2, 9, 146, "В сумке: 2", true, true, "Дать"});
+            panel_scene("shop", ui::shop_panel, 10);
+            ui::set_shop({7, 8, 9, 46, "Нужно 150 монет", true, false, nullptr});
+            panel_scene("shop-crown", ui::shop_panel, 10);
+            ui::set_shop({6, 7, 9, 146, "Надето", false, false, "Снять"});
+            panel_scene("shop-glasses", ui::shop_panel, 10);
+            ui::set_shop({8, 9, 9, 46, "Симпатия 4 из 4", false, false, "Предложение"});
+            panel_scene("shop-ring", ui::shop_panel, 10);
+        }},
+        {"wear", [] {
+            static const char *const names[] = {"wear-bow", "wear-hat", "wear-glasses", "wear-crown"};
+            for (int i = 0; i < 4; ++i) {
+                pet_set_wear(4 + i);
+                mood_scene(names[i], PetMood::happy, 12);
+            }
+            pet_set_wear(-1);
+        }},
+        {"visit", [] {
+            panel_scene("visit", nullptr, 1);
+            pet_set_offset(-92);
+            pet_portrait_show(0, nullptr, 5, 332, 352, 0.62f, true);
+            ui::show_notice("В гости пришёл Пятныш", nullptr, true);
+            pet_show(PetMood::love, 60000);
+            run("visit", 40, [](int i) { pet_portrait_move(0, 332, 352 - static_cast<int>(std::fabs(std::sin(i / 4.0)) * 14)); });
+            ui::hide_notice();
+            pet_portrait_hide(0);
+            pet_set_offset(0);
+        }},
+        {"proposal", [] {
+            lv_label_set_text(ui::proposal_text, "Пятныш зовёт Рыжика замуж");
+            pet_set_visible(false);
+            pet_portrait_show(0, ui::proposal_panel, 5, 233, 340, 0.6f, true);
+            panel_scene("proposal", ui::proposal_panel, 10);
+            pet_portrait_hide(0);
+            pet_set_visible(true);
+        }},
+        {"wedding", [] {
+            lv_label_set_text(ui::wedding_text, "Рыжик и Пятныш теперь семья.\nСкоро у них будет щенок!");
+            pet_set_visible(false);
+            pet_portrait_show(0, ui::wedding_panel, 6, 150, 322, 0.55f, true);
+            pet_portrait_show(1, ui::wedding_panel, 5, 316, 322, 0.55f, true);
+            panel_scene("wedding", ui::wedding_panel, 1);
+            run("wedding", 30, [](int i) {
+                pet_portrait_move(0, 150, 322 - static_cast<int>(std::fabs(std::sin(i / 4.0)) * 12));
+                pet_portrait_move(1, 316, 322 - static_cast<int>(std::fabs(std::cos(i / 4.0)) * 12));
+            });
+            pet_portrait_hide(0);
+            pet_portrait_hide(1);
+            pet_set_visible(true);
+        }},
         {"catch", [] {
             panel_scene("catch", nullptr, 1);
             catch_game_start(nullptr, nullptr);
@@ -295,11 +351,11 @@ int main(int argc, char **argv) {
         {"forms", [] {
             static const char *const names[] = {"form-baby", "form-child", "form-teen-good", "form-teen-rough",
                                                 "form-golden", "form-spotty", "form-ginger", "form-choco",
-                                                "form-shaggy", "form-senior"};
-            for (int form = 0; form < 10; ++form) {
-                pet_set_form(form == 9 ? 6 : form);
-                pet_set_age(form < 2 ? PetAge::young : form == 9 ? PetAge::old : PetAge::grown);
-                pet_show(form == 9 ? PetMood::sleepy : PetMood::idle, 60000);
+                                                "form-shaggy", "form-cupid", "form-senior"};
+            for (int form = 0; form < 11; ++form) {
+                pet_set_form(form == 10 ? 6 : form);
+                pet_set_age(form < 2 ? PetAge::young : form == 10 ? PetAge::old : PetAge::grown);
+                pet_show(form == 10 ? PetMood::sleepy : PetMood::idle, 60000);
                 run(names[form], 12, [](int) {});
             }
             pet_set_form(6);
@@ -339,7 +395,7 @@ int main(int argc, char **argv) {
         // Every scene starts on the home screen.
         for (lv_obj_t *panel : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
                                 ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
-                                ui::status_panel, ui::games_panel})
+                                ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel})
             lv_obj_set_hidden(panel, true);
         for (int i = 2; i < argc; ++i) wanted |= std::strcmp(argv[i], scene.name) == 0;
         if (!wanted) continue;

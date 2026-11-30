@@ -25,8 +25,8 @@ constexpr uint32_t danger = 0xFF6B6B;
 constexpr uint32_t good = 0x7DDBA3;
 
 // Care actions, in the order of the buttons around the care screen.
-enum class CareButton : uint8_t { meal, treat, games, light, heal, wash, flush, scold };
-constexpr int care_button_count = 8;
+enum class CareButton : uint8_t { meal, treat, games, light, heal, wash, flush, scold, shop };
+constexpr int care_button_count = 9;
 
 // What the care screen shows.
 struct CareView {
@@ -45,6 +45,20 @@ struct StatusView {
     int discipline;       // 0..100, four segments
     int generation;
     int mistakes;
+    int coins;
+    int love;             // 0..4 hearts between the two puppies
+    const char *family;   // "Родители: Рыжик и Пятныш" for the shared puppy, or nullptr
+};
+
+// One page of the shop: a shop::Item with what this keychain has of it.
+struct ShopView {
+    int item;             // shop::Item
+    int page, pages;
+    int coins;
+    const char *note;     // "В сумке: 2", "Надето", ...
+    bool show_buy;        // false once a piece of clothing or the ring is owned
+    bool can_buy;         // enough coins
+    const char *use;      // "Дать", "Надеть", "Снять", "Предложение", or nullptr
 };
 
 enum class Action : intptr_t {
@@ -64,6 +78,15 @@ enum class Action : intptr_t {
     game_catch,      //                   catch the bones
     games_close,
     new_egg,         // on the memorial screen
+    game_visit,      // the games screen: visit the partner's puppy
+    shop_prev,       // the shop: swipe or arrows
+    shop_next,
+    shop_buy,
+    shop_use,
+    shop_close,
+    proposal_yes,    // the partner's puppy proposes
+    proposal_no,
+    wedding_close,
     care_first,      // care_first + CareButton: a care button
 };
 
@@ -96,6 +119,12 @@ extern lv_obj_t *status_panel;
 extern lv_obj_t *games_panel;
 extern lv_obj_t *game_label;     // score line at the top of the home screen during a game
 extern lv_obj_t *game_arrows;    // "<  >" hint while a guess is expected
+extern lv_obj_t *shop_panel;
+extern lv_obj_t *proposal_panel;
+extern lv_obj_t *proposal_text;
+extern lv_obj_t *wedding_panel;
+extern lv_obj_t *wedding_title;
+extern lv_obj_t *wedding_text;
 extern lv_obj_t *memorial_panel;
 extern lv_obj_t *memorial_title;
 extern lv_obj_t *memorial_text;
@@ -148,6 +177,7 @@ void set_needs(const int levels[5]);
 // Updates the care screen: meters, the light button and which buttons matter now.
 void set_care(const CareView &view);
 void set_status(const StatusView &view);
+void set_shop(const ShopView &view);
 // Restyles the settings rows after the list scrolled: the row in the middle
 // is bright, the others fade towards the edge of the round screen.
 void refresh_settings_rows();

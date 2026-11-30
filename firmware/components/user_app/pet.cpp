@@ -132,6 +132,7 @@ int want_icon = -1;
 int dirt_level;
 PetAge pet_age = PetAge::grown;
 int poop_count;
+int worn = -1;  // shop::Item order: bow, party hat, glasses, crown start at 4
 bool egg_mode;
 int egg_cracks;
 Spring egg_wobble;
@@ -450,6 +451,32 @@ void draw_mouth(const Pen &pen, Mouth mouth) {
     }
 }
 
+// Clothes from the shop, in head-local units (the face layer has room above
+// the head for them).
+void draw_clothes(const Pen &pen, int item) {
+    constexpr int bow = 4, party_hat = 5, glasses = 6, crown = 7;
+    auto icon = [&](icons::Icon which, float x, float y, float size) {
+        const auto c = pen.at(x, y);
+        icons::draw(pen.layer, which, c.x, c.y, size * pen.scale, 0x000000);
+    };
+    switch (item) {
+        case bow: icon(icons::Icon::bow, 34, 14, 52); break;
+        case party_hat: icon(icons::Icon::party_hat, 96, -16, 78); break;
+        case crown: icon(icons::Icon::crown, 96, -2, 76); break;
+        case glasses:
+            // Sunglasses over both eyes.
+            for (int side = -1; side <= 1; side += 2) {
+                pen.ellipse(96 + side * eye_x, eye_y + 2, 52, 40, 0x1C1418, 235);
+                pen.ellipse(96 + side * eye_x - 10, eye_y - 6, 12, 7, 0xFFFFFF, LV_OPA_50);
+            }
+            pen.line(96 - 12, eye_y - 4, 96 + 12, eye_y - 4, 4, 0x1C1418);
+            pen.line(96 - eye_x - 24, eye_y - 4, 96 - eye_x - 36, eye_y - 10, 4, 0x1C1418);
+            pen.line(96 + eye_x + 24, eye_y - 4, 96 + eye_x + 36, eye_y - 10, 4, 0x1C1418);
+            break;
+        default: break;
+    }
+}
+
 void draw_face(lv_event_t *event) {
     lv_area_t area;
     lv_obj_get_coords(face, &area);
@@ -487,6 +514,7 @@ void draw_face(lv_event_t *event) {
         pen.line(130, 113, 150, 104, 3, 0xFF6B6B);
         pen.ellipse(112, 121, 11, 11, 0xFF6B6B);
     }
+    draw_clothes(pen, worn);
 }
 
 void draw_fx(lv_event_t *event) {
@@ -886,7 +914,125 @@ void layout(const Unpacked &set) {
     lv_obj_invalidate(root);
 }
 
+// ------------------------------------------------------------- portraits
+// A still puppy in any form, for the partner's puppy on a visit and at the
+// wedding. Its own copy of the fur layers is freed when it hides.
+
+struct Portrait {
+    lv_obj_t *root;
+    lv_obj_t *images[PET_LAYER_COUNT];
+    lv_obj_t *face;
+    Unpacked set;
+    int form = -1;
+    float k;         // head-local units to pixels
+    float size;      // relative to the main puppy
+    float margin_x;  // pixels left of the head origin (room for the left ear)
+    int height;      // from the top of the ears to the paws
+    bool love;
+};
+Portrait portraits[2];
+
+void draw_portrait_face(lv_event_t *event) {
+    auto *p = static_cast<Portrait *>(lv_event_get_user_data(event));
+    lv_area_t area;
+    lv_obj_get_coords(p->face, &area);
+    const Pen pen{lv_event_get_layer(event), static_cast<float>(area.x1), static_cast<float>(area.y1), 1, 0, p->k};
+    for (int side = -1; side <= 1; side += 2) {
+        pen.ellipse(96 + side * 63, 113, 30, 18, blush_pink, 110);
+        if (p->love) pen.heart(96 + side * eye_x, eye_y, 30, heart_red);
+        else pen.arc(96 + side * eye_x, eye_y + 8, 13, 5, 205, 335, line_dark);
+    }
+    pen.arc(96, mouth_y - 2, 8.5f, 8.5f, 0, 180, mouth_dark);
+    pen.ellipse(96, mouth_y + 2, 17, 8.5f, mouth_dark);
+    draw_tongue(pen, 96, mouth_y + 2.5f, 12, 11);
+    pen.arc(96 - 9, mouth_y - 2, 9, 3, 0, 160, line_dark);
+    pen.arc(96 + 9, mouth_y - 2, 9, 3, 20, 180, line_dark);
+}
+
 }  // namespace
+
+void pet_portrait_show(int slot, lv_obj_t *parent, int form, int cx, int ground, float size, bool love) {
+    if (slot < 0 || slot > 1 || form < 0 || form >= PET_ART_FORM_COUNT) return;
+    Portrait &p = portraits[slot];
+    if (p.form != form && !unpack_form(form, p.set)) return;
+    p.form = form;
+    p.love = love;
+    const pet_art_layer_t *art = pet_art_forms[form].layers;
+    const float fk = pet_art_forms[form].scale_milli / 1000.0f / design_scale;
+    p.k = fk * size;
+    p.size = size;
+    // Room left of and above the head for the ears.
+    p.margin_x = 30 * p.k;
+    const float margin_y = 40 * p.k;
+    // Without a parent the portrait stands on the home screen, right above the
+    // puppy and below the overlay.
+    const bool home = !parent;
+    if (home) parent = lv_obj_get_parent(root);
+    if (!p.root) {
+        p.root = plain(parent);
+        for (int i : {PET_LAYER_TAIL, PET_LAYER_BODY, PET_LAYER_EAR_LEFT, PET_LAYER_EAR_RIGHT, PET_LAYER_HEAD}) {
+            p.images[i] = picture(p.root, nullptr, 0, 0, 0, 0);
+        }
+        p.face = plain(p.root);
+        lv_obj_add_event_cb(p.face, draw_portrait_face, LV_EVENT_DRAW_MAIN, &p);
+    } else if (lv_obj_get_parent(p.root) != parent) {
+        lv_obj_set_parent(p.root, parent);
+    }
+    // Head-local positions of the layers (as in layout()), scaled to the portrait.
+    auto at = [&](int layer, float x, float y) {
+        lv_image_set_src(p.images[layer], &p.set.images[layer]);
+        lv_image_set_pivot(p.images[layer], 0, 0);
+        lv_image_set_scale(p.images[layer], static_cast<uint32_t>(std::lround(256 * size)));
+        lv_obj_set_pos(p.images[layer], static_cast<int32_t>(std::lround(p.margin_x + x * p.k)),
+                       static_cast<int32_t>(std::lround(margin_y + y * p.k)));
+    };
+    at(PET_LAYER_TAIL, 148, 169);
+    at(PET_LAYER_BODY, 8, 135);
+    at(PET_LAYER_EAR_LEFT, -7, -27);
+    at(PET_LAYER_EAR_RIGHT, 121, -27);
+    at(PET_LAYER_HEAD, 0, 0);
+    lv_obj_set_pos(p.face, static_cast<int32_t>(std::lround(p.margin_x)), static_cast<int32_t>(std::lround(margin_y)));
+    lv_obj_set_size(p.face, static_cast<int32_t>(art[PET_LAYER_HEAD].w * size),
+                    static_cast<int32_t>(art[PET_LAYER_HEAD].h * size + 20 * p.k));
+    const float width = p.margin_x + 148 * p.k + art[PET_LAYER_TAIL].w * size + 4;
+    const float height = margin_y + 135 * p.k + art[PET_LAYER_BODY].h * size;
+    p.height = static_cast<int>(height);
+    lv_obj_set_size(p.root, static_cast<int32_t>(width), p.height);
+    if (home) lv_obj_move_to_index(p.root, lv_obj_get_index(root) + 1);
+    pet_portrait_move(slot, cx, ground);
+    lv_obj_set_hidden(p.root, false);
+    lv_obj_invalidate(p.root);
+}
+
+void pet_portrait_move(int slot, int cx, int ground) {
+    if (slot < 0 || slot > 1 || !portraits[slot].root) return;
+    Portrait &p = portraits[slot];
+    const float head_w = pet_art_forms[p.form].layers[PET_LAYER_HEAD].w * p.size;
+    lv_obj_set_pos(p.root, cx - static_cast<int>(std::lround(p.margin_x + head_w / 2)),
+                   ground - p.height);
+}
+
+void pet_portrait_hide(int slot) {
+    if (slot < 0 || slot > 1) return;
+    Portrait &p = portraits[slot];
+    if (p.root) lv_obj_set_hidden(p.root, true);
+    for (int i = 0; i < PET_LAYER_COUNT; ++i) {
+        if (p.images[i]) lv_image_set_src(p.images[i], nullptr);
+        std::free(p.set.pixels[i]);
+        p.set.pixels[i] = nullptr;
+    }
+    p.form = -1;
+}
+
+void pet_set_wear(int item) {
+    if (item == worn) return;
+    worn = item;
+    if (face) lv_obj_invalidate(face);
+}
+
+void pet_set_offset(int dx) {
+    if (root) lv_obj_align(root, LV_ALIGN_CENTER, dx, 0);
+}
 
 void pet_set_form(int form) {
     if (!root || form < 0 || form >= PET_ART_FORM_COUNT || form == current_form) return;
@@ -923,6 +1069,10 @@ void pet_init(lv_obj_t *parent) {
     head_image = picture(head_group, nullptr, 0, 0, 0, 0);
     face = plain(head_group);
     lv_obj_add_event_cb(face, draw_face, LV_EVENT_DRAW_MAIN, nullptr);
+    // Hats and crowns stick out above the head.
+    lv_obj_add_event_cb(face, [](lv_event_t *event) { lv_event_set_ext_draw_size(event, 90); },
+                        LV_EVENT_REFR_EXT_DRAW_SIZE, nullptr);
+    lv_obj_refresh_ext_draw_size(face);
     fx = plain(root);
     lv_obj_add_event_cb(fx, draw_fx, LV_EVENT_DRAW_MAIN, nullptr);
     prop_layer = plain(root);

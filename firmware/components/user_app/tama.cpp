@@ -18,6 +18,8 @@ constexpr int64_t adult_at = 72 * hour;
 constexpr int64_t senior_for = 4 * day;  // the last days of its life
 // Old age: three weeks with perfect care, half a day less per mistake, two weeks at least.
 constexpr int64_t longest_life = 21 * day, shortest_life = 14 * day, life_per_mistake = 12 * hour;
+// Raised by two keepers: a few days more.
+constexpr int64_t family_bonus = 3 * day;
 
 // Change per hour while awake, and energy gained per hour asleep. Babies need
 // care often, like the first hour of a real toy.
@@ -90,14 +92,21 @@ void grow(State &state, Stage stage, int64_t now) {
             break;
         case Stage::adult: {
             const int m = state.stage_mistakes;
-            if (state.form == Form::teen_good)
+            const bool heir = state.shared && state.parents[0] < form_count && state.parents[1] < form_count;
+            if (heir && m <= 1 && state.discipline >= 60) {
+                state.form = Form::adult_cupid;  // only a couple can raise one
+            } else if (heir && m <= 3) {
+                // Takes after one of the parents, when they were grown dogs.
+                const auto parent = static_cast<Form>(state.parents[next_random(state) % 2]);
+                state.form = parent >= Form::adult_golden ? parent : Form::adult_ginger;
+            } else if (state.form == Form::teen_good)
                 state.form = m <= 1 && state.discipline >= 75 ? Form::adult_golden :
                              m <= 3 ? Form::adult_spotty : Form::adult_ginger;
             else
                 state.form = m <= 2 && state.discipline >= 50 ? Form::adult_choco :
                              m <= 4 ? Form::adult_ginger : Form::adult_shaggy;
             const int64_t life = longest_life - state.mistakes * life_per_mistake;
-            state.lifespan = life < shortest_life ? shortest_life : life;
+            state.lifespan = (life < shortest_life ? shortest_life : life) + (state.shared ? family_bonus : 0);
             break;
         }
         default:
@@ -244,6 +253,15 @@ State new_egg(int64_t now, uint8_t generation, uint32_t seed) {
     state.seed = seed ? seed : static_cast<uint32_t>(now) ^ 0xB1B1B1B1u;
     for (float &value : state.need) value = 100;
     state.weight = ideal_weights[0];
+    state.parents[0] = state.parents[1] = no_parent;
+    return state;
+}
+
+State family_egg(int64_t now, uint8_t generation, uint32_t seed, Form mother, Form father) {
+    State state = new_egg(now, generation, seed);
+    state.shared = true;
+    state.parents[0] = static_cast<uint8_t>(mother);
+    state.parents[1] = static_cast<uint8_t>(father);
     return state;
 }
 
@@ -274,7 +292,12 @@ Result care(State &state, Care action, int64_t now) {
     if (action == Care::hatch) {
         if (state.phase == Phase::alive) return Result::unavailable;
         if (state.phase == Phase::dead) {
-            state = new_egg(now, static_cast<uint8_t>(state.generation + 1), next_random(state));
+            // The family goes on: the next egg keeps the parents.
+            const State before = state;
+            state = new_egg(now, static_cast<uint8_t>(before.generation + 1), next_random(state));
+            state.shared = before.shared;
+            state.parents[0] = before.parents[0];
+            state.parents[1] = before.parents[1];
             return Result::done;
         }
         state.phase = Phase::alive;
@@ -307,6 +330,34 @@ Result care(State &state, Care action, int64_t now) {
                 change_weight(state, 0.08f);
                 state.snacks += 1;
             }
+            break;
+        case Care::steak:
+            if (state.asleep) return Result::asleep;
+            if (state.misbehaving) return Result::naughty;
+            if (level(state, Need::food) >= 95) return Result::not_hungry;
+            add(state, Need::food, state.stage == Stage::baby ? 100 : 70);
+            add(state, Need::fun, 5);
+            change_weight(state, 0.06f);
+            if (state.next_poop - now > 75 * minute) state.next_poop = now + random_between(state, 40 * minute, 75 * minute);
+            break;
+        case Care::cake:
+        case Care::ice_cream:
+            if (state.asleep) return Result::asleep;
+            if (state.misbehaving) return Result::naughty;
+            if (state.snacks >= 4 || level(state, Need::food) >= 97) return Result::not_hungry;
+            add(state, Need::food, action == Care::cake ? 15 : 5);
+            add(state, Need::fun, action == Care::cake ? 35 : 20);
+            change_weight(state, action == Care::cake ? 0.12f : 0.05f);
+            state.snacks += 1;
+            break;
+        case Care::vitamins:
+            if (level(state, Need::health) >= 95) return Result::not_sick;
+            add(state, Need::health, 25);
+            break;
+        case Care::visit:
+            if (state.asleep) return Result::asleep;
+            add(state, Need::fun, 15);
+            add(state, Need::energy, -4);
             break;
         case Care::game_won:
         case Care::game_lost:
@@ -411,11 +462,17 @@ float ideal_weight(const State &state) { return ideal_weights[static_cast<int>(s
 
 bool overweight(const State &state) { return state.weight > ideal_weight(state) * 1.35f; }
 
+bool can_marry(const State &state) {
+    return state.phase == Phase::alive && state.stage == Stage::adult && !state.shared;
+}
+
 bool valid(const State &state) {
     if (state.version != state_version) return false;
     if (static_cast<int>(state.phase) > 2 || static_cast<int>(state.stage) > 4 ||
         static_cast<int>(state.form) >= form_count || static_cast<int>(state.death) > 5)
         return false;
+    for (uint8_t parent : state.parents)
+        if (parent != no_parent && parent >= form_count) return false;
     for (float value : state.need)
         if (!(value >= 0 && value <= 100)) return false;
     return state.updated > 0 && std::isfinite(state.snacks) && state.weight > 0 && state.weight < 100 &&

@@ -14,6 +14,7 @@ from datetime import date as Date, datetime
 from zoneinfo import ZoneInfo
 from accounts import Accounts, COOKIE_NAME, SESSION_TTL
 import couple
+import pets
 
 
 # The first BIBI was built with one shared key. It keeps working until it is
@@ -41,6 +42,7 @@ DEVICE_SEEN = {}
 ONLINE_WINDOW = 45
 DEVICE_PATH = re.compile(r"/api/devices/([^/]+)/(.+)")
 VERSION = re.compile(r"[1-9][0-9]{0,19}")
+SMALL = re.compile(r"0|[1-9][0-9]{0,9}")
 THUMB_SIDE = 116  # every 4th pixel of the 466 px photo
 THUMBS = {}       # version -> RGB565 bytes, a small cache for the album grid
 
@@ -324,6 +326,18 @@ class Handler(BaseHTTPRequestHandler):
         if action == "album":
             with ALBUM_LOCK:
                 self.device_album(code, couple_id, holder)
+        elif action == "pet/family":
+            query = urlparse(self.path).query
+            after = query.removeprefix("after=") if query.startswith("after=") else "0"
+            if not SMALL.fullmatch(after):
+                self.error(400, "invalid_after")
+                return
+            with ALBUM_LOCK, ACCOUNTS.connect() as db:
+                lines = pets.family_lines(db, couple_id, int(after))
+            if lines is None:
+                self.error(404, "no_family")
+            else:
+                self.text(lines)
         elif action == "photo" or action.startswith("photo/"):
             with ALBUM_LOCK:
                 version = action.removeprefix("photo").removeprefix("/")
@@ -343,7 +357,7 @@ class Handler(BaseHTTPRequestHandler):
         DEVICE_SEEN[code] = (time.monotonic(),
                              int(build) if build.isascii() and build.isdecimal() and len(build) <= 9 else None)
         query = urlparse(self.path).query
-        display = int(query[8:]) if re.fullmatch(r"display=[1-4]", query) else 0
+        display = int(query[8:]) if re.fullmatch(r"display=[1-5]", query) else 0
         album = couple_album(couple_id)
         available = {str(version) for version in album}
         present = {str(version) for version in album_versions()}
@@ -362,6 +376,9 @@ class Handler(BaseHTTPRequestHandler):
             lines.insert(0, f"PAIR {count} {days} {event}\n")
             if display >= 4:
                 lines.insert(0, f"TOGETHER {together}\n")
+            if display >= 5:
+                with ACCOUNTS.connect() as db:
+                    lines.insert(0, pets.status_line(db, couple_id, code))
         self.text("".join(lines))
 
     def device_post(self, code, action):
@@ -392,6 +409,8 @@ class Handler(BaseHTTPRequestHandler):
                     owner = db.execute("SELECT owner FROM couples WHERE id=?", (couple_id,)).fetchone()[0]
                     couple.react(db, couple_id, version, holder if holder is not None else owner, reaction)
                 self.text("SENT\n")
+            elif kind == "pet":
+                self.pet_post(code, couple_id, value.split("/"))
             elif kind in ("delivered", "seen"):
                 if not VERSION.fullmatch(value):
                     self.error(400, "invalid_ack")
@@ -404,6 +423,42 @@ class Handler(BaseHTTPRequestHandler):
                 self.text("OK\n")
             else:
                 self.error(404, "not_found")
+
+    def pet_post(self, code, couple_id, parts):
+        """pet/me/<phase>/<stage>/<form>/<generation>, pet/visit/<form>,
+        pet/propose/<form>, pet/answer/yes/<form>, pet/answer/no, pet/act/<care>/<time>,
+        pet/seen/<event>."""
+        name, args = parts[0], parts[1:]
+        if not all(SMALL.fullmatch(arg) for arg in args if not (name == "answer" and arg == args[0])):
+            self.error(400, "invalid_pet")
+            return
+        numbers = [int(arg) for arg in args if arg.isdecimal()]
+        form_ok = lambda form: 0 <= form < pets.FORMS
+        reply = None
+        with ACCOUNTS.connect() as db:
+            if name == "me" and len(args) == 4 and numbers[0] <= 2 and numbers[1] <= 4 and form_ok(numbers[2]):
+                pets.report(db, code, *numbers)
+                reply = "OK\n"
+            elif name == "visit" and len(args) == 1 and form_ok(numbers[0]):
+                reply = pets.visit(db, couple_id, code, numbers[0])
+            elif name == "propose" and len(args) == 1 and form_ok(numbers[0]):
+                reply = pets.propose(db, couple_id, code, numbers[0])
+            elif name == "answer" and args == ["no"]:
+                reply = pets.answer(db, couple_id, code, False, 0)
+            elif name == "answer" and len(args) == 2 and args[0] == "yes" and form_ok(numbers[0]):
+                reply = pets.answer(db, couple_id, code, True, numbers[0])
+            elif name == "act" and len(args) == 2 and numbers[0] < pets.CARE_KINDS:
+                reply = pets.act(db, couple_id, code, numbers[0], numbers[1])
+                if reply is None:
+                    self.error(409, "no_family")
+                    return
+            elif name == "seen" and len(args) == 1:
+                pets.seen(db, code, numbers[0])
+                reply = "OK\n"
+        if reply is None:
+            self.error(400, "invalid_pet")
+        else:
+            self.text(reply)
 
     def firmware(self, binary):
         release = firmware_release()

@@ -342,5 +342,101 @@ class MigrationTests(BibiTestCase):
         self.assertEqual(self.call("GET", f"/api/devices/{code}/album", device="wrong")[0], 401)
 
 
+
+class PetTests(CoupleTests):
+    def pet(self, code, key, path):
+        status, body, _ = self.call("POST", f"/api/devices/{code}/pet/{path}", device=key)
+        self.assertEqual(status, 200, body)
+        return body.decode()
+
+    def pet_line(self, code, key):
+        return self.line(self.album_lines(code, key, 5), "PET").split()[1:]
+
+    def grow_up(self):
+        self.pet(CODE_A, KEY_A, "me/1/3/6/1")   # alive adult ginger, first generation
+        self.pet(CODE_B, KEY_B, "me/1/3/5/2")   # alive adult spotty, second generation
+
+    def fill_love(self):
+        for hours in range(4):
+            with patch("time.time", return_value=time.time() + hours * 3 * 3600 + 1):
+                self.pet(CODE_A, KEY_A, "visit/6")
+        # B's keychain shows the visits and acknowledges them.
+        while (line := self.pet_line(CODE_B, KEY_B))[6] != "0":
+            self.pet(CODE_B, KEY_B, f"seen/{line[6]}")
+
+    def test_old_album_formats_have_no_pet_line(self):
+        self.assertIsNone(self.line(self.album_lines(CODE_A, KEY_A, 4), "PET"))
+        self.assertEqual(self.pet_line(CODE_A, KEY_A), ["0", "-1", "-1", "-1", "0", "0", "0", "none", "0"])
+
+    def test_visits_fill_love_and_reach_the_partner(self):
+        self.grow_up()
+        self.assertEqual(self.pet(CODE_A, KEY_A, "visit/6"), "LOVE 1\n")
+        self.assertTrue(self.pet(CODE_A, KEY_A, "visit/6").startswith("WAIT "))
+        line = self.pet_line(CODE_B, KEY_B)
+        self.assertEqual(line[:4], ["1", "1", "3", "6"])   # love, and A's puppy as the partner
+        self.assertEqual(line[7:], ["visit", "6"])
+        self.pet(CODE_B, KEY_B, f"seen/{line[6]}")
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[6:], ["0", "none", "0"])
+        # B's own visit counts on its own clock.
+        self.assertEqual(self.pet(CODE_B, KEY_B, "visit/5"), "LOVE 2\n")
+
+    def test_proposal_needs_love_and_two_grown_puppies(self):
+        self.pet(CODE_A, KEY_A, "me/1/3/6/1")
+        self.pet(CODE_B, KEY_B, "me/1/2/2/1")   # still a teen
+        self.assertEqual(self.pet(CODE_A, KEY_A, "propose/6"), "NO love\n")
+        self.fill_love()
+        self.assertEqual(self.pet(CODE_A, KEY_A, "propose/6"), "NO partner_young\n")
+        self.pet(CODE_B, KEY_B, "me/1/3/5/2")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "propose/6"), "OK\n")
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[7:], ["proposal", "6"])
+        # The proposer cannot accept its own proposal.
+        self.assertEqual(self.pet(CODE_A, KEY_A, "answer/yes/6"), "NO expired\n")
+
+    def test_declined_proposal_tells_the_proposer(self):
+        self.grow_up()
+        self.fill_love()
+        self.pet(CODE_A, KEY_A, "propose/6")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "answer/no"), "OK\n")
+        self.assertEqual(self.pet_line(CODE_A, KEY_A)[7], "declined")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "answer/yes/5"), "NO expired\n")
+
+    def test_wedding_starts_a_shared_puppy(self):
+        self.grow_up()
+        self.fill_love()
+        self.pet(CODE_A, KEY_A, "propose/6")
+        reply = self.pet(CODE_B, KEY_B, "answer/yes/5")
+        self.assertTrue(reply.startswith("FAMILY "), reply)
+        family = reply.split()[1]
+        for code, key in ((CODE_A, KEY_A), (CODE_B, KEY_B)):
+            line = self.pet_line(code, key)
+            self.assertEqual(line[4:6], [family, "0"])
+            self.assertEqual(line[7:], ["wedding", family])
+        status, body, _ = self.call("GET", f"/api/devices/{CODE_A}/pet/family?after=0", device=KEY_A)
+        header = body.decode().split()
+        self.assertEqual((header[0], header[1], header[4:7]), ("FAMILY", family, ["3", "6", "5"]))
+        started = int(header[2])
+        # Actions get increasing numbers; times never go back or into the future.
+        first = self.pet(CODE_A, KEY_A, f"act/11/{started + 120}").split()
+        second = self.pet(CODE_B, KEY_B, f"act/0/{started + 60}").split()
+        third = self.pet(CODE_B, KEY_B, "act/9/9999999999").split()
+        self.assertEqual([first[1], second[1], third[1]], ["1", "2", "3"])
+        self.assertEqual(int(second[2]), int(first[2]))
+        self.assertLessEqual(int(third[2]), int(time.time()))
+        status, body, _ = self.call("GET", f"/api/devices/{CODE_B}/pet/family?after=1", device=KEY_B)
+        lines = body.decode().splitlines()
+        self.assertEqual([line.split()[0] for line in lines[1:]], ["2", "3"])
+        self.assertEqual(lines[1].split()[2], "0")
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[5], "3")
+        # A married couple does not visit or propose again.
+        self.assertEqual(self.pet(CODE_A, KEY_A, "visit/6"), "NO family\n")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "propose/6"), "NO family\n")
+
+    def test_actions_need_a_family_and_valid_numbers(self):
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/act/0/1", device=KEY_A)[0], 409)
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/pet/family", device=KEY_A)[0], 404)
+        for bad in ("act/17/1", "me/1/3/10/1", "visit/x", "answer/maybe", "me/1/3"):
+            self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/visit/6", device=KEY_B)[0], 401)
+
 if __name__ == "__main__":
     unittest.main()

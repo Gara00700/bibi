@@ -50,6 +50,7 @@ class Look:
     spots: tuple = ()          # marking colour (base, shade, light): eye patch, body spots, ears
     tufts: bool = False        # messy fur on top of the head
     ear_marking: bool = False  # ears in the marking colour
+    heart: tuple = ()          # heart on the chest (base, shade, light); also used for marked ears
 
 
 # Order and meaning follow tama::Form in components/user_app/tama.h.
@@ -69,6 +70,10 @@ FORMS = {
                         cream=(246, 226, 204), cream_shade=(200, 170, 146), pink=(222, 140, 140)),
     "adult_shaggy": Look(0.90, fur=(152, 152, 160), fur_shade=(100, 100, 110), fur_light=(200, 200, 210),
                          cream=(226, 222, 220), cream_shade=(176, 170, 168), grain=11, tufts=True),
+    # Only a shared puppy raised almost perfectly: strawberry cream with rose ears.
+    "adult_cupid": Look(0.90, fur=(252, 214, 206), fur_shade=(222, 160, 160), fur_light=(255, 238, 232),
+                        cream=(255, 248, 244), cream_shade=(232, 206, 200), pink=(250, 150, 170),
+                        heart=((236, 104, 132), (190, 64, 96), (255, 160, 178)), ear_marking=True),
 }
 
 
@@ -203,7 +208,7 @@ def ear(inner=True):
     layer = Layer(80, 108)
     outer = polygon(layer, [(40, 10), (70, 92), (10, 92)]) - 9
     if P.look.ear_marking:
-        base, shade, light = (np.array(c, np.float32) for c in P.look.spots)
+        base, shade, light = (np.array(c, np.float32) for c in (P.look.heart or P.look.spots))
         layer.paint(outer, base, shade, light, dome=16)
     else:
         layer.paint(outer, P.fur, P.fur_shade, P.fur_light, dome=16)
@@ -230,6 +235,11 @@ def body():
                         rim=0.05)
     chest = ellipse(layer, cx, 62, 44, 56)
     layer.paint(chest + 0.8, P.cream, P.cream_shade, P.cream + 4, dome=30, softness=1.8, rim=0.05)
+    if P.look.heart:
+        base, shade, light = (np.array(c, np.float32) for c in P.look.heart)
+        lobes = np.minimum(ellipse(layer, cx - 10, 60, 12, 12), ellipse(layer, cx + 10, 60, 12, 12))
+        point = polygon(layer, [(cx - 21, 64), (cx + 21, 64), (cx, 88)]) - 1.5
+        layer.paint(smin(lobes, point, 4), base, shade, light, dome=10, softness=1.2, rim=0.1)
     for side in (-1, 1):
         paw = ellipse(layer, cx + side * 36, 124, 28, 18)
         layer.paint(paw, P.cream, P.cream_shade, P.cream + 4, dome=12, rim=0.2)

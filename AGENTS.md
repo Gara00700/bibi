@@ -21,6 +21,8 @@
 | Обновление по воздуху | `firmware/components/user_app/bibi_ota.cpp`, `vps-api/publish_firmware.py` |
 | Питомец: настроения, мимика, физика | `firmware/components/user_app/pet.cpp`; слои меха — `firmware/tools/pet/make_pet_art.py` → `pet_art.c` |
 | Уход за питомцем: стадии, формы, потребности, какашки, капризы, болезнь, смерть, поколения | правила — `tama.cpp` (тесты `firmware/tools/tama/run_tests.py`), экраны ухода и статуса — `ui.cpp`, «Ловля» — `catch_game.cpp`, связка и «Угадайка» — `user_app.cpp`; меняя `tama::State`, повышай `state_version` |
+| Монеты и магазин | `shop.cpp` (кошелёк и товары), экран — `ui.cpp`, покупки и одежда — `user_app.cpp`, иконки — `icons.cpp`; меняя `shop::Wallet`, повышай `wallet_version` |
+| В гости, свадьба, общий щенок | сервер — `vps-api/pets.py`; на брелоке обмен — `pet_link.cpp`, общий щенок из списка действий — `family.cpp`, экраны и сцены — `user_app.cpp`, портрет второго щенка — `pet.cpp`. Номера `tama::Care` хранятся на сервере: не меняй их, новые добавляй в конец |
 | Предпросмотр экрана на компьютере | `firmware/tools/sim/build.py` (PNG и GIF в `firmware/tools/sim/out/`) |
 | Веб-интерфейс | `web/dist/index.html`, `web/dist/styles.css`, `web/dist/app.js` |
 | Сервер и тесты | `vps-api/` |
@@ -40,4 +42,4 @@
 - Прошивка — `pio run -d firmware -e bibi`. Версия платформы закреплена в `platformio.ini`; более новая перепишет `sdkconfig.bibi` и `dependencies.lock`.
 - Веб-интерфейс — `node --check web/dist/app.js`. Дополнительно проверь изменённый экран на ширине телефона.
 - API — `python3 -m unittest discover -s vps-api -p 'test_*.py'` из корня репозитория.
-- Правила питомца — `python3 firmware/tools/tama/run_tests.py` (нужен `ziglang` или свой `CXX`).
+- Правила питомца, магазин и общий щенок — `python3 firmware/tools/tama/run_tests.py` (нужен `ziglang` или свой `CXX`).
