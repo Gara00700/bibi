@@ -8,11 +8,12 @@
 #include <cstdlib>
 
 namespace {
-// Shaded 128 px icons from tools/pet/make_reaction_art.py. The animation
-// below was tuned for 13 px icons, so its scales go through icon_scale().
-constexpr int art_side = 128;
-constexpr int legacy_side = 13;
-constexpr uint32_t icon_scale(uint32_t legacy) { return legacy * legacy_side / art_side; }
+// Shaded 116 px icons from tools/pet/make_reaction_art.py. The animation
+// below was tuned for 13 px icons, where the chosen reaction sat at scale
+// 2300. icon_scale() maps that to 256, so the resting icon is a plain blit
+// without the cost of scaling.
+constexpr uint32_t resting_scale = 2300;
+constexpr uint32_t icon_scale(uint32_t legacy) { return (legacy * 256 + resting_scale / 2) / resting_scale; }
 const lv_image_dsc_t *const art[] = {&reaction_heart, &reaction_laugh, &reaction_think,
                                      &reaction_angry, &reaction_kiss};
 constexpr const char *names[] = {"heart", "laugh", "think", "angry", "kiss"};

@@ -35,7 +35,10 @@
 #define LVGL_TASK_MAX_DELAY_MS 500
 #define LVGL_TASK_MIN_DELAY_MS 5
 #define LVGL_TASK_STACK_SIZE   (8 * 1024)
-#define LVGL_TASK_PRIORITY     2
+// Above the network tasks, so TLS handshakes do not freeze touch and animation.
+#define LVGL_TASK_PRIORITY     5
+// Core 1 draws; Wi-Fi, TLS, Bluetooth and the sync task stay on core 0.
+#define LVGL_TASK_CORE         1
 
 
 #define USER_DISP_ROT_90    1

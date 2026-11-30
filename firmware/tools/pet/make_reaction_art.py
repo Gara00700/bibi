@@ -16,7 +16,8 @@ from PIL import Image
 import make_pet_art as art
 
 OUT = Path(__file__).resolve().parents[2] / "components" / "user_app" / "reaction_art.c"
-SIDE = 128
+SIDE = 128          # painting canvas; coordinates below refer to it
+OUTPUT_SIDE = 116   # the size the picker shows at rest, so it draws without scaling
 C = SIDE / 2
 
 YELLOW = np.array([255, 204, 77])
@@ -153,7 +154,7 @@ def kiss():
 
 
 def main():
-    art.SCALE = 1.0
+    art.SCALE = OUTPUT_SIDE / SIDE
     preview = Path(sys.argv[1]) if len(sys.argv) > 1 else None
     layers = {"reaction_heart": heart(), "reaction_laugh": laugh(), "reaction_think": think(),
               "reaction_angry": angry(), "reaction_kiss": kiss()}
@@ -161,13 +162,14 @@ def main():
              '#include "reaction_art.h"', ""]
     for name, layer in layers.items():
         rgb, alpha = layer.image()
+        side = alpha.shape[0]
         if preview:
             preview.mkdir(parents=True, exist_ok=True)
             Image.fromarray(np.dstack([rgb, alpha])).save(preview / f"{name}.png")
         parts.append(art.c_array(name, art.rgb565a8(rgb, alpha)))
         parts.append(f"""const lv_image_dsc_t {name} = {{
     .header = {{.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565A8,
-               .w = {SIDE}, .h = {SIDE}, .stride = {SIDE * 2}}},
+               .w = {side}, .h = {side}, .stride = {side * 2}}},
     .data_size = sizeof({name}_map),
     .data = {name}_map,
 }};

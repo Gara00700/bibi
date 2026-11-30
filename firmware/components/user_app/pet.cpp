@@ -123,6 +123,15 @@ Particle particles[14];
 float spawn_timer;
 int head_screen_x = head_x0, head_screen_y = head_y0;
 int shown_tilt = 0, shown_ears[2] = {0, 0}, shown_tail = 0, shown_hop = 0;
+int shown_head_x = 0, shown_head_y = 0;
+unsigned shown_frame;
+uint32_t shown_face = ~0u;
+
+// Rounds value but keeps the shown integer until value moves more than band
+// away from it, so a spring that wobbles around x.5 does not flicker.
+int steady(float value, int shown, float band) {
+    return std::fabs(value - shown) > band ? static_cast<int>(std::lround(value)) : shown;
+}
 bool visible = true;
 
 const Style &style() { return styles[static_cast<int>(shown_mood)]; }
@@ -598,8 +607,9 @@ void pet_look(int screen_x, int screen_y) {
 void pet_release_look() { touch_look = false; }
 
 void pet_lean(int x, int y) {
-    lean_x = LV_CLAMP(-100, x, 100) / 100.0f;
-    lean_y = LV_CLAMP(-100, y, 100) / 100.0f;
+    // Ignore accelerometer noise while BIBI lies still.
+    lean_x = std::abs(x) < 12 ? 0 : LV_CLAMP(-100, x, 100) / 100.0f;
+    lean_y = std::abs(y) < 12 ? 0 : LV_CLAMP(-100, y, 100) / 100.0f;
 }
 
 void pet_shake(int strength) {
@@ -676,7 +686,7 @@ void pet_update(uint32_t now, int sleep) {
         head_dx.step(target_x, 140, 11, step);
         head_dy.step(target_y, 140, 11, step);
         const float accel = (head_dx.v - before) / step;
-        tilt.step(s.tilt + lean_x * 6 + dizzy * std::sin(clock_s * 5.5f) * 8, 90, 10, step);
+        tilt.step(s.tilt + dizzy * std::sin(clock_s * 5.5f) * 8, 90, 10, step);
         const float droop = sleep_level / 1000.0f * 10;
         ears[0].step(s.ear_left + droop - lean_x * 8, 70, 5.5f, step);
         ears[1].step(s.ear_right + droop + lean_x * 8, 70, 5.5f, step);
@@ -692,22 +702,31 @@ void pet_update(uint32_t now, int sleep) {
     blush += (s.blush - blush) * std::fmin(1.0f, dt * 5);
     update_particles(dt);
 
-    // Apply only what changed, so LVGL redraws as little as possible.
-    const int hop_px = static_cast<int>(std::lround(hop.x));
-    head_screen_x = head_x0 + static_cast<int>(std::lround(head_dx.x));
-    head_screen_y = head_y0 + static_cast<int>(std::lround(head_dy.x)) + hop_px;
-    lv_obj_set_pos(head_group, head_screen_x - group_pad_x, head_screen_y - group_pad_y);
+    // Hand LVGL only visible changes. Springs never settle exactly, and every
+    // new position or angle redraws the head (rotations are the most expensive
+    // thing LVGL does), so changes below a pixel or a degree are dropped.
+    const int hop_px = steady(hop.x, shown_hop, 0.75f);
+    const int head_x = steady(head_dx.x, shown_head_x, 0.75f);
+    const int head_y = steady(head_dy.x, shown_head_y, 0.75f);
+    if (head_x != shown_head_x || head_y != shown_head_y || hop_px != shown_hop) {
+        shown_head_x = head_x;
+        shown_head_y = head_y;
+        head_screen_x = head_x0 + head_x;
+        head_screen_y = head_y0 + head_y + hop_px;
+        lv_obj_set_pos(head_group, head_screen_x - group_pad_x, head_screen_y - group_pad_y);
+    }
     if (hop_px != shown_hop) {
         shown_hop = hop_px;
         lv_obj_set_pos(body_image, body_x, body_y + hop_px);
         lv_obj_set_pos(tail_image, tail_x, tail_y + hop_px);
     }
-    const int tilt_tenths = static_cast<int>(std::lround(tilt.x * 10));
-    if (tilt_tenths != shown_tilt) {
-        shown_tilt = tilt_tenths;
-        lv_image_set_rotation(head_image, tilt_tenths);
+    // Small tilts snap to zero, so the head is a plain (fast) image most of the time.
+    const int tilt_degrees = std::fabs(tilt.x) < 1.5f ? 0 : steady(tilt.x, shown_tilt, 1.0f);
+    if (tilt_degrees != shown_tilt) {
+        shown_tilt = tilt_degrees;
+        lv_image_set_rotation(head_image, tilt_degrees * 10);
         // Ears ride on the tilted head: move their pivots around the tilt pivot.
-        const float a = tilt.x * 0.0174533f;
+        const float a = tilt_degrees * 0.0174533f;
         const int pivots[2][2] = {{ear_left_x + ear_pivot_x, ear_y + ear_pivot_y},
                                   {ear_right_x + 72 - ear_pivot_x, ear_y + ear_pivot_y}};
         for (int i = 0; i < 2; ++i) {
@@ -720,17 +739,36 @@ void pet_update(uint32_t now, int sleep) {
         }
     }
     for (int i = 0; i < 2; ++i) {
-        const int angle = static_cast<int>(std::lround((i ? ears[i].x : -ears[i].x) * 10 + tilt.x * 10));
+        const int angle = steady((i ? ears[i].x : -ears[i].x) + shown_tilt, shown_ears[i], 1.5f);
         if (angle != shown_ears[i]) {
             shown_ears[i] = angle;
-            lv_image_set_rotation(ear_images[i], angle);
+            lv_image_set_rotation(ear_images[i], angle * 10);
         }
     }
-    const int tail_angle = static_cast<int>(std::lround(tail_amp * std::sin(tail_phase) * 10));
-    if (tail_angle != shown_tail) {
-        shown_tail = tail_angle;
-        lv_image_set_rotation(tail_image, tail_angle);
+    // Tail, face effects and particles animate at 20 fps; that is plenty for them.
+    const unsigned frame = static_cast<unsigned>(clock_s * 20);
+    const bool new_frame = frame != shown_frame;
+    shown_frame = frame;
+    if (new_frame) {
+        const int tail_angle = static_cast<int>(std::lround(tail_amp * std::sin(tail_phase) / 3)) * 3;
+        if (tail_angle != shown_tail) {
+            shown_tail = tail_angle;
+            lv_image_set_rotation(tail_image, tail_angle * 10);
+        }
+        if (s.fx != Fx::none || particles_alive()) lv_obj_invalidate(fx);
     }
-    lv_obj_invalidate(face);
-    if (s.fx != Fx::none || particles_alive()) lv_obj_invalidate(fx);
+    // The face redraws only when something on it changes.
+    const bool animated_face = s.eyes == Eyes::heart || s.eyes == Eyes::spiral || s.eyes == Eyes::sparkle ||
+                               s.mouth == Mouth::pant || s.mouth == Mouth::wobbly || s.mouth == Mouth::o;
+    const uint32_t face_key = static_cast<uint32_t>(shown_mood) |
+        static_cast<uint32_t>(std::lround(look_x * 7) + 16) << 4 |
+        static_cast<uint32_t>(std::lround(look_y * 5) + 16) << 9 |
+        static_cast<uint32_t>(std::lround(blink * 8)) << 14 |
+        static_cast<uint32_t>(sleep_level / 125) << 18 |
+        static_cast<uint32_t>(std::lround(blush / 32)) << 22 |
+        (animated_face ? (frame & 0x3F) << 26 : 0u);
+    if (face_key != shown_face) {
+        shown_face = face_key;
+        lv_obj_invalidate(face);
+    }
 }

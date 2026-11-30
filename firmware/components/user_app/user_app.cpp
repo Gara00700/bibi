@@ -1180,6 +1180,17 @@ static void show_activation_screen() {
     set_brightness(255);
 }
 
+// Puppy or eye faces. The hidden face is not drawn at all; before, the eyes
+// kept rendering behind the puppy (and showed through it).
+static void set_face_mode(bool dog) {
+    dog_visible = dog;
+    pet_set_visible(dog);
+    for (Eye &eye : eyes) {
+        lv_obj_set_hidden(eye.lid, dog);
+        if (dog) lv_obj_set_hidden(eye.smile, true);
+    }
+}
+
 void ui::action(ui::Action id) {
     last_activity = lv_tick_get();
     switch (id) {
@@ -1199,8 +1210,7 @@ void ui::action(ui::Action id) {
             start_speaker_test();
             break;
         case ui::Action::face:
-            dog_visible = !dog_visible;
-            pet_set_visible(dog_visible);
+            set_face_mode(!dog_visible);
             refresh_settings_values();
             break;
         case ui::Action::wifi_setup:
@@ -1492,6 +1502,7 @@ void user_ui_init(void) {
     }
 
     pet_init(screen);
+    set_face_mode(dog_visible);
     ui::build_home(screen);
     couple_notice_timer = lv_timer_create([](lv_timer_t *timer) {
         ui::hide_notice();

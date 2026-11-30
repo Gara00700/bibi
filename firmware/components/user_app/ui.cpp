@@ -230,7 +230,7 @@ void build_home(lv_obj_t *screen) {
     lv_obj_t *icon_disk = disk(notice, 38, 0x3A1724);
     lv_obj_add_event_cb(icon_disk, draw_heart, LV_EVENT_DRAW_POST, nullptr);
     notice_icon = lv_image_create(icon_disk);
-    lv_image_set_scale(notice_icon, 58);  // 128 px reaction art shown at ~29 px
+    lv_image_set_scale(notice_icon, 64);  // 116 px reaction art shown at ~29 px
     lv_obj_center(notice_icon);
     notice_title = lv_label_create(notice);
     lv_obj_set_style_text_font(notice_title, &bibi_font_20, 0);
@@ -408,18 +408,33 @@ void refresh_settings_rows() {
         lv_obj_t *row = lv_obj_get_child(settings_list, i);
         lv_area_t area;
         lv_obj_get_coords(row, &area);
+        // translate_x moves the row itself, so measure from its untranslated top.
         const int distance = (area.y1 + area.y2) / 2 - middle;
-        const int far = LV_MIN(255, std::abs(distance) * 255 / 190);
+        // Eight brightness steps are enough; rows are restyled only when their
+        // step or curve offset changes, which keeps scrolling smooth.
+        const int far = LV_MIN(8, std::abs(distance) * 8 / 190);
+        const int curve = distance * distance / 900;
+        const bool centered = std::abs(distance) < row_height / 2;
+        const intptr_t key = far | curve << 4 | (centered ? 1 << 30 : 0);
+        if (reinterpret_cast<intptr_t>(lv_obj_get_user_data(row)) == key + 1) continue;
+        lv_obj_set_user_data(row, reinterpret_cast<void *>(key + 1));
         // Rows follow the curve of the round screen and fade towards its edge.
-        lv_obj_set_style_translate_x(row, distance * distance / 900, 0);
-        lv_obj_set_style_bg_opa(row, std::abs(distance) < row_height / 2 ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        lv_obj_t *name = lv_obj_get_child(row, 1);
+        lv_obj_set_style_translate_x(row, curve, 0);
+        lv_obj_set_style_bg_opa(row, centered ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         const bool risky = i + 1 == count;
-        lv_obj_set_style_text_color(name, lv_color_mix(lv_color_hex(0x3A322D),
-                                    lv_color_hex(risky ? danger : text), static_cast<uint8_t>(far)), 0);
-        lv_obj_set_style_opa(lv_obj_get_child(row, 0), static_cast<lv_opa_t>(255 - far * 3 / 4), 0);
+        const lv_color_t dim = lv_color_hex(0x3A322D);
+        const uint8_t mix = static_cast<uint8_t>(far * 255 / 8);
+        lv_obj_set_style_text_color(lv_obj_get_child(row, 1),
+                                    lv_color_mix(dim, lv_color_hex(risky ? danger : text), mix), 0);
+        // Colour changes instead of opacity: opacity on a widget with children
+        // makes LVGL render it through an extra layer.
+        lv_obj_t *icon = lv_obj_get_child(row, 0);
+        lv_obj_set_style_bg_color(icon, lv_color_mix(lv_color_hex(background),
+                                  lv_color_hex(risky ? 0x3A1717 : accent_soft), mix), 0);
+        lv_obj_set_style_text_color(lv_obj_get_child(icon, 0),
+                                    lv_color_mix(dim, lv_color_hex(risky ? danger : accent), mix), 0);
         if (lv_obj_get_child_count(row) > 2)
-            lv_obj_set_style_text_opa(lv_obj_get_child(row, 2), static_cast<lv_opa_t>(255 - far * 3 / 4), 0);
+            lv_obj_set_style_text_color(lv_obj_get_child(row, 2), lv_color_mix(dim, lv_color_hex(muted), mix), 0);
     }
 }
 
