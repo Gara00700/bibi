@@ -93,6 +93,7 @@ int main(int argc, char **argv) {
     pet_init(screen);
     ui::build_home(screen);
     ui::build_panels(screen, "https://bibi.example/");
+    lv_obj_set_hidden(ui::battery_ring, true);  // shown only in the home scenes
 
     const std::vector<Scene> scenes = {
         {"idle", [] { pet_set_base(PetMood::idle); run("idle", 120, [](int) {}); }},
@@ -119,6 +120,7 @@ int main(int argc, char **argv) {
             pet_show(PetMood::idle, 60000);
             lv_label_set_text(ui::clock_label, "14:32");
             ui::set_battery(76);
+            lv_obj_set_hidden(ui::battery_ring, false);
             ui::set_couple_line("Мы вместе 128 дней", 1);
             panel_scene("home", nullptr, 40);
         }},

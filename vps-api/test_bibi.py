@@ -25,7 +25,7 @@ class BibiTestCase(unittest.TestCase):
         self.album = self.data_dir / "album"
         self.album.mkdir()
         self.enterContext(patch.multiple(
-            app, ALBUM_DIR=self.album, DEVICE_SEEN={}, FIRMWARE_DIR=self.data_dir / "firmware",
+            app, ALBUM_DIR=self.album, DEVICE_SEEN={}, THUMBS={}, FIRMWARE_DIR=self.data_dir / "firmware",
             ACCOUNTS=app.Accounts(self.data_dir / "accounts.sqlite3", app.LEGACY_CODE, app.LEGACY_KEY),
         ))
         self.pixels = bytes(app.PHOTO_BYTES)
@@ -135,6 +135,15 @@ class CoupleTests(BibiTestCase):
         self.json("POST", "/app-api/couple/together", {"action": "react", "version": mine, "kind": "heart"}, self.her)
         self.assertEqual(self.json("GET", "/app-api/couple/moments", cookie=self.me)["photos"][0]["reaction"],
                          "heart")
+
+    def test_album_thumbnails(self):
+        pixels = bytearray(app.PHOTO_BYTES)
+        pixels[(2 * 466 + 6) * 2:(2 * 466 + 6) * 2 + 2] = b"\x12\x34"  # thumbnail pixel (1, 0)
+        version = self.json("POST", "/app-api/couple/photo", bytes(pixels), self.me)["version"]
+        status, body, _ = self.call("GET", "/app-api/couple/thumb/" + version, cookie=self.her)
+        self.assertEqual((status, len(body)), (200, 116 * 116 * 2))
+        self.assertEqual(body[2:4], b"\x12\x34")
+        self.assertEqual(self.call("GET", "/app-api/couple/thumb/" + version, cookie=self.signup("x"))[0], 403)
 
     def test_thinking_of_you_goes_to_the_partner(self):
         self.json("POST", "/app-api/couple/together", {"action": "heart"}, self.me)

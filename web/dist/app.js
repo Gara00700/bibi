@@ -1,38 +1,37 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
-const state = {
-  photo: null,
-  replyTo: null,
+const SIDE = 466;
+const THUMB = 116;
+const REACTIONS = [['heart', '❤️'], ['laugh', '😂'], ['think', '🤔'], ['angry', '😠'], ['kiss', '😘']];
+const EMOJI = Object.fromEntries(REACTIONS);
+const errorMessages = {
+  invalid_fields: 'Проверь имя и почту. В пароле нужно не меньше 10 символов.',
+  account_exists: 'Аккаунт с такой почтой уже есть. Войди с паролем.',
+  wrong_credentials: 'Почта или пароль не совпали.',
+  invalid_pair_code: 'Код неверный или истёк. Возьми новый с экрана брелока.',
+  device_claimed: 'Этот брелок уже привязан к другой паре.',
+  too_many_devices: 'У вашей пары уже два брелока. Отвяжи один, чтобы добавить новый.',
+  already_paired: 'Ты уже в паре. Сначала выйди из неё.',
+  try_later: 'Слишком много попыток. Попробуй чуть позже.',
+  login_required: 'Войди в аккаунт и повтори.',
+  invalid_invite: 'Ссылка истекла или уже использована. Попроси новую.',
+  own_invite: 'Эту ссылку нужно открыть со второго аккаунта.',
+  partner_linked: 'В этой паре уже двое.',
 };
 
-const DEVICE_IMAGE_SIZE = 466;
+const state = {
+  name: '',
+  partnerName: null,
+  canInvite: false,
+  photo: null,
+  replyTo: null,
+  moments: [],
+  viewing: null,
+  devices: [],
+};
 
-async function photoToRgb565(dataUrl, size = DEVICE_IMAGE_SIZE) {
-  const image = new Image();
-  image.src = dataUrl;
-  await image.decode();
-
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  const scale = Math.max(size / image.naturalWidth, size / image.naturalHeight);
-  const width = image.naturalWidth * scale;
-  const height = image.naturalHeight * scale;
-  context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
-
-  const rgba = context.getImageData(0, 0, size, size).data;
-  const rgb565 = new Uint8Array(size * size * 2);
-  for (let source = 0, target = 0; source < rgba.length; source += 4, target += 2) {
-    const pixel = ((rgba[source] & 0xf8) << 8)
-      | ((rgba[source + 1] & 0xfc) << 3)
-      | (rgba[source + 2] >> 3);
-    rgb565[target] = pixel & 0xff;
-    rgb565[target + 1] = pixel >> 8;
-  }
-  return rgb565;
-}
+// ------------------------------------------------------------------ helpers
 
 let toastTimer;
 function toast(message) {
@@ -40,164 +39,321 @@ function toast(message) {
   node.textContent = message;
   node.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => node.classList.remove('show'), 2200);
+  toastTimer = setTimeout(() => node.classList.remove('show'), 2400);
 }
+
+function daysWord(n) {
+  const tens = n % 100, ones = n % 10;
+  if (tens >= 11 && tens <= 14) return 'дней';
+  if (ones === 1) return 'день';
+  if (ones >= 2 && ones <= 4) return 'дня';
+  return 'дней';
+}
+
+const monthLabel = new Intl.DateTimeFormat('ru', { month: 'short' });
+const momentDate = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
+const momentTime = version => Number(BigInt(version) / 1000000n);
+
+async function request(path, data) {
+  const response = await fetch('/app-api/' + path, data === undefined ? { cache: 'no-store' } :
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+  if (response.status === 429) throw new Error('try_later');
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error);
+  return payload;
+}
+
+function paintRgb565(canvas, buffer, side) {
+  const bytes = new DataView(buffer);
+  const context = canvas.getContext('2d');
+  const pixels = context.createImageData(side, side);
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    const rgb = bytes.getUint16(i / 2, true);
+    pixels.data[i] = ((rgb >> 11) & 31) * 255 / 31;
+    pixels.data[i + 1] = ((rgb >> 5) & 63) * 255 / 63;
+    pixels.data[i + 2] = (rgb & 31) * 255 / 31;
+    pixels.data[i + 3] = 255;
+  }
+  context.putImageData(pixels, 0, 0);
+}
+
+const thumbCache = new Map();
+async function drawThumb(canvas, version) {
+  let buffer = thumbCache.get(version);
+  if (!buffer) {
+    const response = await fetch('/app-api/couple/thumb/' + version);
+    if (!response.ok) throw new Error('thumb');
+    buffer = await response.arrayBuffer();
+    thumbCache.set(version, buffer);
+  }
+  paintRgb565(canvas, buffer, THUMB);
+}
+
+async function photoToRgb565(dataUrl) {
+  const image = new Image();
+  image.src = dataUrl;
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = SIDE;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  const scale = Math.max(SIDE / image.naturalWidth, SIDE / image.naturalHeight);
+  const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+  context.drawImage(image, (SIDE - width) / 2, (SIDE - height) / 2, width, height);
+  const rgba = context.getImageData(0, 0, SIDE, SIDE).data;
+  const out = new Uint8Array(SIDE * SIDE * 2);
+  for (let source = 0, target = 0; source < rgba.length; source += 4, target += 2) {
+    const pixel = ((rgba[source] & 0xf8) << 8) | ((rgba[source + 1] & 0xfc) << 3) | (rgba[source + 2] >> 3);
+    out[target] = pixel & 0xff;
+    out[target + 1] = pixel >> 8;
+  }
+  return out;
+}
+
+function pet(mood, duration = 2600) {
+  const image = $('#petImage');
+  const disc = $('.hero .disc');
+  image.src = `pet-${mood}.webp`;
+  disc.classList.toggle('bounce', mood !== 'idle');
+  clearTimeout(pet.timer);
+  pet.timer = setTimeout(() => {
+    image.src = 'pet-idle.webp';
+    disc.classList.remove('bounce');
+  }, duration);
+}
+
+// ------------------------------------------------------------- navigation
 
 function setScreen(name) {
   $$('.screen').forEach(screen => screen.classList.toggle('active', screen.dataset.screen === name));
   $$('.tabbar button').forEach(button => button.classList.toggle('active', button.dataset.tab === name));
-  if (name === 'moments') loadMoments();
-  if (name === 'home') loadTogether();
-  if (name === 'device') updateConnection();
+  refresh(name);
+  window.scrollTo({ top: 0 });
 }
-
 $$('[data-tab]').forEach(button => button.addEventListener('click', () => setScreen(button.dataset.tab)));
 
-function petEmotion(kind, message, duration = 1500) {
-  const pet = $('#pet');
-  pet.classList.remove('happy', 'excited', 'sleepy');
-  if (kind) pet.classList.add(kind);
-  $('#speech').textContent = message;
-  window.clearTimeout(petEmotion.timer);
-  petEmotion.timer = window.setTimeout(() => {
-    pet.classList.remove('happy', 'excited', 'sleepy');
-    $('#speech').textContent = 'Я здесь. Вместе с вами 💜';
-  }, duration);
+function refresh(name = $('.screen.active')?.dataset.screen) {
+  if (name === 'home' || name === 'dates') { loadTogether(); loadMoments(); }
+  if (name === 'album') loadMoments();
+  if (name === 'devices') loadDevices();
 }
 
-const photoSheet = $('#photoSheet');
-const inviteSheet = $('#inviteSheet');
-const wifiSheet = $('#wifiSheet');
 function openSheet(sheet) { sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); }
 function closeSheet(sheet) { sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); }
-function openPhoto(replyTo = null) {
-  state.replyTo = replyTo;
-  $('#photoReplyHint').hidden = !replyTo;
-  $('#photoReplyHint').textContent = replyTo ? 'Ответ на фото от ' + dateForMoment(replyTo) : '';
-  openSheet(photoSheet);
-}
-['#openCamera', '#momentsAdd'].forEach(selector => $(selector).addEventListener('click', () => openPhoto()));
-$('#inviteButton').addEventListener('click', openPartnerInvite);
-$('#wifiSetupButton').addEventListener('click', () => openSheet(wifiSheet));
 $$('[data-close]').forEach(button => button.addEventListener('click', () => closeSheet(button.closest('.sheet-backdrop'))));
 $$('.sheet-backdrop').forEach(backdrop => backdrop.addEventListener('click', event => {
   if (event.target === backdrop) closeSheet(backdrop);
 }));
 
-const BIBI_BLE_SERVICE = 'd8c50000-7c63-4a74-9b2a-38f9b7452100';
-const BIBI_BLE_SSID = 'd8c50001-7c63-4a74-9b2a-38f9b7452100';
-const BIBI_BLE_PASSWORD = 'd8c50002-7c63-4a74-9b2a-38f9b7452100';
-const BIBI_BLE_COMMAND = 'd8c50003-7c63-4a74-9b2a-38f9b7452100';
-const BIBI_BLE_STATUS = 'd8c50004-7c63-4a74-9b2a-38f9b7452100';
-let bibiBle = null;
+// ------------------------------------------------------------------- home
 
-function showBleState(title, subtitle, connected = false) {
-  const node = $('#bleState');
-  node.classList.toggle('connected', connected);
-  $('b', node).textContent = title;
-  $('small', node).textContent = subtitle;
-}
-
-async function connectBibiBluetooth() {
-  if (!navigator.bluetooth) {
-    toast('Открой приложение в Chrome или Edge с Bluetooth');
-    showBleState('Bluetooth недоступен', 'Нужен Chrome/Edge на Android, macOS или Windows');
+let togetherData = { care: { people: 0, feed: 0, play: 0 }, dates: [], togetherSince: null, togetherDays: -1 };
+async function loadTogether() {
+  try {
+    togetherData = await request('couple/together');
+  } catch (_) {
     return;
   }
-  const button = $('#connectBibi');
+  const days = togetherData.togetherDays;
+  $('#togetherDays').textContent = days >= 0 ? days : '♥';
+  $('#togetherLabel').textContent = days >= 0 ? `${daysWord(days)} вместе` : 'вместе';
+  $('#setTogether').hidden = days >= 0;
+  if (togetherData.togetherSince) $('#sinceDate').value = togetherData.togetherSince;
+  $('#sinceHint').textContent = days >= 0
+    ? `Сегодня ваш ${days + 1}-й день. Брелоки поздравят вас каждые 100 дней и в годовщину.`
+    : 'Брелоки покажут, сколько дней вы вместе, и поздравят каждые 100 дней.';
+  const now = Date.now();
+  const upcoming = togetherData.dates.find(date => date.starts * 1000 > now - 86400000);
+  if (upcoming) {
+    const left = Math.max(0, Math.ceil((upcoming.starts * 1000 - now) / 86400000));
+    $('#nextDate').textContent = left ? `${upcoming.title} — через ${left} ${daysWord(left)}` : `${upcoming.title} — сегодня!`;
+  } else {
+    $('#nextDate').textContent = '';
+  }
+  const care = togetherData.care;
+  $('#careLine').textContent = care.people >= 2 ? 'Сегодня вы оба позаботились о псе. Он счастлив!'
+    : care.people === 1 ? 'Сегодня о псе позаботился один из вас. Ждём второго!'
+    : 'Пёс ждёт, что о нём сегодня позаботятся.';
+  renderDates();
+}
+
+$('#setTogether').addEventListener('click', () => { setScreen('dates'); $('#sinceDate').focus(); });
+$('#openPhoto').addEventListener('click', () => openPhoto());
+$('#albumAdd').addEventListener('click', () => openPhoto());
+$('#latestCard').addEventListener('click', () => {
+  const latest = state.moments.find(photo => !photo.locked);
+  if (latest) openViewer(latest);
+});
+
+$$('[data-care], #thinkingOfYou').forEach(button => button.addEventListener('click', async () => {
+  const action = button.dataset.care || 'heart';
   button.disabled = true;
-  button.textContent = 'Ищем BIBI…';
   try {
-    const device = await navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: 'BIBI-' }],
-      optionalServices: [BIBI_BLE_SERVICE],
-    });
-    const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(BIBI_BLE_SERVICE);
-    bibiBle = {
-      device,
-      ssid: await service.getCharacteristic(BIBI_BLE_SSID),
-      password: await service.getCharacteristic(BIBI_BLE_PASSWORD),
-      command: await service.getCharacteristic(BIBI_BLE_COMMAND),
-      status: await service.getCharacteristic(BIBI_BLE_STATUS),
-    };
-    device.addEventListener('gattserverdisconnected', () => {
-      bibiBle = null;
-      $('#sendWifi').disabled = true;
-      showBleState('BIBI отключён', 'Нажми «Найти» ещё раз');
-    });
-    $('#sendWifi').disabled = false;
-    showBleState(device.name || 'BIBI найден', 'Bluetooth подключён — введи данные Wi‑Fi', true);
-    button.textContent = 'BIBI подключён';
-  } catch (error) {
-    console.error(error);
-    showBleState('BIBI не найден', 'На BIBI открой PWR → Биби → Настройка Wi‑Fi и попробуй ещё раз');
+    const result = await request('couple/together', { action });
+    if (action === 'heart') {
+      pet('love');
+      toast(state.partnerName ? `Сердечко летит: ${state.partnerName}` : 'Сердечко отправлено');
+    } else {
+      pet('happy');
+      togetherData.care = result.care;
+      loadTogether();
+    }
+  } catch (_) {
+    toast('Не получилось. Попробуй ещё раз.');
+  } finally {
     button.disabled = false;
-    button.textContent = 'Найти BIBI по Bluetooth';
+  }
+}));
+
+// ------------------------------------------------------------------ album
+
+// Names are not declined, so texts put them after a separator.
+function photoTitle(photo) {
+  if (photo.sender === 'me') return 'Твоё фото';
+  return photo.sender === 'partner' && state.partnerName ? `Фото · ${state.partnerName}` : 'Фото';
+}
+
+let momentsRequest = 0;
+let momentsKey = '';
+async function loadMoments(force = false) {
+  const id = ++momentsRequest;
+  let photos;
+  try {
+    ({ photos } = await request('couple/moments'));
+  } catch (_) {
+    if (id === momentsRequest) $('#albumStatus').textContent = 'Не удалось загрузить альбом.';
+    return;
+  }
+  if (id !== momentsRequest) return;
+  const key = JSON.stringify(photos);
+  if (key === momentsKey && !force) return;
+  momentsKey = key;
+  state.moments = photos;
+  $('#albumStatus').textContent = photos.length ? '' : 'Здесь будут ваши фото. Отправь первое!';
+  $('#albumGrid').replaceChildren(...photos.map(photo => {
+    const tile = document.createElement('button');
+    tile.className = 'tile-photo' + (photo.locked ? ' locked' : '');
+    tile.setAttribute('aria-label', `${photoTitle(photo)}, ${momentDate.format(momentTime(photo.version))}`);
+    if (photo.locked) {
+      tile.textContent = '✉';
+    } else {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = THUMB;
+      tile.append(canvas);
+      drawThumb(canvas, photo.version).catch(() => {});
+    }
+    if (photo.sender) {
+      const who = document.createElement('span');
+      who.className = 'who ' + photo.sender;
+      who.textContent = (photo.sender === 'me' ? state.name : state.partnerName || '♥').slice(0, 1).toUpperCase();
+      tile.append(who);
+    }
+    if (photo.reaction) {
+      const mood = document.createElement('span');
+      mood.className = 'mood';
+      mood.textContent = EMOJI[photo.reaction] || '';
+      tile.append(mood);
+    }
+    tile.addEventListener('click', () => openViewer(photo));
+    return tile;
+  }));
+  const latest = photos.find(photo => !photo.locked);
+  $('#latestCard').hidden = !latest;
+  if (latest) {
+    $('#latestTitle').textContent = latest.sender === 'me' ? 'Твоё последнее фото' : photoTitle(latest);
+    $('#latestMeta').textContent = momentDate.format(momentTime(latest.version)) +
+      (latest.reaction ? ' · ' + EMOJI[latest.reaction] :
+        latest.sender === 'me' ? (latest.delivered ? ' · доставлено' : ' · в пути') : '');
+    drawThumb($('#latestThumb'), latest.version).catch(() => {});
+  }
+  const select = $('#datePhoto');
+  const chosen = select.value;
+  select.replaceChildren(new Option('Без фото', ''), ...photos.filter(photo => !photo.locked)
+    .map(photo => new Option(momentDate.format(momentTime(photo.version)), photo.version)));
+  select.value = chosen;
+  if (state.viewing) {
+    const fresh = photos.find(photo => photo.version === state.viewing.version);
+    if (fresh) renderViewerMeta(fresh);
   }
 }
 
-$('#connectBibi').addEventListener('click', connectBibiBluetooth);
-$('#wifiForm').addEventListener('submit', async event => {
-  event.preventDefault();
-  if (!bibiBle) return connectBibiBluetooth();
-  const ssid = $('#wifiSsid').value.trim();
-  const password = $('#wifiPassword').value;
-  if (!ssid) return;
-  const button = $('#sendWifi');
-  button.disabled = true;
-  button.textContent = 'Передаём настройки…';
+const viewerSheet = $('#viewerSheet');
+let viewerDownload;
+async function openViewer(photo) {
+  renderViewerMeta(photo);
+  openSheet(viewerSheet);
+  const canvas = $('#viewerPhoto');
+  canvas.hidden = photo.locked;
+  $('#viewerLocked').hidden = !photo.locked;
+  if (photo.locked) return;
+  viewerDownload?.abort();
+  const controller = new AbortController();
+  viewerDownload = controller;
+  canvas.getContext('2d').clearRect(0, 0, SIDE, SIDE);
   try {
-    const encoder = new TextEncoder();
-    try {
-      await bibiBle.ssid.writeValueWithResponse(encoder.encode(ssid));
-      await bibiBle.password.writeValueWithResponse(encoder.encode(password));
-      await bibiBle.command.writeValueWithResponse(Uint8Array.of(1));
-    } catch (error) {
-      // BIBI accepts Wi-Fi only while its own Wi-Fi setup screen is open.
-      console.error(error);
-      showBleState('BIBI не принял настройки', 'Открой на BIBI PWR → Биби → Настройка Wi‑Fi', true);
-      button.disabled = false;
-      button.textContent = 'Повторить';
-      return;
-    }
-    showBleState('Настройки переданы', 'BIBI проверяет сеть…', true);
-    // BIBI tests the network before saving it, which takes up to ~12 s.
-    let status = 'connecting';
-    for (let attempt = 0; attempt < 16 && status.startsWith('connecting'); attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 1200));
-      try {
-        status = new TextDecoder().decode((await bibiBle.status.readValue()).buffer);
-      } catch (error) {
-        // BIBI closes Bluetooth a few seconds after a successful setup.
-        status = 'closed';
-      }
-    }
-    if (status === 'closed') {
-      showBleState('Связь закрыта', 'Посмотри на экран BIBI: там виден результат', true);
-      button.disabled = false;
-      button.textContent = 'Повторить';
-      return;
-    }
-    if (status.startsWith('connected')) {
-      showBleState('BIBI в сети', status.split(':')[1] || ssid, true);
-      toast('BIBI подключён к Wi‑Fi');
-      localStorage.setItem('bibi-wifi-name', ssid);
-      const wifiLabel = $$('.device-info div').find(row => $('span', row)?.textContent === 'Wi‑Fi');
-      if (wifiLabel) $('strong', wifiLabel).textContent = ssid;
-      setTimeout(() => closeSheet(wifiSheet), 900);
-    } else {
-      showBleState('Не удалось подключиться', 'Проверь имя сети и пароль');
-      button.disabled = false;
-      button.textContent = 'Повторить подключение';
-    }
+    const response = await fetch('/app-api/couple/photo/' + photo.version, { signal: controller.signal });
+    if (!response.ok) throw new Error('photo');
+    const buffer = await response.arrayBuffer();
+    if (state.viewing?.version === photo.version) paintRgb565(canvas, buffer, SIDE);
   } catch (error) {
-    console.error(error);
-    showBleState('Связь прервалась', 'Подключи BIBI по Bluetooth ещё раз');
-    button.disabled = false;
-    button.textContent = 'Повторить';
+    if (error.name !== 'AbortError') $('#viewerMeta').textContent = 'Не удалось загрузить фото.';
   }
+}
+
+function renderViewerMeta(photo) {
+  state.viewing = photo;
+  $('#viewerTitle').textContent = photo.locked ? 'Сюрприз' : photoTitle(photo);
+  const when = momentDate.format(momentTime(photo.version));
+  $('#viewerMeta').textContent = photo.locked ? `Откроется ${momentDate.format(photo.unlockAt * 1000)}` :
+    photo.sender === 'me' ? `${when} · ${photo.delivered === null ? 'второго брелока пока нет' :
+      photo.delivered ? 'доставлено' : 'ждёт доставки'}` : when;
+  // You react to the other person's photos; on your own you see their reaction.
+  const mine = photo.sender !== 'me';
+  const reactions = $('#viewerReactions');
+  reactions.hidden = photo.locked || (!mine && !photo.partnerReaction);
+  reactions.replaceChildren(...(mine ? REACTIONS : REACTIONS.filter(([kind]) => kind === photo.partnerReaction))
+    .map(([kind, emoji]) => {
+      const button = document.createElement('button');
+      button.textContent = emoji;
+      button.setAttribute('aria-label', kind);
+      button.classList.toggle('chosen', (mine ? photo.myReaction : photo.partnerReaction) === kind);
+      button.disabled = !mine;
+      if (mine) button.addEventListener('click', () => react(photo, kind));
+      return button;
+    }));
+  $('#viewerReply').hidden = photo.locked;
+  $('#viewerParent').hidden = !state.moments.some(item => item.version === photo.replyTo);
+}
+
+async function react(photo, kind) {
+  try {
+    await request('couple/together', { action: 'react', version: photo.version, kind });
+    photo.myReaction = photo.reaction = kind;
+    renderViewerMeta(photo);
+    loadMoments(true);
+  } catch (_) {
+    toast('Не удалось отправить реакцию');
+  }
+}
+
+$('#viewerReply').addEventListener('click', () => {
+  const version = state.viewing?.version;
+  closeSheet(viewerSheet);
+  openPhoto(version);
 });
+$('#viewerParent').addEventListener('click', () => {
+  const parent = state.moments.find(item => item.version === state.viewing?.replyTo);
+  if (parent) openViewer(parent);
+});
+
+// ------------------------------------------------------------- send photo
+
+const photoSheet = $('#photoSheet');
+function openPhoto(replyTo = null) {
+  state.replyTo = replyTo;
+  $('#photoReplyHint').hidden = !replyTo;
+  $('#photoReplyHint').textContent = replyTo ? 'Ответ на фото от ' + momentDate.format(momentTime(replyTo)) : '';
+  openSheet(photoSheet);
+}
 
 $('#photoInput').addEventListener('change', event => {
   const input = event.currentTarget;
@@ -205,7 +361,6 @@ $('#photoInput').addEventListener('change', event => {
   if (!file) return;
   state.photo = null;
   $('#sendPhoto').disabled = true;
-  $('#photoPreview').removeAttribute('src');
   $('#photoDrop').classList.remove('loaded');
   const reader = new FileReader();
   reader.addEventListener('load', () => {
@@ -215,9 +370,7 @@ $('#photoInput').addEventListener('change', event => {
     $('#photoDrop').classList.add('loaded');
     $('#sendPhoto').disabled = false;
   });
-  reader.addEventListener('error', () => {
-    if (input.files[0] === file) toast('Не удалось прочитать фото');
-  });
+  reader.addEventListener('error', () => toast('Не удалось прочитать фото'));
   reader.readAsDataURL(file);
 });
 
@@ -230,356 +383,191 @@ $('#sendPhoto').addEventListener('click', async () => {
     toast('Выбери время в будущем');
     return;
   }
-  const sendButton = $('#sendPhoto');
-  sendButton.disabled = true;
-  sendButton.textContent = 'Отправляем на BIBI…';
-
+  const button = $('#sendPhoto');
+  button.disabled = true;
+  button.textContent = 'Отправляем…';
   try {
-    const rgb565 = await photoToRgb565(photo);
     const response = await fetch('/app-api/couple/photo', {
       method: 'POST',
       headers: {
         'content-type': 'application/x-bibi-rgb565',
-        ...(state.replyTo ? {'X-BIBI-Reply': state.replyTo} : {}),
-        ...(unlock ? {'X-BIBI-Unlock': String(unlock)} : {}),
+        ...(state.replyTo ? { 'X-BIBI-Reply': state.replyTo } : {}),
+        ...(unlock ? { 'X-BIBI-Unlock': String(unlock) } : {}),
       },
-      body: rgb565,
+      body: await photoToRgb565(photo),
     });
-    if (!response.ok) throw new Error(`Upload failed: ${response.status}`);
-  } catch (error) {
-    console.error(error);
-    toast('Не удалось отправить фото на сервер');
-    sendButton.disabled = false;
-    sendButton.textContent = 'Отправить на BIBI';
-    return;
-  }
-
-  if (!unlock) {
-    $('#devicePhoto').src = photo;
-    $('#deviceScreen').classList.add('has-photo');
-  }
-  closeSheet(photoSheet);
-  unlockInput.value = '';
-  state.replyTo = null;
-  selectedMoment = undefined;
-  setScreen('moments');
-  toast(unlock ? 'Сюрприз ждёт своего времени' : 'Фото отправлено. Статус виден в «Моментах».');
-  setTimeout(() => petEmotion('happy', 'Новый момент от вас двоих!'), 500);
-  if (state.photo === photo) {
-    state.photo = null;
+    if (!response.ok) throw new Error(String(response.status));
+    closeSheet(photoSheet);
+    unlockInput.value = '';
+    state.replyTo = state.photo = null;
     $('#photoInput').value = '';
-    $('#photoPreview').removeAttribute('src');
     $('#photoDrop').classList.remove('loaded');
-  }
-  sendButton.disabled = !state.photo;
-  sendButton.textContent = 'Отправить на BIBI';
-});
-
-const photoDisplay = $('#photoDisplaySeconds');
-const photoDisplayStatus = $('#photoDisplayStatus');
-const deviceApi = 'couple';
-let savedPhotoSeconds = photoDisplay.value;
-
-async function loadPhotoDisplay() {
-  photoDisplay.disabled = true;
-  try {
-    const result = await accountRequest(`${deviceApi}/status`);
-    savedPhotoSeconds = String(result.photoDisplaySeconds);
-    photoDisplay.value = savedPhotoSeconds;
-    photoDisplayStatus.textContent = 'Фото из галереи можно смотреть без таймера.';
+    toast(unlock ? 'Сюрприз ждёт своего часа' : 'Фото летит на брелок');
+    setScreen('album');
   } catch (_) {
-    photoDisplayStatus.textContent = 'Не удалось загрузить настройку. Её можно выбрать заново.';
+    toast('Не удалось отправить фото');
   } finally {
-    photoDisplay.disabled = false;
-  }
-}
-
-photoDisplay.addEventListener('change', async () => {
-  photoDisplay.disabled = true;
-  photoDisplayStatus.textContent = 'Сохраняем…';
-  try {
-    const result = await accountRequest(`${deviceApi}/display`, { photoDisplaySeconds: Number(photoDisplay.value) });
-    savedPhotoSeconds = String(result.photoDisplaySeconds);
-    photoDisplayStatus.textContent = 'Сохранено. Применится к следующему фото.';
-  } catch (_) {
-    photoDisplay.value = savedPhotoSeconds;
-    photoDisplayStatus.textContent = 'Не удалось сохранить. Попробуй ещё раз.';
-  } finally {
-    photoDisplay.disabled = false;
+    button.textContent = 'Отправить';
+    button.disabled = !state.photo;
   }
 });
 
-$('#testDelivery').addEventListener('click', async () => {
-  try {
-    const response = await fetch('/app-api/couple/status', {
-      cache: 'no-store',
-    });
-    const status = await response.json();
-    if (!response.ok) throw new Error('status');
-    if (!status.hasPhoto) {
-      toast('На сервере пока нет фотографии');
-      return;
-    }
-    toast(status.delivered === true ? 'Последнее фото доставлено на Биби' :
-      status.delivered === false ? 'Последнее фото ждёт доставки' : 'Для этого фото нет отметки о доставке');
-  } catch (_) {
-    toast('Сервер BIBI сейчас недоступен');
-    return;
-  }
-  const device = $('#deviceScreen');
-  device.animate([
-    { transform: 'scale(1)', boxShadow: '0 0 0 2px #0b0a0d' },
-    { transform: 'scale(1.08)', boxShadow: '0 0 38px #ff6fae' },
-    { transform: 'scale(1)', boxShadow: '0 0 0 2px #0b0a0d' },
-  ], { duration: 850, easing: 'ease-in-out' });
-});
+// ------------------------------------------------------------------ dates
 
-const reactionLabels = { heart: '❤️ Лайк', laugh: '😂 Смех', think: '🤔 Задумчивость', angry: '😠 Злость', kiss: '😘 Поцелуй' };
-const momentDate = new Intl.DateTimeFormat('ru', {dateStyle: 'medium', timeStyle: 'short'});
-const momentPhoto = $('#momentPhoto');
-let moments = [];
-let selectedMoment;
-let renderedMoment;
-let momentDownload;
-let momentsRequest = 0;
-
-function dateForMoment(version) {
-  return momentDate.format(Number(BigInt(version) / 1000000n));
-}
-
-async function showMoment(photo) {
-  selectedMoment = photo.version;
-  $('#heroMoment').hidden = false;
-  $('#momentDate').textContent = dateForMoment(photo.version);
-  $('#momentReaction').textContent = reactionLabels[photo.reaction] || '';
-  $('#momentDelivery').textContent = photo.locked ?
-    '✉️ Сюрприз откроется ' + momentDate.format(photo.unlockAt * 1000) :
-    photo.delivered === null ? 'Статус доставки неизвестен' :
-    photo.delivered ? 'Доставлено на Биби' : 'Ждёт доставки';
-  $('#momentParent').hidden = !moments.some(item => item.version === photo.replyTo);
-  $('#replyPhoto').hidden = photo.locked;
-  $$('.moment-entry').forEach(button => button.setAttribute('aria-pressed', button.dataset.version === photo.version));
-  if (photo.locked) {
-    momentDownload?.controller.abort();
-    momentDownload = null;
-    momentPhoto.hidden = true;
-    $('#momentStatus').textContent = '';
-    return;
-  }
-  if (renderedMoment === photo.version) {
-    momentDownload?.controller.abort();
-    momentDownload = null;
-    momentPhoto.hidden = false;
-    $('#momentStatus').textContent = '';
-    return;
-  }
-  if (momentDownload?.version === photo.version) return;
-  momentDownload?.controller.abort();
-  const controller = new AbortController();
-  momentDownload = {version: photo.version, controller};
-  momentPhoto.hidden = true;
-  try {
-    const response = await fetch(`/app-api/${deviceApi}/photo/${photo.version}`, {signal: controller.signal});
-    if (!response.ok) throw new Error('photo');
-    const bytes = new DataView(await response.arrayBuffer());
-    if (controller.signal.aborted || selectedMoment !== photo.version) return;
-    if (bytes.byteLength !== DEVICE_IMAGE_SIZE * DEVICE_IMAGE_SIZE * 2) throw new Error('size');
-    const ctx = momentPhoto.getContext('2d');
-    const pixels = ctx.createImageData(DEVICE_IMAGE_SIZE, DEVICE_IMAGE_SIZE);
-    for (let i = 0; i < pixels.data.length; i += 4) {
-      const rgb = bytes.getUint16(i / 2, true);
-      pixels.data[i] = ((rgb >> 11) & 31) * 255 / 31;
-      pixels.data[i + 1] = ((rgb >> 5) & 63) * 255 / 63;
-      pixels.data[i + 2] = (rgb & 31) * 255 / 31;
-      pixels.data[i + 3] = 255;
-    }
-    ctx.putImageData(pixels, 0, 0);
-    renderedMoment = photo.version;
-    momentPhoto.hidden = false;
-    $('#momentStatus').textContent = '';
-  } catch (_) {
-    if (!controller.signal.aborted && selectedMoment === photo.version)
-      $('#momentStatus').textContent = 'Не удалось загрузить фото.';
-  } finally {
-    if (momentDownload?.controller === controller) momentDownload = null;
-  }
-}
-
-async function loadMoments() {
-  const requestId = ++momentsRequest;
-  try {
-    const { photos } = await accountRequest(`${deviceApi}/moments`);
-    if (requestId !== momentsRequest) return;
-    const unchanged = photos.length === moments.length &&
-      photos.every((photo, i) => photo.version === moments[i].version &&
-        photo.reaction === moments[i].reaction && photo.locked === moments[i].locked &&
-        photo.delivered === moments[i].delivered);
-    moments = photos;
-    if (!moments.length) {
-      momentDownload?.controller.abort();
-      momentDownload = null;
-      $('#heroMoment').hidden = true;
-      $('#momentStatus').textContent = 'Здесь появятся ваши фото и реакции.';
-      $('#momentGrid').replaceChildren();
-      return;
-    }
-    if (!unchanged) $('#momentGrid').replaceChildren(...moments.map(photo => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'moment-entry';
-      button.dataset.version = photo.version;
-      button.textContent = (photo.locked ? '✉ ' : photo.replyTo ? '↳ ' : '') + dateForMoment(photo.version) +
-        (photo.reaction ? ` · ${reactionLabels[photo.reaction]}` : '');
-      button.addEventListener('click', () => showMoment(photo));
-      return button;
-    }));
-    showMoment(moments.find(photo => photo.version === selectedMoment) || moments[0]);
-  } catch (_) {
-    if (requestId === momentsRequest)
-      $('#momentStatus').textContent = 'Не удалось загрузить моменты. Попробуем снова.';
-  }
-}
-
-$('#replyPhoto').addEventListener('click', () => openPhoto(selectedMoment));
-$('#momentParent').addEventListener('click', () => {
-  const parent = moments.find(photo => photo.version === moments.find(item => item.version === selectedMoment)?.replyTo);
-  if (parent) showMoment(parent);
-});
-
-function renderCare(care) {
-  $('#dogCareStatus').textContent = care.people === 2
-    ? 'Вы оба позаботились о псе. Биби радуется!'
-    : `Сегодня: заботились ${care.people} из 2 · угощений ${care.feed} · игр ${care.play}`;
-}
-
-let togetherRequest = 0;
-let renderedDatesKey;
-function renderDates(dates) {
-  const dateLabel = new Intl.DateTimeFormat('ru', {dateStyle: 'medium'});
-  const key = JSON.stringify([dateLabel.format(Date.now()), dates]);
-  if (key === renderedDatesKey) return;
-  renderedDatesKey = key;
-  $('#coupleDates').replaceChildren(...dates.map(date => {
-    const row = document.createElement('li');
-    const text = document.createElement('span');
-    const days = Math.max(0, Math.ceil((date.starts * 1000 - Date.now()) / 86400000));
-    const timing = date.starts * 1000 < Date.now() - 86400000 ? 'прошла' :
-      days ? `через ${days} дн.` : 'сегодня';
-    text.textContent = `${date.title} · ${dateLabel.format(date.starts * 1000)} · ${timing}`;
+function renderDates() {
+  const now = Date.now();
+  $('#datesList').replaceChildren(...togetherData.dates.map(date => {
+    const item = document.createElement('li');
+    const day = new Date(date.starts * 1000);
+    const when = document.createElement('span');
+    when.className = 'when';
+    const month = document.createElement('small');
+    month.textContent = monthLabel.format(day).replace('.', '');
+    when.append(String(day.getDate()), month);
+    const what = document.createElement('span');
+    what.className = 'what';
+    const title = document.createElement('b');
+    title.textContent = date.title;
+    const meta = document.createElement('small');
+    const left = Math.ceil((date.starts * 1000 - now) / 86400000);
+    meta.textContent = date.starts * 1000 < now - 86400000 ? 'уже было' : left > 0 ? `через ${left} ${daysWord(left)}` : 'сегодня!';
+    what.append(title, meta);
     const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'text-button';
-    remove.textContent = 'Удалить';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', 'Удалить дату');
     remove.addEventListener('click', async () => {
-      try { renderDates((await changeTogether({action: 'remove_date', id: date.id})).dates); }
-      catch (_) { toast('Не удалось удалить дату'); }
+      try {
+        togetherData.dates = (await request('couple/together', { action: 'remove_date', id: date.id })).dates;
+        renderDates();
+      } catch (_) { toast('Не удалось удалить'); }
     });
-    row.append(text, remove);
-    return row;
+    item.append(when, what, remove);
+    return item;
   }));
 }
 
-async function loadTogether() {
-  const requestId = ++togetherRequest;
+$('#sinceForm').addEventListener('submit', async event => {
+  event.preventDefault();
   try {
-    const { care, dates } = await accountRequest(`${deviceApi}/together`);
-    if (togetherRequest !== requestId) return;
-    renderCare(care);
-    renderDates(dates);
-    const { photos } = await accountRequest(`${deviceApi}/moments`);
-    if (togetherRequest !== requestId) return;
-    const select = $('#datePhoto');
-    const unlocked = photos.filter(photo => !photo.locked);
-    if (select.options.length === unlocked.length + 1 &&
-        unlocked.every((photo, i) => select.options[i + 1].value === photo.version)) return;
-    const selected = select.value;
-    select.replaceChildren(new Option('Без фото', ''), ...unlocked
-      .map(photo => new Option(dateForMoment(photo.version), photo.version)));
-    if ([...select.options].some(option => option.value === selected)) select.value = selected;
+    const result = await request('couple/together', { action: 'since', date: $('#sinceDate').value });
+    toast(`${result.togetherDays} ${daysWord(result.togetherDays)} вместе!`);
+    pet('love');
+    loadTogether();
   } catch (_) {
-    if (togetherRequest === requestId)
-      $('#dogCareStatus').textContent = 'Не удалось обновить состояние питомца';
+    toast('Проверь дату: она должна быть не позже сегодняшней');
   }
-}
-
-async function changeTogether(data) {
-  const response = await accountRequest(`${deviceApi}/together`, data);
-  ++togetherRequest;
-  return response;
-}
-
-$$('[data-care], #thinkingOfYou').forEach(button => button.addEventListener('click', async () => {
-  const action = button.dataset.care || 'heart';
-  button.disabled = true;
-  try {
-    const response = await changeTogether({action});
-    if (response.care) {
-      renderCare(response.care);
-      petEmotion('happy', action === 'feed' ? 'Спасибо за угощение!' : 'Поиграем ещё?');
-    } else {
-      toast('Сердечко отправлено на Биби');
-    }
-  } catch (_) {
-    toast('Не удалось отправить. Попробуй ещё раз.');
-  } finally {
-    button.disabled = false;
-  }
-}));
+});
 
 $('#dateForm').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.currentTarget;
   const starts = Math.floor(new Date($('#dateWhen').value + 'T00:00:00').getTime() / 1000);
-  const button = $('button', form);
-  button.disabled = true;
   try {
-    const response = await changeTogether({
+    togetherData.dates = (await request('couple/together', {
       action: 'date', title: $('#dateTitle').value, starts, photo: $('#datePhoto').value,
-    });
-    renderDates(response.dates);
+    })).dates;
+    renderDates();
     form.reset();
+    toast('Дата сохранена. Брелоки напомнят о ней.');
   } catch (_) {
-    toast('Не удалось сохранить дату. Проверь день и название.');
-  } finally {
-    button.disabled = false;
+    toast('Не получилось. Проверь название и день.');
   }
 });
 
-async function updateConnection() {
-  try {
-    const { online } = await accountRequest(`${deviceApi}/status`);
-    $('#deviceConnection').textContent = online ? 'На связи' : 'Нет связи';
-    $('#deviceConnection').classList.toggle('offline', !online);
-  } catch (_) {
-    $('#deviceConnection').textContent = 'Статус неизвестен';
-  }
-}
+// ---------------------------------------------------------------- devices
 
-async function openPartnerInvite() {
-  openSheet(inviteSheet);
+async function loadDevices() {
+  let status;
   try {
-    const { name } = await accountRequest(`${deviceApi}/partner`);
-    if (name) {
-      $('#inviteStatus').textContent = `Партнёр подключён: ${name}. Реакции доступны вам обоим в «Моментах».`;
-      $('#inviteLink').hidden = true;
-      $('#copyCode').hidden = true;
+    status = await request('couple/status');
+  } catch (_) {
+    return;
+  }
+  state.devices = status.devices;
+  $('#photoDisplaySeconds').value = String(status.photoDisplaySeconds);
+  const partner = state.partnerName;
+  $('#deviceList').replaceChildren(...status.devices.map(device => {
+    const card = document.createElement('article');
+    card.className = 'device' + (device.online ? ' online' : '');
+    const ring = document.createElement('span');
+    ring.className = 'ring';
+    const name = document.createElement('b');
+    name.textContent = device.holder === 'me' ? 'Твой брелок' :
+      device.holder === 'partner' ? `Брелок: ${partner || 'партнёр'}` : device.code;
+    const meta = document.createElement('small');
+    meta.textContent = [device.online ? 'на связи' : 'не в сети', device.code,
+      device.firmware ? `прошивка ${device.firmware}` : ''].filter(Boolean).join(' · ');
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    // Whose keychain is it: photos from that person do not pop up on it.
+    for (const [holder, label] of [['me', 'Мой'], ...(partner ? [['partner', partner]] : [])]) {
+      const chip = document.createElement('button');
+      chip.textContent = label;
+      chip.classList.toggle('chosen', device.holder === holder);
+      chip.setAttribute('aria-pressed', String(device.holder === holder));
+      if (device.holder !== holder) chip.addEventListener('click', () => changeDevice(device.code, { holder }));
+      actions.append(chip);
     }
+    const remove = document.createElement('button');
+    remove.className = 'danger';
+    remove.textContent = 'Отвязать';
+    remove.addEventListener('click', () => {
+      if (confirm('Отвязать этот брелок? Он покажет новый код привязки.')) changeDevice(device.code, { remove: true });
+    });
+    actions.append(remove);
+    card.append(ring, name, meta, actions);
+    return card;
+  }));
+  $('#addDevice').hidden = status.devices.length >= 2;
+}
+
+async function changeDevice(code, data) {
+  try {
+    const session = await request('couple/devices/' + code, data);
+    if (!session.paired) location.reload();
+    loadDevices();
   } catch (_) {
-    $('#inviteStatus').textContent = 'Не удалось проверить приглашение. Попробуй ещё раз.';
+    toast('Не получилось. Попробуй ещё раз.');
   }
 }
 
+$('#photoDisplaySeconds').addEventListener('change', async event => {
+  try {
+    await request('couple/display', { photoDisplaySeconds: Number(event.currentTarget.value) });
+    $('#photoDisplayStatus').textContent = 'Сохранено. Применится к следующему фото.';
+  } catch (_) {
+    $('#photoDisplayStatus').textContent = 'Не удалось сохранить.';
+  }
+});
+
+const pairSheet = $('#pairSheet');
+$('#addDevice').addEventListener('click', () => openSheet(pairSheet));
+$('#addDeviceForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  $('#addDeviceError').textContent = '';
+  try {
+    await request('pair', { code: $('#addDeviceCode').value });
+    closeSheet(pairSheet);
+    $('#addDeviceCode').value = '';
+    toast('Брелок привязан');
+    loadDevices();
+  } catch (error) {
+    $('#addDeviceError').textContent = errorMessages[error.message] || 'Не получилось привязать.';
+  }
+});
+
+const inviteSheet = $('#inviteSheet');
+$('#inviteButton').addEventListener('click', () => openSheet(inviteSheet));
 $('#copyCode').addEventListener('click', async () => {
-  const button = $('#copyCode');
-  const link = $('#inviteLink');
+  const button = $('#copyCode'), link = $('#inviteLink');
   if (!link.value) {
     button.disabled = true;
     try {
-      const result = await accountRequest('invite', {});
-      link.value = location.origin + '/#invite=' + result.token;
+      const { token } = await request('invite', {});
+      link.value = location.origin + '/#invite=' + token;
       link.hidden = false;
       button.textContent = 'Скопировать ссылку';
-      $('#inviteStatus').textContent = 'Отправь ссылку партнёру. Она действует 24 часа.';
+      $('#inviteStatus').textContent = 'Отправь ссылку своей половинке. Она действует 24 часа.';
     } catch (error) {
       $('#inviteStatus').textContent = errorMessages[error.message] || 'Не удалось создать приглашение.';
     } finally {
@@ -592,53 +580,118 @@ $('#copyCode').addEventListener('click', async () => {
     toast('Ссылка скопирована');
   } catch (_) {
     link.select();
-    $('#inviteStatus').textContent = 'Скопируй выделенную ссылку и отправь партнёру.';
   }
 });
 
-$('#profileButton').addEventListener('click', () => {
-  toast(authenticatedName || 'Войди в аккаунт БИБИ');
+// ------------------------------------------------- Wi-Fi over Bluetooth
+
+const BLE_SERVICE = 'd8c50000-7c63-4a74-9b2a-38f9b7452100';
+const BLE_SSID = 'd8c50001-7c63-4a74-9b2a-38f9b7452100';
+const BLE_PASSWORD = 'd8c50002-7c63-4a74-9b2a-38f9b7452100';
+const BLE_COMMAND = 'd8c50003-7c63-4a74-9b2a-38f9b7452100';
+const BLE_STATUS = 'd8c50004-7c63-4a74-9b2a-38f9b7452100';
+const wifiSheet = $('#wifiSheet');
+let ble = null;
+
+function bleState(title, subtitle, connected = false) {
+  const node = $('#bleState');
+  node.classList.toggle('connected', connected);
+  $('b', node).textContent = title;
+  $('small', node).textContent = subtitle;
+}
+
+$('#wifiSetupButton').addEventListener('click', () => openSheet(wifiSheet));
+async function connectBluetooth() {
+  if (!navigator.bluetooth) {
+    bleState('Bluetooth недоступен', 'Нужен Chrome или Edge на Android, macOS или Windows');
+    return;
+  }
+  const button = $('#connectBibi');
+  button.disabled = true;
+  button.textContent = 'Ищем брелок…';
+  try {
+    const device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'BIBI-' }], optionalServices: [BLE_SERVICE] });
+    const service = await (await device.gatt.connect()).getPrimaryService(BLE_SERVICE);
+    ble = {
+      ssid: await service.getCharacteristic(BLE_SSID),
+      password: await service.getCharacteristic(BLE_PASSWORD),
+      command: await service.getCharacteristic(BLE_COMMAND),
+      status: await service.getCharacteristic(BLE_STATUS),
+    };
+    device.addEventListener('gattserverdisconnected', () => {
+      ble = null;
+      $('#sendWifi').disabled = true;
+      button.disabled = false;
+      button.textContent = 'Найти брелок';
+    });
+    $('#sendWifi').disabled = false;
+    bleState(device.name || 'Брелок найден', 'Введи сеть и пароль', true);
+    button.textContent = 'Подключено';
+  } catch (_) {
+    bleState('Брелок не найден', 'Открой на брелоке PWR → Wi‑Fi и попробуй ещё раз');
+    button.disabled = false;
+    button.textContent = 'Найти брелок';
+  }
+}
+$('#connectBibi').addEventListener('click', connectBluetooth);
+
+$('#wifiForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!ble) return connectBluetooth();
+  const ssid = $('#wifiSsid').value.trim();
+  if (!ssid) return;
+  const button = $('#sendWifi');
+  button.disabled = true;
+  try {
+    const encoder = new TextEncoder();
+    try {
+      await ble.ssid.writeValueWithResponse(encoder.encode(ssid));
+      await ble.password.writeValueWithResponse(encoder.encode($('#wifiPassword').value));
+      await ble.command.writeValueWithResponse(Uint8Array.of(1));
+    } catch (_) {
+      bleState('Брелок не принял сеть', 'Открой на брелоке PWR → Wi‑Fi', true);
+      return;
+    }
+    bleState('Сеть передана', 'Брелок проверяет подключение…', true);
+    // BIBI tests the network before saving it, which takes up to ~12 s.
+    let status = 'connecting';
+    for (let attempt = 0; attempt < 16 && status.startsWith('connecting'); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      try {
+        status = new TextDecoder().decode((await ble.status.readValue()).buffer);
+      } catch (_) {
+        status = 'closed';  // BIBI closes Bluetooth a few seconds after success.
+      }
+    }
+    if (status.startsWith('connected')) {
+      bleState('Брелок в сети', ssid, true);
+      toast('Wi‑Fi сохранён на брелоке');
+      setTimeout(() => closeSheet(wifiSheet), 900);
+    } else if (status === 'closed') {
+      bleState('Связь закрыта', 'Результат виден на экране брелока');
+    } else {
+      bleState('Не подключился', 'Проверь пароль и что сеть 2,4 ГГц', true);
+    }
+  } finally {
+    button.disabled = !ble;
+  }
 });
 
-// Eyes follow the pointer inside the pet card, giving the product its living quality.
-$('#petCard').addEventListener('pointermove', event => {
-  const rect = event.currentTarget.getBoundingClientRect();
-  const x = Math.max(-9, Math.min(9, (event.clientX - rect.left - rect.width / 2) / 13));
-  const y = Math.max(-8, Math.min(8, (event.clientY - rect.top - rect.height / 2) / 13));
-  $$('.pupil').forEach(pupil => pupil.style.transform = `translate(${x}px, ${y}px)`);
-});
-$('#petCard').addEventListener('pointerleave', () => $$('.pupil').forEach(pupil => pupil.style.transform = ''));
+// --------------------------------------------------------- account flow
 
 const registration = $('#registration');
-const workspace = $('.workspace');
-let authenticatedName = '';
-let canManageDevice = false;
-let canInvite = false;
+const app = $('#app');
 let accountMode = 'register';
 let pendingPair = /^#pair=([A-Z2-9]{8})$/i.exec(location.hash)?.[1] || '';
 let pendingInvite = /^#invite=([A-Za-z0-9_-]{32})$/.exec(location.hash)?.[1] || '';
-const errorMessages = {
-  invalid_fields: 'Проверь имя и почту. В пароле должно быть не меньше 10 символов.',
-  account_exists: 'Аккаунт с такой почтой уже есть. Войди с паролем.',
-  wrong_credentials: 'Почта или пароль не совпали.',
-  invalid_pair_code: 'Код неверный или уже истёк. Возьми новый код с экрана БИБИ.',
-  device_claimed: 'Этот БИБИ уже привязан к другому аккаунту.',
-  too_many_devices: 'У вашей пары уже два брелока. Отвяжи один, чтобы добавить новый.',
-  already_paired: 'Ты уже состоишь в паре. Сначала выйди из неё.',
-  try_later: 'Слишком много попыток. Попробуй чуть позже.',
-  login_required: 'Войди в аккаунт и повтори привязку.',
-  invalid_invite: 'Ссылка истекла или уже использована. Попроси партнёра создать новую.',
-  own_invite: 'Отправь ссылку партнёру, чтобы он открыл её со своего аккаунта.',
-  partner_linked: 'У этого БИБИ уже есть партнёр.',
-};
 
-function showRegistrationStep(step) {
-  workspace.inert = true;
+function clearHash() { history.replaceState(null, '', location.pathname + location.search); }
+
+function showStep(step) {
+  app.inert = true;
   registration.classList.add('open');
   registration.setAttribute('aria-hidden', 'false');
-  $$('.registration-step').forEach(item => {
-    item.classList.toggle('active', item.dataset.registerStep === step);
-  });
+  $$('.step').forEach(item => item.classList.toggle('active', item.dataset.registerStep === step));
 }
 
 function showAccount(mode) {
@@ -647,75 +700,49 @@ function showAccount(mode) {
   $('#nameField').hidden = !creating;
   $('#registerName').required = creating;
   $('#registerPassword').autocomplete = creating ? 'new-password' : 'current-password';
-  $('#accountTitle').textContent = pendingInvite ? 'Приглашение в пару' : pendingPair ? 'Привяжи своего БИБИ' :
-    creating ? 'Создай аккаунт' : 'Вход в БИБИ';
-  $('#accountSubmit').textContent = pendingInvite ? (creating ? 'Создать аккаунт и принять' : 'Войти и принять') : creating ?
-    (pendingPair ? 'Создать аккаунт и привязать' : 'Создать аккаунт') :
-    (pendingPair ? 'Войти и привязать' : 'Войти');
+  $('#accountTitle').textContent = pendingInvite ? 'Приглашение в пару' : creating ? 'Создай аккаунт' : 'Вход';
+  $('#accountSubmit').textContent = creating ? 'Создать аккаунт' : 'Войти';
   $('#switchAccountMode').textContent = creating ? 'Уже есть аккаунт? Войти' : 'Создать аккаунт';
   $('#accountError').textContent = '';
-  showRegistrationStep('account');
+  showStep('account');
 }
 
-function openBibi() {
+function applySession(session) {
+  state.name = session.name || '';
+  state.partnerName = session.partnerName || null;
+  state.canInvite = !!session.canInvite;
+  $('#profileButton').textContent = state.name.slice(0, 1).toUpperCase() || 'Б';
+  $('#coupleNames').textContent = state.partnerName ? `${state.name} & ${state.partnerName}` : state.name;
+  $('#inviteButton').hidden = !state.canInvite;
+}
+
+function openApp() {
   registration.classList.remove('open');
   registration.setAttribute('aria-hidden', 'true');
-  workspace.inert = false;
-  $('#inviteButton').hidden = !canInvite;
-  $('#wifiSetupButton').hidden = !canManageDevice;
-  $('#photoDisplaySetting').hidden = !canManageDevice;
-  $('#profileButton').textContent = authenticatedName.slice(0, 1).toUpperCase() || 'Б';
-  setScreen('device');
-  if (canManageDevice) loadPhotoDisplay();
-}
-
-async function accountRequest(path, data) {
-  const response = await fetch('/app-api/' + path, data === undefined ?
-    { cache: 'no-store' } :
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-  if (response.status === 429) throw new Error('try_later');
-  const payload = await response.json();
-  if (!response.ok) throw new Error(payload.error);
-  return payload;
+  app.inert = false;
+  setScreen('home');
 }
 
 function useSession(session) {
-  authenticatedName = session.name || '';
-  canManageDevice = !!session.canManageDevice;
-  canInvite = !!session.canInvite;
+  applySession(session);
   if (session.paired) {
-    if (pendingPair || pendingInvite) history.replaceState(null, '', location.pathname + location.search);
+    if (pendingPair) {
+      // Already in a couple: this QR belongs to a second keychain.
+      request('pair', { code: pendingPair }).then(() => toast('Брелок привязан')).catch(error =>
+        toast(errorMessages[error.message] || 'Не удалось привязать брелок'));
+    }
+    if (pendingPair || pendingInvite) clearHash();
     pendingPair = pendingInvite = '';
-    openBibi();
+    openApp();
     return;
   }
   if (session.name) {
-    if (pendingInvite) {
-      showRegistrationStep('invite');
-      return;
-    }
+    if (pendingInvite) return showStep('invite');
     if (pendingPair) $('#deviceCode').value = pendingPair;
-    showRegistrationStep('pair');
-    return;
+    return showStep('pair');
   }
   if (pendingPair || pendingInvite) showAccount('register');
-  else showRegistrationStep('welcome');
-}
-
-async function linkDevice(code) {
-  const session = await accountRequest('pair', { code });
-  authenticatedName = session.name;
-  canManageDevice = !!session.canManageDevice;
-  canInvite = !!session.canInvite;
-  pendingPair = '';
-  history.replaceState(null, '', location.pathname + location.search);
-  showRegistrationStep('success');
-}
-
-async function joinInvite() {
-  const session = await accountRequest('join', { token: pendingInvite });
-  useSession(session);
-  setScreen('moments');
+  else showStep('welcome');
 }
 
 async function runForm(form, errorNode, submit) {
@@ -725,46 +752,51 @@ async function runForm(form, errorNode, submit) {
   try {
     await submit();
   } catch (error) {
-    errorNode.textContent = errorMessages[error.message] || 'Сервер БИБИ недоступен. Попробуй ещё раз.';
+    errorNode.textContent = errorMessages[error.message] || 'Сервер Биби недоступен. Попробуй ещё раз.';
   } finally {
     button.disabled = false;
   }
 }
 
+async function linkDevice(code) {
+  const session = await request('pair', { code });
+  applySession(session);
+  pendingPair = '';
+  clearHash();
+  showStep('success');
+}
+
+async function joinInvite() {
+  const session = await request('join', { token: pendingInvite });
+  pendingInvite = '';
+  clearHash();
+  useSession(session);
+}
+
 $('#startRegistration').addEventListener('click', () => showAccount('register'));
 $('#existingAccount').addEventListener('click', () => showAccount('login'));
 $('#switchAccountMode').addEventListener('click', () => showAccount(accountMode === 'register' ? 'login' : 'register'));
-$('#accountBack').addEventListener('click', () => showRegistrationStep('welcome'));
+$('#accountBack').addEventListener('click', () => showStep('welcome'));
 $('#accountForm').addEventListener('submit', event => {
   event.preventDefault();
-  const form = event.currentTarget;
-  runForm(form, $('#accountError'), async () => {
-    const session = await accountRequest(accountMode, {
+  runForm(event.currentTarget, $('#accountError'), async () => {
+    const session = await request(accountMode, {
       name: $('#registerName').value.trim(),
       email: $('#registerEmail').value.trim(),
       password: $('#registerPassword').value,
     });
     $('#registerPassword').value = '';
-    if (pendingInvite && !session.paired) {
-      try {
-        await joinInvite();
-      } catch (error) {
+    if (pendingInvite) {
+      try { await joinInvite(); } catch (error) {
         useSession(session);
         $('#joinError').textContent = errorMessages[error.message] || 'Не удалось принять приглашение.';
       }
       return;
     }
     if (pendingPair && !session.paired) {
-      try {
-        await linkDevice(pendingPair);
-      } catch (error) {
-        if (error.message === 'invalid_pair_code') {
-          pendingPair = '';
-          $('#deviceCode').value = '';
-          history.replaceState(null, '', location.pathname + location.search);
-        }
+      try { await linkDevice(pendingPair); } catch (error) {
         useSession(session);
-        $('#codeError').textContent = errorMessages[error.message] || 'Не удалось привязать БИБИ. Попробуй ещё раз.';
+        $('#codeError').textContent = errorMessages[error.message] || 'Не удалось привязать брелок.';
       }
       return;
     }
@@ -773,45 +805,28 @@ $('#accountForm').addEventListener('submit', event => {
 });
 $('#pairForm').addEventListener('submit', event => {
   event.preventDefault();
-  const form = event.currentTarget;
-  runForm(form, $('#codeError'), async () => {
-    await linkDevice($('#deviceCode').value);
-  });
+  runForm(event.currentTarget, $('#codeError'), () => linkDevice($('#deviceCode').value));
 });
 $('#joinForm').addEventListener('submit', event => {
   event.preventDefault();
   runForm(event.currentTarget, $('#joinError'), joinInvite);
 });
-$('#finishRegistration').addEventListener('click', openBibi);
+$('#finishRegistration').addEventListener('click', openApp);
+
 async function signOut() {
   try {
-    await accountRequest('logout', {});
+    await request('logout', {});
+  } finally {
     location.reload();
-  } catch (_) {
-    toast('Не удалось выйти. Попробуй ещё раз.');
   }
 }
-$('#pairLogout').addEventListener('click', signOut);
-$('#inviteLogout').addEventListener('click', signOut);
-$('#signOutButton').addEventListener('click', signOut);
-$('#restartDemo').addEventListener('click', signOut);
-accountRequest('session').then(useSession).catch(() => showRegistrationStep('welcome'));
+['#pairLogout', '#inviteLogout', '#signOutButton'].forEach(selector => $(selector).addEventListener('click', signOut));
+$('#profileButton').addEventListener('click', () => toast(state.name ? `Аккаунт: ${state.name}` : 'Биби'));
 
-async function checkDeviceLink() {
-  if (workspace.inert || document.hidden) return;
-  try {
-    const session = await accountRequest('session');
-    if (!session.paired && !workspace.inert) location.reload();
-  } catch (_) {
-    // A brief network outage does not change the current link.
-  }
-}
-document.addEventListener('visibilitychange', checkDeviceLink);
-setInterval(checkDeviceLink, 15000);
+request('session').then(useSession).catch(() => showStep('welcome'));
+
+// Keep the open screen fresh while the page is visible.
 setInterval(() => {
-  if (workspace.inert || document.hidden) return;
-  const screen = $('.screen.active').dataset.screen;
-  if (screen === 'moments') loadMoments();
-  if (screen === 'home') loadTogether();
-  if (screen === 'device') updateConnection();
-}, 5000);
+  if (!app.inert && !document.hidden) refresh();
+}, 8000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !app.inert) refresh(); });

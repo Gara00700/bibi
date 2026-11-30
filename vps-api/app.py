@@ -41,6 +41,8 @@ DEVICE_SEEN = {}
 ONLINE_WINDOW = 45
 DEVICE_PATH = re.compile(r"/api/devices/([^/]+)/(.+)")
 VERSION = re.compile(r"[1-9][0-9]{0,19}")
+THUMB_SIDE = 116  # every 4th pixel of the 466 px photo
+THUMBS = {}       # version -> RGB565 bytes, a small cache for the album grid
 
 
 def album_versions() -> list[int]:
@@ -130,6 +132,27 @@ def couple_album(couple_id, include_scheduled=False):
     with ACCOUNTS.connect() as db:
         versions = couple.album(db, couple_id, int(time.time()), include_scheduled)
     return [version for version in versions if version in present]
+
+
+def thumbnail(version):
+    """Every fourth pixel of a photo: 116 x 116 RGB565 for the album grid."""
+    cached = THUMBS.get(version)
+    if cached:
+        return cached
+    source = (ALBUM_DIR / f"{version}.rgb565").read_bytes()
+    out = bytearray(THUMB_SIDE * THUMB_SIDE * 2)
+    view = memoryview(source)
+    for y in range(THUMB_SIDE):
+        row = (y * 4 + 2) * 466
+        line = view[row * 2:(row + 466) * 2]
+        start = y * THUMB_SIDE * 2
+        for x in range(THUMB_SIDE):
+            pixel = (x * 4 + 2) * 2
+            out[start + x * 2:start + x * 2 + 2] = line[pixel:pixel + 2]
+    if len(THUMBS) >= 96:
+        THUMBS.pop(next(iter(THUMBS)))
+    THUMBS[version] = bytes(out)
+    return THUMBS[version]
 
 
 def device_online(code):
@@ -255,13 +278,13 @@ class Handler(BaseHTTPRequestHandler):
                     "care": couple.care_summary(db, info["id"], day), "dates": couple.dates(db, info["id"]),
                     "togetherSince": info["together_since"],
                     "togetherDays": couple.together_days(info["together_since"], day)})
-        elif path.startswith("photo/"):
-            version = path.removeprefix("photo/")
+        elif path.startswith(("photo/", "thumb/")):
+            kind, _, version = path.partition("/")
             if not self.photo_visible(info["id"], version):
                 self.error(404, "no_photo")
                 return
-            self.finish_response(200, (ALBUM_DIR / f"{version}.rgb565").read_bytes(),
-                                 "application/x-bibi-rgb565")
+            body = thumbnail(version) if kind == "thumb" else (ALBUM_DIR / f"{version}.rgb565").read_bytes()
+            self.finish_response(200, body, "application/x-bibi-rgb565")
         else:
             self.error(404, "not_found")
 
