@@ -1,0 +1,129 @@
+// Desktop preview of BIBI's round screen. Renders scenes into raw RGB565
+// frames that build.py turns into PNG and GIF files.
+//
+//   bibi_sim <out-dir> [scene ...]
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <sys/stat.h>
+#include <vector>
+
+#include "lvgl.h"
+#include "pet.h"
+
+namespace {
+constexpr int side = 466;
+uint16_t framebuffer[side * side];
+uint32_t sim_ms = 1000;
+std::string out_dir;
+
+uint32_t tick() { return sim_ms; }
+
+void flush(lv_display_t *display, const lv_area_t *, uint8_t *) { lv_display_flush_ready(display); }
+
+void save(const std::string &scene, int index) {
+    const std::string folder = out_dir + "/" + scene;
+    mkdir(folder.c_str(), 0755);
+    char name[32];
+    std::snprintf(name, sizeof(name), "/%04d.rgb565", index);
+    FILE *file = std::fopen((folder + name).c_str(), "wb");
+    std::fwrite(framebuffer, sizeof(framebuffer), 1, file);
+    std::fclose(file);
+}
+
+// Runs the pet for `frames` frames of 40 ms, calling `step` before each frame.
+void run(const std::string &scene, int frames, const std::function<void(int)> &step) {
+    for (int i = 0; i < frames; ++i) {
+        step(i);
+        for (int sub = 0; sub < 2; ++sub) {
+            sim_ms += 20;
+            pet_update(sim_ms, 0);
+            lv_timer_handler();
+        }
+        lv_refr_now(nullptr);
+        save(scene, i);
+    }
+}
+
+void mood_scene(const char *name, PetMood mood, int frames = 75) {
+    pet_show(mood, 60000);
+    run(name, frames, [](int) {});
+}
+
+struct Scene {
+    const char *name;
+    std::function<void()> play;
+};
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: %s <out-dir> [scene ...]\n", argv[0]);
+        return 1;
+    }
+    out_dir = argv[1];
+    std::srand(4);
+    lv_init();
+    lv_tick_set_cb(tick);
+    lv_display_t *display = lv_display_create(side, side);
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(display, framebuffer, nullptr, sizeof(framebuffer), LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_flush_cb(display, flush);
+    lv_obj_t *screen = lv_screen_active();
+    lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+    lv_obj_set_scrollable(screen, false);
+    pet_init(screen);
+
+    const std::vector<Scene> scenes = {
+        {"idle", [] { pet_set_base(PetMood::idle); run("idle", 120, [](int) {}); }},
+        {"happy", [] { mood_scene("happy", PetMood::happy); }},
+        {"excited", [] { mood_scene("excited", PetMood::excited); }},
+        {"love", [] { mood_scene("love", PetMood::love); }},
+        {"sleepy", [] { mood_scene("sleepy", PetMood::sleepy); }},
+        {"sleeping", [] {
+            pet_show(PetMood::idle, 1);
+            run("sleeping", 90, [](int) {});  // warm up
+        }},
+        {"surprised", [] { mood_scene("surprised", PetMood::surprised); }},
+        {"dizzy", [] {
+            pet_show(PetMood::dizzy, 60000);
+            run("dizzy", 90, [](int i) { if (i % 12 == 0 && i < 40) pet_shake(100); });
+        }},
+        {"grumpy", [] { mood_scene("grumpy", PetMood::grumpy); }},
+        {"curious", [] { mood_scene("curious", PetMood::curious); }},
+        {"sad", [] { mood_scene("sad", PetMood::sad); }},
+        {"hot", [] { mood_scene("hot", PetMood::hot); }},
+        {"cold", [] { mood_scene("cold", PetMood::cold); }},
+        {"boop", [] { mood_scene("boop", PetMood::boop, 40); }},
+        {"lean", [] {
+            pet_show(PetMood::idle, 60000);
+            run("lean", 100, [](int i) { pet_lean(i < 50 ? 90 : -90, 30); });
+            pet_lean(0, 0);
+        }},
+    };
+    for (const auto &scene : scenes) {
+        bool wanted = argc == 2;
+        for (int i = 2; i < argc; ++i) wanted |= std::strcmp(argv[i], scene.name) == 0;
+        if (!wanted) continue;
+        if (std::strcmp(scene.name, "sleeping") == 0) {
+            pet_set_base(PetMood::idle);
+            for (int i = 0; i < 90; ++i) {
+                for (int sub = 0; sub < 2; ++sub) {
+                    sim_ms += 20;
+                    pet_update(sim_ms, 1000);
+                    lv_timer_handler();
+                }
+                lv_refr_now(nullptr);
+                save("sleeping", i);
+            }
+            continue;
+        }
+        scene.play();
+    }
+    return 0;
+}

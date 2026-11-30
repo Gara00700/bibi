@@ -19,7 +19,7 @@
 #include "nvs.h"
 #include "photo_sync.h"
 #include "bibi_wifi.h"
-#include "pixel_dog.h"
+#include "pet.h"
 #include "haptics.h"
 #include "bibi_ota.h"
 #include <atomic>
@@ -156,7 +156,20 @@ static void change_personality(int mood_delta, int energy_delta, int curiosity_d
     personality_dirty = true;
 }
 
+// The eye faces and the puppy share one emotion vocabulary.
+static PetMood pet_mood_for(const Expression *expression) {
+    if (expression == &happy) return PetMood::happy;
+    if (expression == &excited) return PetMood::excited;
+    if (expression == &sleepy) return PetMood::sleepy;
+    if (expression == &curious || expression == &alien) return PetMood::curious;
+    if (expression == &angry) return PetMood::grumpy;
+    if (expression == &surprised) return PetMood::surprised;
+    if (expression == &secret) return PetMood::love;
+    return PetMood::idle;
+}
+
 static void force_emotion(const Expression *expression, uint32_t duration_ms, int sound = -1) {
+    pet_show(pet_mood_for(expression), duration_ms);
     forced_expression = expression;
     forced_started = lv_tick_get();
     forced_until = forced_started + duration_ms;
@@ -482,7 +495,14 @@ static void animate_eyes(lv_timer_t *) {
         }
     }
     if (dog_visible) {
-        pixel_dog_update(now, pose == &sleepy, tracking_touch || pose == &happy || pose == &excited);
+        // Drowsiness first lowers the eyelids, then the closing blink shuts them.
+        const int sleep = idle_ms >= sleep_start_ms || waking_up ? LV_MAX(amount * 4 / 10, blink) : 0;
+        static const Expression *shown_moment = nullptr;
+        if (moment != shown_moment) {
+            shown_moment = moment;
+            if (moment && moment != &normal) pet_show(pet_mood_for(moment), moment_duration_ms);
+        }
+        pet_update(now, sleep);
         return;
     }
     const int x = ease_toward(shown_x, LV_CLAMP(-27, gaze_x + blend(0, pose->look_x, amount), 27));
@@ -593,6 +613,9 @@ static void bibi_touch(lv_event_t *event) {
         } else {
             last_tap_at = now;
             change_personality(1, 0, 1, -1);
+            lv_point_t point;
+            lv_indev_get_point(lv_indev_active(), &point);
+            if (dog_visible && pet_is_nose(point.x, point.y)) pet_show(PetMood::boop, 900);
             if (secret_step == 3 && now - secret_step_at < 3500) {
                 secret_step = 0;
                 change_personality(12, 4, 8, -12);
@@ -600,9 +623,13 @@ static void bibi_touch(lv_event_t *event) {
             }
         }
     }
-    if (!tracking_touch) return;
+    if (!tracking_touch) {
+        pet_release_look();
+        return;
+    }
     lv_point_t point;
     lv_indev_get_point(lv_indev_active(), &point);
+    pet_look(point.x, point.y);
     touch_x = (LV_CLAMP(0, point.x, LCD_H_RES - 1) - LCD_H_RES / 2) / 10;
     touch_y = (LV_CLAMP(0, point.y, LCD_V_RES - 1) - LCD_V_RES / 2) / 17;
 }
@@ -727,10 +754,18 @@ static void bmi160_tick(lv_timer_t *) {
     const int target_y = LV_CLAMP(-14, tilt_y / 950, 14);
     inertial_x += (target_x - inertial_x) / 4;
     inertial_y += (target_y - inertial_y) / 4;
+    pet_lean(inertial_x * 5, inertial_y * 7);
 
     if (jerk > 23000 && now - last_shake > 1700) {
         last_shake = now;
         angry_until = now + 1450;
+        // Shaken three times within 12 s, the puppy stops finding it funny.
+        static uint32_t shakes[2];
+        const bool too_much = shakes[0] && now - shakes[0] < 12000;
+        shakes[0] = shakes[1];
+        shakes[1] = now;
+        pet_shake(100);
+        pet_show(too_much ? PetMood::grumpy : PetMood::dizzy, too_much ? 4000 : 2400);
         change_personality(-4, -2, 0, 12);
         start_bibi_sound(SOUND_ANGRY);
         last_activity = now;
@@ -751,6 +786,7 @@ static void bmi160_tick(lv_timer_t *) {
         last_activity = now;
         change_personality(1, 1, 4, 0);
         force_emotion(&surprised, 1250, SOUND_SURPRISE);
+        pet_shake(35);
         if (screen_asleep) {
             screen_asleep = false;
             waking_up = true;
@@ -869,6 +905,9 @@ static void personality_tick(lv_timer_t *) {
         change_personality(screen_asleep ? 0 : -1, screen_asleep ? 2 : -1,
             screen_asleep ? 0 : 1, irritation > 0 ? -1 : 0);
     }
+    // Long-term personality decides the mood the puppy rests in.
+    pet_set_base(irritation > 60 ? PetMood::grumpy : mood < 30 ? PetMood::sad :
+                 energy < 22 ? PetMood::sleepy : PetMood::idle);
     if (personality_dirty && now - last_personality_save >= 120000) {
         save_personality();
         last_personality_save = now;
@@ -889,10 +928,12 @@ static void personality_tick(lv_timer_t *) {
     if (temperature >= 28.0) {
         change_personality(-2, -4, 0, 2);
         force_emotion(&sleepy, 1800, SOUND_SLEEP);
+        pet_show(PetMood::hot, 3000);
         last_environment_reaction = now;
     } else if (temperature <= 18.0) {
         change_personality(-1, -2, 1, 1);
         force_emotion(&surprised, 1500, SOUND_SURPRISE);
+        pet_show(PetMood::cold, 3000);
         last_environment_reaction = now;
     } else if (humidity >= 70.0) {
         change_personality(0, -1, 5, 0);
@@ -1223,7 +1264,7 @@ static void settings_action(lv_event_t *event) {
     }
     if (action == 102) {
         dog_visible = !dog_visible;
-        pixel_dog_set_visible(dog_visible);
+        pet_set_visible(dog_visible);
         return;
     }
     if (action == 103) {
@@ -1434,6 +1475,8 @@ bool bibi_couple_notify(const char *kind, int together) {
     set_brightness(255);
     start_awake_cycle(now);
     if (dog) force_emotion(&excited, 3800, SOUND_CURIOUS);
+    else if (std::strcmp(kind, "date") == 0) pet_show(PetMood::excited, 3600);
+    else pet_show(PetMood::love, 3600);
     lv_obj_align(couple_notice_title, LV_ALIGN_CENTER, heart ? 17 : 0, 0);
     lv_obj_set_hidden(couple_notice_icon, !heart);
     if (heart) {
@@ -1629,7 +1672,7 @@ void user_ui_init(void) {
         lv_obj_set_hidden(eye.smile, true);
     }
 
-    pixel_dog_init(screen);
+    pet_init(screen);
     couple_status_label = menu_label(screen, "", &bibi_font_16, 0xDCC7FC, 145);
     couple_envelope = menu_label(screen, LV_SYMBOL_ENVELOPE, &lv_font_montserrat_16, 0xF8ABD4, 145);
     lv_obj_align(couple_envelope, LV_ALIGN_CENTER, -65, 145);
