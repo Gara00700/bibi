@@ -3,6 +3,7 @@
 //
 //   bibi_sim <out-dir> [scene ...]
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include <sys/stat.h>
 #include <vector>
 
+#include "catch_game.h"
 #include "icons.h"
 #include "lvgl.h"
 #include "pet.h"
@@ -67,7 +69,8 @@ void mood_scene(const char *name, PetMood mood, int frames = 75) {
 // Shows one full-screen panel (or none) and renders a short clip.
 void panel_scene(const char *name, lv_obj_t *panel, int frames = 20) {
     for (lv_obj_t *other : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
-                            ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel})
+                            ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
+                            ui::status_panel, ui::games_panel})
         lv_obj_set_hidden(other, other != panel);
     if (panel) lv_obj_move_foreground(panel);
     run(name, frames, [](int) {});
@@ -102,6 +105,7 @@ int main(int argc, char **argv) {
     pet_init(screen);
     ui::build_home(screen);
     ui::build_panels(screen, "https://bibi.example/");
+    catch_game_init(screen);
     lv_obj_set_hidden(ui::battery_ring, true);  // shown only in the home scenes
     static const int healthy[5] = {82, 64, 71, 90, 100};
     ui::set_needs(healthy);
@@ -147,7 +151,8 @@ int main(int argc, char **argv) {
             lv_label_set_text(ui::volume_value, "65%");
             lv_label_set_text(ui::vibration_value, "Средне");
             for (lv_obj_t *other : {ui::reset_panel, ui::pairing_panel, ui::wifi_panel, ui::update_panel,
-                                    ui::welcome_panel, ui::care_panel, ui::memorial_panel})
+                                    ui::welcome_panel, ui::care_panel, ui::memorial_panel, ui::status_panel,
+                                    ui::games_panel})
                 lv_obj_set_hidden(other, true);
             lv_obj_set_hidden(ui::settings_panel, false);
             lv_obj_move_foreground(ui::settings_panel);
@@ -190,9 +195,11 @@ int main(int argc, char **argv) {
                 photo_reactions_init(photo, [](PhotoReaction) {}, [] {});
             }
             panel_scene("reactions", nullptr, 1);
+            lv_obj_set_hidden(photo, false);
             lv_obj_move_foreground(photo);
             photo_reactions_open();
             run("reactions", 12, [](int) {});
+            lv_obj_set_hidden(photo, true);
         }},
         {"notice-reaction", [] {
             pet_show(PetMood::love, 60000);
@@ -201,13 +208,33 @@ int main(int argc, char **argv) {
             ui::hide_notice();
         }},
         {"care", [] {
-            const int levels[5] = {34, 72, 18, 55, 38};
-            ui::set_care(levels, false, true);
-            lv_label_set_text(ui::care_age, "12 дней");
+            ui::set_care({{34, 72, 18, 55, 38}, false, true, true, true, 2, 50});
+            lv_label_set_text(ui::care_name, "Рыжик");
+            lv_label_set_text(ui::care_age, "Взрослый, 5 дней");
             lv_label_set_text(ui::care_status, "Болеет");
+            lv_obj_set_style_text_color(ui::care_status, lv_color_hex(ui::love), 0);
             panel_scene("care", ui::care_panel, 10);
-            const int calm[5] = {82, 64, 71, 90, 100};
-            ui::set_care(calm, false, false);
+            ui::set_care({{82, 64, 71, 90, 100}, false, true, false, false, 0, 0});
+        }},
+        {"status", [] {
+            ui::set_status({"Пятныш", "Взрослый, 6 дней", "10,4 кг", 62, 88, 75, 2, 3});
+            panel_scene("status", ui::status_panel, 10);
+        }},
+        {"games", [] { panel_scene("games", ui::games_panel, 10); }},
+        {"catch", [] {
+            panel_scene("catch", nullptr, 1);
+            catch_game_start(nullptr, nullptr);
+            run("catch", 120, [](int i) { catch_game_tilt(static_cast<int>(std::sin(i / 12.0) * 90)); });
+            catch_game_stop();
+        }},
+        {"guess", [] {
+            lv_label_set_text(ui::game_label, "2 : 1");
+            lv_obj_set_hidden(ui::game_label, false);
+            lv_obj_set_hidden(ui::game_arrows, false);
+            pet_show(PetMood::curious, 60000);
+            panel_scene("guess", nullptr, 20);
+            lv_obj_set_hidden(ui::game_label, true);
+            lv_obj_set_hidden(ui::game_arrows, true);
         }},
         {"needs", [] {
             const int levels[5] = {16, 58, 74, 40, 100};
@@ -265,6 +292,42 @@ int main(int argc, char **argv) {
             panel_scene("memorial", ui::memorial_panel, 10);
             pet_set_visible(true);
         }},
+        {"forms", [] {
+            static const char *const names[] = {"form-baby", "form-child", "form-teen-good", "form-teen-rough",
+                                                "form-golden", "form-spotty", "form-ginger", "form-choco",
+                                                "form-shaggy", "form-senior"};
+            for (int form = 0; form < 10; ++form) {
+                pet_set_form(form == 9 ? 6 : form);
+                pet_set_age(form < 2 ? PetAge::young : form == 9 ? PetAge::old : PetAge::grown);
+                pet_show(form == 9 ? PetMood::sleepy : PetMood::idle, 60000);
+                run(names[form], 12, [](int) {});
+            }
+            pet_set_form(6);
+            pet_set_age(PetAge::grown);
+        }},
+        {"poops", [] {
+            pet_set_poops(3);
+            pet_want(static_cast<int>(icons::Icon::broom));
+            mood_scene("poops", PetMood::sad, 20);
+            pet_set_poops(0);
+            pet_want(-1);
+        }},
+        {"naughty", [] {
+            pet_set_form(3);
+            pet_want(static_cast<int>(icons::Icon::exclaim));
+            mood_scene("naughty", PetMood::naughty, 30);
+            pet_want(-1);
+            pet_set_form(6);
+        }},
+        {"baby-eating", [] {
+            pet_set_form(0);
+            pet_set_age(PetAge::young);
+            pet_show(PetMood::eating, 60000);
+            pet_prop(PetProp::bowl, 3000);
+            run("baby-eating", 40, [](int) {});
+            pet_set_form(6);
+            pet_set_age(PetAge::grown);
+        }},
         {"lean", [] {
             pet_show(PetMood::idle, 60000);
             run("lean", 100, [](int i) { pet_lean(i < 50 ? 90 : -90, 30); });
@@ -273,6 +336,11 @@ int main(int argc, char **argv) {
     };
     for (const auto &scene : scenes) {
         bool wanted = argc == 2;
+        // Every scene starts on the home screen.
+        for (lv_obj_t *panel : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
+                                ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
+                                ui::status_panel, ui::games_panel})
+            lv_obj_set_hidden(panel, true);
         for (int i = 2; i < argc; ++i) wanted |= std::strcmp(argv[i], scene.name) == 0;
         if (!wanted) continue;
         if (std::strcmp(scene.name, "sleeping") == 0) {

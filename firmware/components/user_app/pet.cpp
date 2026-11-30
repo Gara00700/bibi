@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <cstdint>
 #include <cstring>
 #include <initializer_list>
 
@@ -12,26 +13,29 @@
 namespace {
 
 // ------------------------------------------------------------ geometry
-// Head-local coordinates refer to the top-left corner of pet_head (193x166).
+// Head-local coordinates are those of the painted adult head (193 x 166 at
+// scale 0.9). Smaller forms scale them by k: Pen does it for the face, and
+// layout() for the layers.
+constexpr float design_scale = 0.9f;
 constexpr int screen_side = 466;
-constexpr int head_x0 = 233 - 96;
-constexpr int head_y0 = 82;
-constexpr int head_w = 193;
-constexpr int head_h = 166;
-constexpr int ear_left_x = -7, ear_right_x = 121, ear_y = -27;
-constexpr int ear_pivot_x = 36, ear_pivot_y = 84;
-constexpr int body_x = head_x0 + 8, body_y = head_y0 + 135;
-constexpr int tail_x = head_x0 + 148, tail_y = head_y0 + 169;
-constexpr int tail_pivot_x = 14, tail_pivot_y = 85;
+constexpr int ground_y = 352;  // where the paws stand, the same for every size
 constexpr float eye_x = 36, eye_y = 77;
 constexpr float mouth_y = 116;
 constexpr float nose_y = 106;
 constexpr float tilt_pivot_x = 96, tilt_pivot_y = 140;
+
+// Pixel geometry of the current form, set by layout().
+float k = 1;
+int head_x0 = 233 - 96, head_y0 = 82, head_w = 193, head_h = 166;
+int ear_left_x = -7, ear_right_x = 121, ear_y = -27, ear_pivot_x = 36, ear_pivot_y = 84, ear_w = 72;
+int body_x = head_x0 + 8, body_y = head_y0 + 135, body_pivot_x = 88, body_pivot_y = 135;
+int tail_x = head_x0 + 148, tail_y = head_y0 + 169, tail_pivot_x = 14, tail_pivot_y = 85;
+int pivot_x = 96, pivot_y = 140;  // head tilt pivot
 // The head group is larger than the head so tilted and flopping ears are not
 // clipped; children sit at (group_pad_x, group_pad_y).
-constexpr int group_pad_x = 44, group_pad_y = 52;
+int group_pad_x = 44, group_pad_y = 52;
 // The effects layer covers the head with room above and to the sides.
-constexpr int fx_x = head_x0 - 70, fx_y = head_y0 - 72, fx_w = head_w + 140, fx_h = head_h + 120;
+int fx_x, fx_y, fx_w, fx_h;
 
 constexpr uint32_t eye_dark = 0x2A1C24;
 constexpr uint32_t eye_deep = 0x120A10;
@@ -83,8 +87,9 @@ constexpr Style styles[] = {
     /* bath      */ {Eyes::squeeze, Brows::none, Mouth::o, 40, 40, 60, 0, 0, 0, 0, Fx::bubbles},
     /* playing   */ {Eyes::sparkle, Brows::raised, Mouth::big_smile, 0, 0, 110, 32, 240, 0, 10, Fx::none},
     /* healed    */ {Eyes::happy, Brows::none, Mouth::smile, 16, 16, 140, 22, 420, 0, 0, Fx::heal},
+    /* naughty   */ {Eyes::half, Brows::angry, Mouth::wobbly, -4, 30, 0, 30, 260, 8, 0, Fx::none},
 };
-static_assert(sizeof(styles) / sizeof(styles[0]) == static_cast<int>(PetMood::healed) + 1,
+static_assert(sizeof(styles) / sizeof(styles[0]) == static_cast<int>(PetMood::naughty) + 1,
               "one style per mood");
 
 struct Spring {
@@ -106,7 +111,8 @@ constexpr int prop_x = 20, prop_y = 268, prop_w = 426, prop_h = 160;
 constexpr int bowl_cx = 233, bowl_rim_y = 350;
 // The thought bubble stays in one place on the screen (it does not follow the
 // head), so it only redraws when its icon changes.
-constexpr int want_cx = 350, want_cy = 96, want_w = 86, want_h = 70;
+int want_cx = 350, want_cy = 96;
+constexpr int want_w = 86, want_h = 70;
 constexpr int egg_w = 200, egg_h = 250;
 
 lv_obj_t *root;
@@ -124,6 +130,8 @@ PetProp prop = PetProp::none;
 uint32_t prop_started, prop_duration;
 int want_icon = -1;
 int dirt_level;
+PetAge pet_age = PetAge::grown;
+int poop_count;
 bool egg_mode;
 int egg_cracks;
 Spring egg_wobble;
@@ -174,17 +182,20 @@ struct Pen {
     lv_layer_t *layer;
     float ox, oy;      // screen position of the head origin
     float cos_t, sin_t;  // head tilt
+    float scale = 1;   // head-local units to pixels (k for the puppy, 1 for screen drawing)
 
     // Head-local point to screen, following the tilt.
     lv_point_precise_t at(float x, float y) const {
-        const float dx = x - tilt_pivot_x, dy = y - tilt_pivot_y;
-        return {static_cast<lv_value_precise_t>(ox + tilt_pivot_x + dx * cos_t - dy * sin_t),
-                static_cast<lv_value_precise_t>(oy + tilt_pivot_y + dx * sin_t + dy * cos_t)};
+        const float dx = (x - tilt_pivot_x) * scale, dy = (y - tilt_pivot_y) * scale;
+        return {static_cast<lv_value_precise_t>(ox + tilt_pivot_x * scale + dx * cos_t - dy * sin_t),
+                static_cast<lv_value_precise_t>(oy + tilt_pivot_y * scale + dx * sin_t + dy * cos_t)};
     }
 
     void ellipse(float cx, float cy, float w, float h, uint32_t color, lv_opa_t opa = LV_OPA_COVER,
                  uint32_t gradient_to = 0xFFFFFFFF) const {
         const auto c = at(cx, cy);
+        w *= scale;
+        h *= scale;
         lv_draw_rect_dsc_t rect;
         lv_draw_rect_dsc_init(&rect);
         rect.bg_color = lv_color_hex(color);
@@ -214,8 +225,8 @@ struct Pen {
         lv_draw_arc_dsc_t dsc;
         lv_draw_arc_dsc_init(&dsc);
         dsc.center = {static_cast<int32_t>(std::lround(c.x)), static_cast<int32_t>(std::lround(c.y))};
-        dsc.radius = static_cast<uint16_t>(std::lround(radius));
-        dsc.width = static_cast<uint16_t>(std::lround(width));
+        dsc.radius = static_cast<uint16_t>(std::lround(radius * scale));
+        dsc.width = static_cast<uint16_t>(std::fmax(1.0f, std::lround(width * scale)));
         dsc.start_angle = std::fmod(from + turn + 720.0f, 360.0f);
         dsc.end_angle = std::fmod(to + turn + 720.0f, 360.0f);
         dsc.rounded = rounded;
@@ -230,7 +241,7 @@ struct Pen {
         lv_draw_line_dsc_init(&dsc);
         dsc.p1 = at(x1, y1);
         dsc.p2 = at(x2, y2);
-        dsc.width = static_cast<int32_t>(std::lround(width));
+        dsc.width = static_cast<int32_t>(std::fmax(1.0f, std::lround(width * scale)));
         dsc.round_start = 1;
         dsc.round_end = 1;
         dsc.color = lv_color_hex(color);
@@ -322,6 +333,7 @@ void draw_eye(const Pen &pen, int side, Eyes eyes, float sleep) {
     float w = 24, h = 32;
     if (eyes == Eyes::big) { w = 28; h = 36; }
     if (eyes == Eyes::round) { w = 30; h = 30; }
+    if (pet_age == PetAge::young) { w *= 1.2f; h *= 1.18f; }  // big baby eyes
     if (eyes == Eyes::half) h = 32 * (1 - 0.55f * (1 - closed));
     h *= 1 - closed;
     if (h < 6) {
@@ -338,6 +350,17 @@ void draw_eye(const Pen &pen, int side, Eyes eyes, float sleep) {
 }
 
 void draw_brows(const Pen &pen, Brows brows) {
+    if (pet_age == PetAge::old) {
+        // Bushy grey brows and whiskers of an old dog, over any expression.
+        for (int side = -1; side <= 1; side += 2) {
+            const float cx = 96 + side * eye_x;
+            const float lift = brows == Brows::raised ? -5 : brows == Brows::sad ? 3 : 0;
+            pen.arc(cx, 64 + lift, 15, 6, 210, 330, 0xE8E2DA, LV_OPA_90);
+            for (int i = 0; i < 3; ++i)
+                pen.ellipse(96 + side * (30 + i * 7), 128 + i * 3, 3, 3, 0xD8D0C8, LV_OPA_80);
+        }
+        if (brows != Brows::angry) return;
+    }
     for (int side = -1; side <= 1; side += 2) {
         const float cx = 96 + side * eye_x + look_x * 4;
         const float s = static_cast<float>(side);
@@ -432,7 +455,7 @@ void draw_face(lv_event_t *event) {
     lv_obj_get_coords(face, &area);
     const float angle = tilt.x * 0.0174533f;
     Pen pen{lv_event_get_layer(event), static_cast<float>(area.x1), static_cast<float>(area.y1),
-            std::cos(angle), std::sin(angle)};
+            std::cos(angle), std::sin(angle), k};
     const Style &s = style();
     const float sleep = sleep_level / 1000.0f;
     Eyes eyes = s.eyes;
@@ -470,7 +493,7 @@ void draw_fx(lv_event_t *event) {
     lv_area_t area;
     lv_obj_get_coords(fx, &area);
     // Effects use head-local coordinates without tilt.
-    Pen pen{lv_event_get_layer(event), static_cast<float>(head_screen_x), static_cast<float>(head_screen_y), 1, 0};
+    Pen pen{lv_event_get_layer(event), static_cast<float>(head_screen_x), static_cast<float>(head_screen_y), 1, 0, k};
     const Style &s = style();
     for (const auto &p : particles) {
         if (p.life <= 0) continue;
@@ -503,7 +526,7 @@ void draw_fx(lv_event_t *event) {
     if (prop == PetProp::bone) {
         const float left = 1 - std::fmin(1.0f, (lv_tick_get() - prop_started) / static_cast<float>(prop_duration));
         const auto c = pen.at(96, 128);
-        icons::draw(pen.layer, icons::Icon::bone, c.x, c.y, 44 + 40 * left, 0);
+        icons::draw(pen.layer, icons::Icon::bone, c.x, c.y, (44 + 40 * left) * k, 0);
     }
     if (s.fx == Fx::stars) {
         for (int i = 0; i < 3; ++i) {
@@ -553,19 +576,25 @@ float prop_progress() {
 
 void draw_prop(lv_event_t *event) {
     Pen pen{lv_event_get_layer(event), 0, 0, 1, 0};
+    // Poops wait next to the puppy until somebody cleans them up.
+    static constexpr int16_t spots[4][2] = {{98, 376}, {368, 376}, {146, 406}, {320, 406}};
+    for (int i = 0; i < poop_count; ++i)
+        icons::draw(pen.layer, icons::Icon::poop, spots[i][0], spots[i][1], 46, 0);
     if (prop == PetProp::bowl) {
-        const float left = 1 - prop_progress();
+        // The bowl matches the puppy's size.
+        const float left = 1 - prop_progress(), s = 0.45f + 0.55f * k;
+        const float rim = bowl_rim_y + (1 - s) * 30;
         if (left > 0.02f) {
-            pen.ellipse(bowl_cx, bowl_rim_y - 2 - 8 * left, 40 + 50 * left, 12 + 24 * left, 0xC9824A);
+            pen.ellipse(bowl_cx, rim - (2 + 8 * left) * s, (40 + 50 * left) * s, (12 + 24 * left) * s, 0xC9824A);
             if (left > 0.3f) {
-                pen.ellipse(bowl_cx - 18, bowl_rim_y - 12 * left, 14, 11, 0xE3A266);
-                pen.ellipse(bowl_cx + 16, bowl_rim_y - 10 * left, 14, 11, 0xA9653A);
-                pen.ellipse(bowl_cx, bowl_rim_y - 22 * left, 13, 10, 0xDB9658);
+                pen.ellipse(bowl_cx - 18 * s, rim - 12 * left * s, 14 * s, 11 * s, 0xE3A266);
+                pen.ellipse(bowl_cx + 16 * s, rim - 10 * left * s, 14 * s, 11 * s, 0xA9653A);
+                pen.ellipse(bowl_cx, rim - 22 * left * s, 13 * s, 10 * s, 0xDB9658);
             }
         }
-        pen.arc(bowl_cx, bowl_rim_y, 54, 54, 0, 180, icons::food_color, LV_OPA_COVER, false);
-        pen.ellipse(bowl_cx, bowl_rim_y, 124, 16, 0xFFCF94);
-        pen.ellipse(bowl_cx + 22, bowl_rim_y + 22, 18, 10, 0xFFFFFF, LV_OPA_40);
+        pen.arc(bowl_cx, rim, 54 * s, 54 * s, 0, 180, icons::food_color, LV_OPA_COVER, false);
+        pen.ellipse(bowl_cx, rim, 124 * s, 16 * s, 0xFFCF94);
+        pen.ellipse(bowl_cx + 22 * s, rim + 22 * s, 18 * s, 10 * s, 0xFFFFFF, LV_OPA_40);
     } else if (prop == PetProp::ball) {
         const float t = (lv_tick_get() - prop_started) / 1000.0f;
         const float x = bowl_cx + std::sin(t * 2.4f) * 128;
@@ -707,37 +736,200 @@ void apply_mood(PetMood mood, uint32_t now) {
     if (mood == PetMood::curious) look_target_x = 0.7f;
 }
 
+// Ear positions follow the tilted head: their pivots turn around the tilt pivot.
+void place_ears(float angle) {
+    const int pivots[2][2] = {{ear_left_x + ear_pivot_x, ear_y + ear_pivot_y},
+                              {ear_right_x + ear_w - ear_pivot_x, ear_y + ear_pivot_y}};
+    for (int i = 0; i < 2; ++i) {
+        const float dx = pivots[i][0] - pivot_x, dy = pivots[i][1] - pivot_y;
+        const float px = pivot_x + dx * std::cos(angle) - dy * std::sin(angle);
+        const float py = pivot_y + dx * std::sin(angle) + dy * std::cos(angle);
+        lv_obj_set_pos(ear_images[i],
+                       group_pad_x + static_cast<int>(std::lround(px)) - (i ? ear_w - ear_pivot_x : ear_pivot_x),
+                       group_pad_y + static_cast<int>(std::lround(py)) - ear_pivot_y);
+    }
+}
+
+// ------------------------------------------------------------------- forms
+
+// LZ4 block decoder (the format lz4.block.compress writes). Returns the
+// number of bytes written, or 0 for broken data.
+size_t unpack(const uint8_t *src, size_t size, uint8_t *dst, size_t capacity) {
+    const uint8_t *in = src, *end = src + size;
+    uint8_t *out = dst, *out_end = dst + capacity;
+    while (in < end) {
+        const unsigned token = *in++;
+        size_t literals = token >> 4;
+        if (literals == 15) {
+            unsigned byte;
+            do {
+                if (in >= end) return 0;
+                byte = *in++;
+                literals += byte;
+            } while (byte == 255);
+        }
+        if (literals > static_cast<size_t>(end - in) || literals > static_cast<size_t>(out_end - out)) return 0;
+        std::memcpy(out, in, literals);
+        out += literals;
+        in += literals;
+        if (in >= end) break;  // the last sequence has no match
+        if (end - in < 2) return 0;
+        const size_t offset = in[0] | in[1] << 8;
+        in += 2;
+        if (!offset || offset > static_cast<size_t>(out - dst)) return 0;
+        size_t length = token & 15;
+        if (length == 15) {
+            unsigned byte;
+            do {
+                if (in >= end) return 0;
+                byte = *in++;
+                length += byte;
+            } while (byte == 255);
+        }
+        length += 4;
+        if (length > static_cast<size_t>(out_end - out)) return 0;
+        const uint8_t *match = out - offset;
+        while (length--) *out++ = *match++;  // may overlap, so byte by byte
+    }
+    return static_cast<size_t>(out - dst);
+}
+
+// Two sets of image descriptors: the new form is unpacked into the spare set
+// while LVGL still points at the shown one.
+struct Unpacked {
+    lv_image_dsc_t images[PET_LAYER_COUNT];
+    uint8_t *pixels[PET_LAYER_COUNT];
+};
+Unpacked unpacked[2];
+int shown_set = -1;
+int current_form = -1;
+
+bool unpack_form(int form, Unpacked &set) {
+    const pet_art_form_t &art = pet_art_forms[form];
+    for (int i = 0; i < PET_LAYER_COUNT; ++i) {
+        const pet_art_layer_t &layer = art.layers[i];
+        std::free(set.pixels[i]);
+        set.pixels[i] = static_cast<uint8_t *>(std::malloc(layer.raw_size));
+        if (!set.pixels[i] || unpack(layer.packed, layer.packed_size, set.pixels[i], layer.raw_size) != layer.raw_size)
+            return false;
+        lv_image_dsc_t &image = set.images[i];
+        std::memset(&image, 0, sizeof(image));
+        image.header.magic = LV_IMAGE_HEADER_MAGIC;
+        image.header.cf = LV_COLOR_FORMAT_RGB565A8;
+        image.header.w = layer.w;
+        image.header.h = layer.h;
+        image.header.stride = layer.w * 2;
+        image.data_size = layer.raw_size;
+        image.data = set.pixels[i];
+    }
+    return true;
+}
+
+int scaled(float value) { return static_cast<int>(std::lround(value * k)); }
+
+// Places every layer for the current form. Paws stay on the same ground line,
+// so a small puppy sits lower on the screen with room above it.
+void layout(const Unpacked &set) {
+    const pet_art_layer_t *art = pet_art_forms[current_form].layers;
+    head_w = art[PET_LAYER_HEAD].w;
+    head_h = art[PET_LAYER_HEAD].h;
+    ear_w = art[PET_LAYER_EAR_LEFT].w;
+    head_x0 = 233 - head_w / 2;
+    head_y0 = ground_y - scaled(135) - art[PET_LAYER_BODY].h;
+    ear_left_x = scaled(-7);
+    ear_right_x = scaled(121);
+    ear_y = scaled(-27);
+    ear_pivot_x = scaled(36);
+    ear_pivot_y = scaled(84);
+    body_x = head_x0 + scaled(8);
+    body_y = head_y0 + scaled(135);
+    body_pivot_x = scaled(88);
+    body_pivot_y = scaled(135);
+    tail_x = head_x0 + scaled(148);
+    tail_y = head_y0 + scaled(169);
+    tail_pivot_x = scaled(14);
+    tail_pivot_y = scaled(85);
+    pivot_x = scaled(tilt_pivot_x);
+    pivot_y = scaled(tilt_pivot_y);
+    group_pad_x = scaled(44) + 4;
+    group_pad_y = scaled(52) + 4;
+    fx_x = head_x0 - 70;
+    fx_y = LV_MAX(0, head_y0 - 72);
+    fx_w = head_w + 140;
+    fx_h = head_h + 120 + (head_y0 - 72 - fx_y);
+    want_cx = LV_MIN(head_x0 + head_w + 22, 360);
+    want_cy = LV_MAX(70, head_y0 + 14);
+
+    lv_image_set_src(tail_image, &set.images[PET_LAYER_TAIL]);
+    lv_image_set_src(body_image, &set.images[PET_LAYER_BODY]);
+    lv_image_set_src(ear_images[0], &set.images[PET_LAYER_EAR_LEFT]);
+    lv_image_set_src(ear_images[1], &set.images[PET_LAYER_EAR_RIGHT]);
+    lv_image_set_src(head_image, &set.images[PET_LAYER_HEAD]);
+    lv_image_set_pivot(tail_image, tail_pivot_x, tail_pivot_y);
+    lv_image_set_pivot(body_image, body_pivot_x, body_pivot_y);
+    lv_image_set_pivot(ear_images[0], ear_pivot_x, ear_pivot_y);
+    lv_image_set_pivot(ear_images[1], ear_w - ear_pivot_x, ear_pivot_y);
+    lv_image_set_pivot(head_image, pivot_x, pivot_y);
+    lv_obj_set_pos(tail_image, tail_x, tail_y + shown_hop);
+    lv_obj_set_pos(body_image, body_x, body_y + shown_hop);
+    lv_obj_set_size(head_group, head_w + 2 * group_pad_x, head_h + group_pad_y + scaled(24));
+    head_screen_x = head_x0 + shown_head_x;
+    head_screen_y = head_y0 + shown_head_y + shown_hop;
+    lv_obj_set_pos(head_group, head_screen_x - group_pad_x, head_screen_y - group_pad_y);
+    lv_obj_set_pos(head_image, group_pad_x, group_pad_y);
+    place_ears(shown_tilt * 0.0174533f);
+    lv_obj_set_pos(face, group_pad_x, group_pad_y);
+    lv_obj_set_size(face, head_w, head_h + scaled(20));
+    lv_obj_set_pos(fx, fx_x, fx_y);
+    lv_obj_set_size(fx, fx_w, fx_h);
+    lv_obj_set_pos(want_layer, want_cx - 56, want_cy - 50);
+    lv_obj_invalidate(root);
+}
+
 }  // namespace
+
+void pet_set_form(int form) {
+    if (!root || form < 0 || form >= PET_ART_FORM_COUNT || form == current_form) return;
+    const int spare = shown_set == 0 ? 1 : 0;
+    if (!unpack_form(form, unpacked[spare])) return;  // keep the old look when memory is short
+    current_form = form;
+    k = pet_art_forms[form].scale_milli / 1000.0f / design_scale;
+    layout(unpacked[spare]);
+    shown_set = spare;
+}
+
+void pet_set_age(PetAge age) {
+    if (age == pet_age) return;
+    pet_age = age;
+    if (face) lv_obj_invalidate(face);
+}
+
+void pet_set_poops(int poops) {
+    poops = LV_CLAMP(0, poops, 4);
+    if (poops == poop_count) return;
+    poop_count = poops;
+    if (prop_layer) lv_obj_invalidate(prop_layer);
+}
 
 void pet_init(lv_obj_t *parent) {
     root = plain(parent);
     lv_obj_set_size(root, screen_side, screen_side);
     lv_obj_center(root);
-    tail_image = picture(root, &pet_tail, tail_x, tail_y, tail_pivot_x, tail_pivot_y);
-    body_image = picture(root, &pet_body, body_x, body_y, 88, 135);
+    tail_image = picture(root, nullptr, 0, 0, 0, 0);
+    body_image = picture(root, nullptr, 0, 0, 0, 0);
     head_group = plain(root);
-    lv_obj_set_size(head_group, head_w + 2 * group_pad_x, head_h + group_pad_y + 24);
-    lv_obj_set_pos(head_group, head_x0 - group_pad_x, head_y0 - group_pad_y);
-    ear_images[0] = picture(head_group, &pet_ear_left, group_pad_x + ear_left_x, group_pad_y + ear_y,
-                            ear_pivot_x, ear_pivot_y);
-    ear_images[1] = picture(head_group, &pet_ear_right, group_pad_x + ear_right_x, group_pad_y + ear_y,
-                            72 - ear_pivot_x, ear_pivot_y);
-    head_image = picture(head_group, &pet_head, group_pad_x, group_pad_y, static_cast<int>(tilt_pivot_x),
-                         static_cast<int>(tilt_pivot_y));
+    ear_images[0] = picture(head_group, nullptr, 0, 0, 0, 0);
+    ear_images[1] = picture(head_group, nullptr, 0, 0, 0, 0);
+    head_image = picture(head_group, nullptr, 0, 0, 0, 0);
     face = plain(head_group);
-    lv_obj_set_pos(face, group_pad_x, group_pad_y);
-    lv_obj_set_size(face, head_w, head_h + 20);
     lv_obj_add_event_cb(face, draw_face, LV_EVENT_DRAW_MAIN, nullptr);
     fx = plain(root);
-    lv_obj_set_pos(fx, fx_x, fx_y);
-    lv_obj_set_size(fx, fx_w, fx_h);
     lv_obj_add_event_cb(fx, draw_fx, LV_EVENT_DRAW_MAIN, nullptr);
     prop_layer = plain(root);
     lv_obj_set_pos(prop_layer, prop_x, prop_y);
     lv_obj_set_size(prop_layer, prop_w, prop_h);
     lv_obj_add_event_cb(prop_layer, draw_prop, LV_EVENT_DRAW_MAIN, nullptr);
     want_layer = plain(root);
-    lv_obj_set_pos(want_layer, want_cx - 56, want_cy - 50);
     lv_obj_set_size(want_layer, 112, 100);
     lv_obj_add_event_cb(want_layer, draw_want, LV_EVENT_DRAW_MAIN, nullptr);
     lv_obj_set_hidden(want_layer, true);
@@ -748,6 +940,7 @@ void pet_init(lv_obj_t *parent) {
     lv_obj_set_hidden(egg_layer, true);
     ears[0].x = ears[1].x = styles[0].ear_left;
     tail_amp = styles[0].tail_amp;
+    pet_set_form(6);  // the ginger adult until the app says otherwise
 }
 
 void pet_set_visible(bool shown) {
@@ -768,7 +961,7 @@ PetMood pet_current_mood() { return shown_mood; }
 void pet_look(int screen_x, int screen_y) {
     touch_look = true;
     look_target_x = LV_CLAMP(-100, (screen_x - 233) * 100 / 160, 100) / 100.0f;
-    look_target_y = LV_CLAMP(-100, (screen_y - (head_y0 + 80)) * 100 / 160, 100) / 100.0f;
+    look_target_y = LV_CLAMP(-100, (screen_y - (head_y0 + static_cast<int>(80 * k))) * 100 / 160, 100) / 100.0f;
 }
 
 void pet_release_look() { touch_look = false; }
@@ -789,8 +982,10 @@ void pet_shake(int strength) {
 }
 
 bool pet_is_nose(int screen_x, int screen_y) {
-    const int dx = screen_x - (head_screen_x + 96), dy = screen_y - (head_screen_y + static_cast<int>(nose_y));
-    return visible && dx * dx + dy * dy <= 26 * 26;
+    const int dx = screen_x - (head_screen_x + static_cast<int>(96 * k));
+    const int dy = screen_y - (head_screen_y + static_cast<int>(nose_y * k));
+    const int r = static_cast<int>(26 * k) + 4;
+    return visible && !egg_mode && dx * dx + dy * dy <= r * r;
 }
 
 void pet_prop(PetProp shown, uint32_t duration_ms) {
@@ -933,7 +1128,8 @@ void pet_update(uint32_t now, int sleep) {
     }
     tail_amp += (s.tail_amp - tail_amp) * std::fmin(1.0f, dt * 4);
     if (s.tail_period) tail_period += (s.tail_period - tail_period) * std::fmin(1.0f, dt * 4);
-    tail_phase += dt * 6.2832f / (tail_period / 1000.0f);
+    // An old dog wags slower.
+    tail_phase += dt * 6.2832f / (tail_period / 1000.0f) * (pet_age == PetAge::old ? 0.6f : 1.0f);
     blush += (s.blush - blush) * std::fmin(1.0f, dt * 5);
     update_particles(dt);
 
@@ -962,16 +1158,7 @@ void pet_update(uint32_t now, int sleep) {
         lv_image_set_rotation(head_image, tilt_degrees * 10);
         // Ears ride on the tilted head: move their pivots around the tilt pivot.
         const float a = tilt_degrees * 0.0174533f;
-        const int pivots[2][2] = {{ear_left_x + ear_pivot_x, ear_y + ear_pivot_y},
-                                  {ear_right_x + 72 - ear_pivot_x, ear_y + ear_pivot_y}};
-        for (int i = 0; i < 2; ++i) {
-            const float dx = pivots[i][0] - tilt_pivot_x, dy = pivots[i][1] - tilt_pivot_y;
-            const float px = tilt_pivot_x + dx * std::cos(a) - dy * std::sin(a);
-            const float py = tilt_pivot_y + dx * std::sin(a) + dy * std::cos(a);
-            lv_obj_set_pos(ear_images[i],
-                           group_pad_x + static_cast<int>(std::lround(px)) - (i ? 72 - ear_pivot_x : ear_pivot_x),
-                           group_pad_y + static_cast<int>(std::lround(py)) - ear_pivot_y);
-        }
+        place_ears(a);
     }
     for (int i = 0; i < 2; ++i) {
         const int angle = steady((i ? ears[i].x : -ears[i].x) + shown_tilt, shown_ears[i], 1.5f);

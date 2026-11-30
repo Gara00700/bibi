@@ -1,5 +1,5 @@
 idf_component_register(
-  SRCS "user_app.cpp" "speaker_test.cpp" "photo_sync.cpp" "photo_reactions.cpp" "bibi_wifi.cpp" "pet.cpp" "tama.cpp" "icons.cpp" "pet_art.c" "reaction_art.c" "haptics.cpp"
+  SRCS "user_app.cpp" "speaker_test.cpp" "photo_sync.cpp" "photo_reactions.cpp" "bibi_wifi.cpp" "pet.cpp" "tama.cpp" "icons.cpp" "catch_game.cpp" "pet_art.c" "reaction_art.c" "haptics.cpp"
        "bibi_server.cpp" "bibi_ota.cpp" "ui.cpp"
        "bibi_font_16.c" "bibi_font_20.c" "bibi_font_26.c"
   PRIV_REQUIRES main lvgl_port_bsp i2c_bsp driver esp_codec_dev esp_driver_i2s

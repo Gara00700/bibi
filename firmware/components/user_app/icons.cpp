@@ -147,6 +147,48 @@ void heart(const Brush &b) {
     b.triangle(-0.33f, 0.0f, 0.33f, 0.0f, 0, 0.36f, health_color);
 }
 
+void poop(const Brush &b) {
+    // Three soft coils with a shine, and two little stink lines.
+    b.oval(0, 0.2f, 0.66f, 0.26f, 0x7A4A2C);
+    b.oval(0, 0.04f, 0.5f, 0.24f, 0x8B5634);
+    b.oval(0.02f, -0.11f, 0.32f, 0.2f, 0x9A6440);
+    b.oval(0.06f, -0.24f, 0.12f, 0.12f, 0x9A6440);
+    b.oval(-0.12f, 0.0f, 0.12f, 0.07f, 0xC08A60, LV_OPA_70);
+    b.ring(-0.3f, -0.36f, 0.08f, 0.035f, 0x9AC48A, 120, 300, LV_OPA_80);
+    b.ring(0.32f, -0.34f, 0.08f, 0.035f, 0x9AC48A, 240, 60, LV_OPA_80);
+}
+
+void broom(const Brush &b) {
+    b.line(0.3f, -0.38f, -0.06f, 0.06f, 0.07f, 0xC9935E);
+    b.triangle(-0.02f, 0.0f, -0.36f, 0.34f, 0.12f, 0.28f, 0xF3C969);
+    b.triangle(-0.02f, 0.0f, -0.24f, 0.4f, 0.2f, 0.2f, 0xE2B24F);
+    b.line(-0.1f, 0.08f, 0.06f, 0.06f, 0.06f, 0xB4532E);
+    for (int i = 0; i < 3; ++i)
+        b.oval(0.26f - i * 0.08f, 0.36f - i * 0.02f, 0.06f, 0.06f, 0xFFFFFF, LV_OPA_70);
+}
+
+void lamp(const Brush &b) {
+    b.oval(0, -0.08f, 0.5f, 0.5f, 0xFFE07A);
+    b.oval(-0.08f, -0.16f, 0.14f, 0.12f, 0xFFFFFF, LV_OPA_70);
+    b.oval(0, 0.22f, 0.24f, 0.18f, 0xB8B0A8, LV_OPA_COVER, 0.04f);
+    b.line(-0.1f, 0.2f, 0.1f, 0.2f, 0.03f, 0x8A827A);
+    b.line(-0.1f, 0.26f, 0.1f, 0.26f, 0.03f, 0x8A827A);
+}
+
+void exclaim(const Brush &b) {
+    b.oval(0, 0, 0.72f, 0.72f, 0xFF6B6B);
+    b.oval(0, -0.08f, 0.12f, 0.34f, 0xFFFFFF, LV_OPA_COVER, 0.06f);
+    b.oval(0, 0.2f, 0.12f, 0.12f, 0xFFFFFF);
+}
+
+void games(const Brush &b) {
+    b.oval(0, 0.02f, 0.8f, 0.46f, 0xB39DFF, LV_OPA_COVER, 0.22f);
+    b.oval(-0.24f, 0.02f, 0.2f, 0.06f, 0x3A2F66, LV_OPA_COVER, 0.03f);
+    b.oval(-0.24f, 0.02f, 0.06f, 0.2f, 0x3A2F66, LV_OPA_COVER, 0.03f);
+    b.oval(0.2f, -0.04f, 0.09f, 0.09f, 0xFF8A8A);
+    b.oval(0.3f, 0.07f, 0.09f, 0.09f, 0xFFE07A);
+}
+
 }  // namespace
 
 void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t behind, lv_opa_t opa) {
@@ -161,6 +203,11 @@ void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t
         case Icon::medicine: medicine(b); break;
         case Icon::egg: egg(b); break;
         case Icon::heart: heart(b); break;
+        case Icon::poop: poop(b); break;
+        case Icon::broom: broom(b); break;
+        case Icon::lamp: lamp(b); break;
+        case Icon::exclaim: exclaim(b); break;
+        case Icon::games: games(b); break;
     }
 }
 

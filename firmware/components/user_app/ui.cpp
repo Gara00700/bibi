@@ -13,6 +13,7 @@ lv_obj_t *notice, *notice_title, *notice_icon, *needs_layer, *care_hint;
 lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value;
 lv_obj_t *care_panel, *care_name, *care_age, *care_status;
 lv_obj_t *memorial_panel, *memorial_title, *memorial_text;
+lv_obj_t *status_panel, *games_panel, *game_label, *game_arrows;
 lv_obj_t *reset_panel, *reset_hint;
 lv_obj_t *pairing_panel, *pairing_steps, *pairing_title, *pairing_instruction, *pairing_qr_card, *pairing_qr,
     *pairing_code_label, *pairing_hint;
@@ -172,54 +173,66 @@ void settings_scrolled(lv_event_t *) { refresh_settings_rows(); }
 // ---------------------------------------------------------------- care
 
 int need_levels[5] = {100, 100, 100, 100, 100};
-bool care_asleep, care_sick;
+CareView care_view = {{100, 100, 100, 100, 100}, false, true, false, false, 0, 0};
 
 struct CareInfo {
     const char *title;
     icons::Icon icon;
-    int need;       // meter around the button, -1 for none
+    int need;       // meter around the button: a tama::Need, 5 for discipline, -1 for none
     uint32_t color;
 };
 constexpr CareInfo care_info[care_button_count] = {
     {"Еда", icons::Icon::bowl, 0, icons::food_color},
     {"Лакомство", icons::Icon::bone, -1, icons::food_color},
-    {"Игра", icons::Icon::ball, 1, icons::fun_color},
-    {"Сон", icons::Icon::moon, 2, icons::energy_color},
+    {"Игры", icons::Icon::games, 1, icons::fun_color},
+    {"Спать", icons::Icon::moon, 2, icons::energy_color},
     {"Лечить", icons::Icon::medicine, 4, icons::health_color},
     {"Мытьё", icons::Icon::bubbles, 3, icons::clean_color},
+    {"Уборка", icons::Icon::broom, -1, 0xF3C969},
+    {"Воспитать", icons::Icon::exclaim, 5, 0xFF8A8A},
 };
-constexpr int care_radius = 138;
-constexpr int care_size = 84;
+constexpr int care_radius = 150;
+constexpr int care_size = 70;
 lv_obj_t *care_buttons[care_button_count];
 lv_obj_t *care_labels[care_button_count];
 
 uint32_t meter_color(int level, uint32_t color) { return level < 20 ? danger : color; }
 
+// A button matters now: its icon is bright, otherwise faded.
+bool care_relevant(CareButton button) {
+    switch (button) {
+        case CareButton::heal: return care_view.sick;
+        case CareButton::flush: return care_view.poops > 0;
+        case CareButton::scold: return care_view.misbehaving;
+        case CareButton::light: return true;
+        default: return !care_view.asleep;
+    }
+}
+
 void draw_care_button(lv_event_t *event) {
     lv_obj_t *button = lv_event_get_current_target_obj(event);
     const int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(button)));
     const CareInfo &info = care_info[index];
+    const auto which = static_cast<CareButton>(index);
     lv_area_t area;
     lv_obj_get_coords(button, &area);
     const float cx = (area.x1 + area.x2 + 1) / 2.0f, cy = (area.y1 + area.y2 + 1) / 2.0f;
     auto *layer = lv_event_get_layer(event);
-    const bool heal = static_cast<CareButton>(index) == CareButton::heal;
-    const bool sleep = static_cast<CareButton>(index) == CareButton::sleep;
-    const bool off = heal && !care_sick;
-    if (info.need >= 0 && !off) {
+    const bool on = care_relevant(which);
+    if (info.need >= 0 && (which != CareButton::heal || care_view.sick)) {
         lv_draw_arc_dsc_t arc;
         lv_draw_arc_dsc_init(&arc);
         arc.center = {static_cast<int32_t>(cx), static_cast<int32_t>(cy)};
-        arc.radius = care_size / 2 + 7;
-        arc.width = 5;
+        arc.radius = care_size / 2 + 6;
+        arc.width = 4;
         arc.rounded = 1;
         arc.color = lv_color_hex(surface_high);
         arc.start_angle = 0;
         arc.end_angle = 360;
         lv_draw_arc(layer, &arc);
-        const int level = LV_CLAMP(0, need_levels[info.need], 100);
+        const int level = LV_CLAMP(0, info.need == 5 ? care_view.discipline : need_levels[info.need], 100);
         if (level > 0) {
-            arc.color = lv_color_hex(meter_color(level, info.color));
+            arc.color = lv_color_hex(info.need == 5 ? info.color : meter_color(level, info.color));
             arc.start_angle = 270;
             arc.end_angle = 270 + 360 * level / 100.0f;
             if (arc.end_angle >= 360) arc.end_angle -= 360;
@@ -227,39 +240,180 @@ void draw_care_button(lv_event_t *event) {
             lv_draw_arc(layer, &arc);
         }
     }
-    const icons::Icon icon = sleep && care_asleep ? icons::Icon::sun : info.icon;
-    icons::draw(layer, icon, cx, cy, 50, surface_high, off ? LV_OPA_30 : LV_OPA_COVER);
+    icons::Icon icon = info.icon;
+    if (which == CareButton::light) icon = care_view.asleep && !care_view.light_on ? icons::Icon::sun :
+                                           care_view.asleep ? icons::Icon::lamp : icons::Icon::moon;
+    icons::draw(layer, icon, cx, cy, 42, surface_high, on ? LV_OPA_COVER : LV_OPA_30);
+    if (which == CareButton::flush && care_view.poops > 0) {
+        // Poop count badge.
+        lv_draw_rect_dsc_t badge;
+        lv_draw_rect_dsc_init(&badge);
+        badge.bg_color = lv_color_hex(0x8B5634);
+        badge.radius = LV_RADIUS_CIRCLE;
+        const lv_area_t spot = {static_cast<int32_t>(cx + 14), static_cast<int32_t>(cy - 34),
+                                static_cast<int32_t>(cx + 35), static_cast<int32_t>(cy - 13)};
+        lv_draw_rect(layer, &badge, &spot);
+        lv_draw_label_dsc_t number;
+        lv_draw_label_dsc_init(&number);
+        char digits[4];
+        lv_snprintf(digits, sizeof(digits), "%d", care_view.poops);
+        number.text = digits;
+        number.text_local = 1;
+        number.font = &bibi_font_16;
+        number.color = lv_color_hex(text);
+        number.align = LV_TEXT_ALIGN_CENTER;
+        const lv_area_t box = {spot.x1, spot.y1 + 1, spot.x2, spot.y2};
+        lv_draw_label(layer, &number, &box);
+    }
+}
+
+void action_on(lv_obj_t *object, lv_event_code_t code, Action id) {
+    lv_obj_add_event_cb(object, on_click, code, reinterpret_cast<void *>(static_cast<intptr_t>(id)));
+}
+
+lv_obj_t *round_button(lv_obj_t *parent, int size, int x, int y, Action id) {
+    lv_obj_t *button = lv_button_create(parent);
+    lv_obj_remove_style_all(button);
+    lv_obj_set_size(button, size, size);
+    lv_obj_align(button, LV_ALIGN_CENTER, x, y);
+    lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(surface_high), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(0x3A2D26), LV_STATE_PRESSED);
+    action_on(button, LV_EVENT_CLICKED, id);
+    return button;
 }
 
 void build_care(lv_obj_t *screen) {
     care_panel = panel(screen);
-    lv_obj_add_event_cb(care_panel, on_click, LV_EVENT_CLICKED,
-                        reinterpret_cast<void *>(static_cast<intptr_t>(Action::care_close)));
+    action_on(care_panel, LV_EVENT_GESTURE_DOWN, Action::care_close);
     for (int i = 0; i < care_button_count; ++i) {
-        const float angle = (-90 + 60 * i) * 0.0174533f;
+        const float angle = (-90 + 45 * i) * 0.0174533f;
         const int x = static_cast<int>(std::lround(std::cos(angle) * care_radius));
         const int y = static_cast<int>(std::lround(std::sin(angle) * care_radius));
-        lv_obj_t *button = lv_button_create(care_panel);
-        lv_obj_remove_style_all(button);
-        lv_obj_set_size(button, care_size, care_size);
-        lv_obj_align(button, LV_ALIGN_CENTER, x, y - 10);
-        lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(button, lv_color_hex(surface_high), 0);
-        lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(button, lv_color_hex(0x3A2D26), LV_STATE_PRESSED);
+        lv_obj_t *button = round_button(care_panel, care_size, x, y - 8, care_action(static_cast<CareButton>(i)));
         lv_obj_set_user_data(button, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
         lv_obj_add_event_cb(button, draw_care_button, LV_EVENT_DRAW_POST, nullptr);
-        lv_obj_add_event_cb(button, on_click, LV_EVENT_CLICKED,
-                            reinterpret_cast<void *>(static_cast<intptr_t>(care_action(static_cast<CareButton>(i)))));
-        // Room around the meter ring, so the arc is not clipped.
+        // Room around the meter ring and badge, so they are not clipped.
         lv_obj_set_ext_draw_size(button, 10);
         care_buttons[i] = button;
         care_labels[i] = label(care_panel, care_info[i].title, &bibi_font_16, muted, 0);
-        lv_obj_align(care_labels[i], LV_ALIGN_CENTER, x, y + care_size / 2 + 6);
+        lv_obj_align(care_labels[i], LV_ALIGN_CENTER, x, y + care_size / 2 + 4);
     }
-    care_name = label(care_panel, "Биби", &bibi_font_26, text, -22);
-    care_age = label(care_panel, "", &bibi_font_16, muted, 8);
-    care_status = label(care_panel, "", &bibi_font_16, good, 32);
+    // The middle opens the status screen.
+    lv_obj_t *middle = lv_button_create(care_panel);
+    lv_obj_remove_style_all(middle);
+    lv_obj_set_size(middle, 170, 130);
+    lv_obj_align(middle, LV_ALIGN_CENTER, 0, -4);
+    lv_obj_set_style_radius(middle, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(middle, lv_color_hex(surface), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(middle, LV_OPA_COVER, LV_STATE_PRESSED);
+    action_on(middle, LV_EVENT_CLICKED, Action::status_open);
+    care_name = label(middle, "Биби", &bibi_font_26, text, -30);
+    care_age = label(middle, "", &bibi_font_16, muted, 0);
+    care_status = label(middle, "", &bibi_font_16, good, 24);
+    label(middle, "Статус", &bibi_font_16, 0x6E625A, 50);
+}
+
+// ------------------------------------------------------------------ status
+
+int status_food, status_fun, status_discipline;
+
+void draw_meter(lv_event_t *event) {
+    lv_obj_t *object = lv_event_get_current_target_obj(event);
+    const int kind = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(object)));
+    const int value = kind == 0 ? status_food : kind == 1 ? status_fun : status_discipline;
+    const int filled = value <= 0 ? 0 : (value + 24) / 25;  // any food at all shows one heart
+    lv_area_t area;
+    lv_obj_get_coords(object, &area);
+    auto *layer = lv_event_get_layer(event);
+    for (int i = 0; i < 4; ++i) {
+        const float cx = area.x1 + 15 + i * 34, cy = (area.y1 + area.y2) / 2.0f;
+        if (kind < 2) {
+            if (i < filled) icons::draw(layer, icons::Icon::heart, cx, cy, 30, background);
+            else icons::draw(layer, icons::Icon::heart, cx, cy, 30, background, 40);
+        } else {
+            lv_draw_rect_dsc_t bar;
+            lv_draw_rect_dsc_init(&bar);
+            bar.bg_color = lv_color_hex(i < filled ? 0xFF8A8A : surface_high);
+            bar.radius = 4;
+            const lv_area_t box = {static_cast<int32_t>(cx - 13), static_cast<int32_t>(cy - 6),
+                                   static_cast<int32_t>(cx + 13), static_cast<int32_t>(cy + 6)};
+            lv_draw_rect(layer, &bar, &box);
+        }
+    }
+}
+
+lv_obj_t *status_name, *status_age, *status_weight, *status_generation, *status_mistakes;
+lv_obj_t *status_meters[3];
+
+lv_obj_t *status_row(const char *key, int y) {
+    lv_obj_t *name = label(status_panel, key, &bibi_font_16, muted, y);
+    lv_obj_set_width(name, 150);
+    lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align(name, LV_ALIGN_CENTER, -82, y);
+    return name;
+}
+
+lv_obj_t *status_value(int y) {
+    lv_obj_t *value = label(status_panel, "", &bibi_font_16, text, y);
+    lv_obj_set_width(value, 150);
+    lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_align(value, LV_ALIGN_CENTER, 86, y);
+    return value;
+}
+
+void build_status(lv_obj_t *screen) {
+    status_panel = panel(screen);
+    action_on(status_panel, LV_EVENT_CLICKED, Action::status_close);
+    status_name = label(status_panel, "", &bibi_font_26, text, -156);
+    status_age = label(status_panel, "", &bibi_font_16, muted, -122);
+    const char *const keys[] = {"Сытость", "Счастье", "Дисциплина"};
+    for (int i = 0; i < 3; ++i) {
+        const int y = -76 + i * 40;
+        status_row(keys[i], y);
+        lv_obj_t *meter = box(status_panel);
+        lv_obj_set_size(meter, 140, 32);
+        lv_obj_align(meter, LV_ALIGN_CENTER, 82, y);
+        lv_obj_set_user_data(meter, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+        lv_obj_add_event_cb(meter, draw_meter, LV_EVENT_DRAW_MAIN, nullptr);
+        status_meters[i] = meter;
+    }
+    status_row("Вес", 44);
+    status_weight = status_value(44);
+    status_row("Поколение", 80);
+    status_generation = status_value(80);
+    status_row("Ошибки ухода", 116);
+    status_mistakes = status_value(116);
+    label(status_panel, "Коснись — назад", &bibi_font_16, 0x6E625A, 176);
+}
+
+// ------------------------------------------------------------------- games
+
+void build_games(lv_obj_t *screen) {
+    games_panel = panel(screen);
+    action_on(games_panel, LV_EVENT_CLICKED, Action::games_close);
+    label(games_panel, "Во что играем?", &bibi_font_26, text, -128);
+    struct Game { const char *name, *hint; icons::Icon icon; int x; Action id; };
+    const Game games[] = {{"Угадайка", "Куда он повернётся?", icons::Icon::ball, -84, Action::game_guess},
+                          {"Ловля", "Лови косточки наклоном", icons::Icon::bone, 84, Action::game_catch}};
+    for (const Game &game : games) {
+        lv_obj_t *button = round_button(games_panel, 120, game.x, -8, game.id);
+        lv_obj_set_user_data(button, reinterpret_cast<void *>(static_cast<intptr_t>(game.icon)));
+        lv_obj_add_event_cb(button, [](lv_event_t *event) {
+            lv_obj_t *target = lv_event_get_current_target_obj(event);
+            lv_area_t area;
+            lv_obj_get_coords(target, &area);
+            icons::draw(lv_event_get_layer(event),
+                        static_cast<icons::Icon>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(target))),
+                        (area.x1 + area.x2 + 1) / 2.0f, (area.y1 + area.y2 + 1) / 2.0f, 70, surface_high);
+        }, LV_EVENT_DRAW_POST, nullptr);
+        label(games_panel, game.name, &bibi_font_20, text, 0);
+        lv_obj_align(lv_obj_get_child(games_panel, -1), LV_ALIGN_CENTER, game.x, 72);
+        lv_obj_t *hint = label(games_panel, game.hint, &bibi_font_16, muted, 0);
+        lv_obj_set_width(hint, 140);
+        lv_obj_align(hint, LV_ALIGN_CENTER, game.x, 112);
+    }
 }
 
 // The needs ring on the home screen: two short arcs on each side.
@@ -364,6 +518,12 @@ void build_home(lv_obj_t *screen) {
     lv_obj_add_event_cb(needs_layer, draw_needs, LV_EVENT_DRAW_MAIN, nullptr);
     care_hint = symbol(screen, LV_SYMBOL_UP, &lv_font_montserrat_16, muted);
     lv_obj_align(care_hint, LV_ALIGN_CENTER, 0, 200);
+    game_label = label(screen, "", &bibi_font_26, text, -190);
+    lv_obj_set_hidden(game_label, true);
+    game_arrows = label(screen, LV_SYMBOL_LEFT "                              " LV_SYMBOL_RIGHT,
+                        &lv_font_montserrat_26, accent, 20);
+    lv_obj_set_style_max_width(game_arrows, 440, 0);
+    lv_obj_set_hidden(game_arrows, true);
 
     couple_pill = box(screen);
     lv_obj_set_size(couple_pill, LV_SIZE_CONTENT, 40);
@@ -432,6 +592,8 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     label(settings_panel, "PWR — назад", &bibi_font_16, muted, 192);
 
     build_care(screen);
+    build_status(screen);
+    build_games(screen);
     build_memorial(screen);
 
     // Unpairing.
@@ -584,15 +746,28 @@ void set_needs(const int levels[5]) {
         for (lv_obj_t *button : care_buttons) lv_obj_invalidate(button);
 }
 
-void set_care(const int levels[5], bool asleep, bool sick) {
-    for (int i = 0; i < 5; ++i) need_levels[i] = levels[i];
-    care_asleep = asleep;
-    care_sick = sick;
-    lv_label_set_text(care_labels[static_cast<int>(CareButton::sleep)], asleep ? "Разбудить" : "Сон");
-    lv_obj_set_style_text_color(care_labels[static_cast<int>(CareButton::heal)],
-                                lv_color_hex(sick ? love : 0x4A403A), 0);
+void set_care(const CareView &view) {
+    care_view = view;
+    for (int i = 0; i < 5; ++i) need_levels[i] = view.levels[i];
+    lv_label_set_text(care_labels[static_cast<int>(CareButton::light)],
+                      !view.asleep ? "Спать" : view.light_on ? "Выкл. свет" : "Разбудить");
+    for (int i = 0; i < care_button_count; ++i)
+        lv_obj_set_style_text_color(care_labels[i],
+                                    lv_color_hex(care_relevant(static_cast<CareButton>(i)) ? muted : 0x4A403A), 0);
     for (lv_obj_t *button : care_buttons) lv_obj_invalidate(button);
     if (needs_layer) lv_obj_invalidate(needs_layer);
+}
+
+void set_status(const StatusView &view) {
+    lv_label_set_text(status_name, view.name);
+    lv_label_set_text(status_age, view.age);
+    lv_label_set_text(status_weight, view.weight);
+    lv_label_set_text_fmt(status_generation, "%d", view.generation);
+    lv_label_set_text_fmt(status_mistakes, "%d", view.mistakes);
+    status_food = view.food;
+    status_fun = view.fun;
+    status_discipline = view.discipline;
+    for (lv_obj_t *meter : status_meters) lv_obj_invalidate(meter);
 }
 
 void refresh_settings_rows() {

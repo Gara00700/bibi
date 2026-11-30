@@ -23,6 +23,7 @@
 #include "tama.h"
 #include "icons.h"
 #include "esp_timer.h"
+#include "catch_game.h"
 #include "ui.h"
 #include <ctime>
 #include "haptics.h"
@@ -107,8 +108,23 @@ static tama::State tama_state;
 static int64_t clock_base;   // wall time at boot, used until SNTP knows the time
 static uint32_t last_tama_save;
 static int egg_taps;
-static bool care_open;
+static bool care_open;     // the care screen
+static bool status_open;   // the status screen
+static bool games_open;    // the game picker
 static bool alarmed[tama::need_count];
+
+// "Угадайка": five rounds of guessing which way the puppy will look.
+struct GuessGame {
+    bool active;
+    bool waiting;   // for the player's tap
+    int round;
+    int wins;
+    uint32_t next_at;
+};
+static GuessGame guess;
+
+// Any pet screen or game that covers the puppy.
+static bool pet_panel_open() { return care_open || status_open || games_open || catch_game_running(); }
 static lv_timer_t *couple_notice_timer;
 static void tama_refresh();
 
@@ -285,15 +301,16 @@ static constexpr gpio_num_t settings_key = GPIO_NUM_17; // PWR sense; GPIO18 hol
 bool bibi_ui_resting() { return ui_resting.load(); }
 
 static uint8_t awake_brightness() {
-    // A sleeping puppy keeps a night light on.
-    return pet_sleeping() ? 110 : 255;
+    // A sleeping puppy dims the screen; with the light off it is nearly dark.
+    if (!pet_sleeping()) return 255;
+    return tama_state.light_on ? 170 : 35;
 }
 
 static void animate_pet(lv_timer_t *) {
     ui_resting = screen_asleep && !photo_sync_is_open() && !settings_open && !pairing_open &&
-                 !wifi_setup_open && !wifi_startup_wait && !reset_open && !update_open && !care_open;
+                 !wifi_setup_open && !wifi_startup_wait && !reset_open && !update_open && !pet_panel_open();
     if (photo_sync_is_open() || settings_open || pairing_open || wifi_setup_open || wifi_startup_wait ||
-        update_open || care_open) return;
+        update_open || pet_panel_open()) return;
     const uint32_t now = lv_tick_get();
     if (screen_asleep) return;
     const uint32_t idle_ms = tracking_touch ? 0 : now - last_activity;
@@ -322,7 +339,7 @@ static void animate_pet(lv_timer_t *) {
         waking_up = progress < 1000;
     } else {
         set_brightness(awake_brightness());
-        if (static_cast<int32_t>(shake_until - now) <= 0) update_moment(now, idle_ms);
+        if (static_cast<int32_t>(shake_until - now) <= 0 && !guess.active) update_moment(now, idle_ms);
     }
     if (pet_sleeping()) sleep = 1000;
     pet_update(now, sleep);
@@ -332,6 +349,8 @@ void start_speaker_test();
 
 static void open_care();
 static void hatch_egg();
+static void guess_tap(int x);
+static void end_guess(bool counted);
 
 static void bibi_touch(lv_event_t *event) {
     if (update_open) {
@@ -345,7 +364,7 @@ static void bibi_touch(lv_event_t *event) {
     const auto code = lv_event_get_code(event);
     if (code == LV_EVENT_GESTURE_UP) {
         // Swipe up opens the care screen.
-        if (!screen_asleep && pet_alive()) {
+        if (!screen_asleep && pet_alive() && !guess.active) {
             gesture_used = true;
             open_care();
         }
@@ -376,6 +395,14 @@ static void bibi_touch(lv_event_t *event) {
         if (tama_state.phase == tama::Phase::egg) say("Постучи по яйцу");
     }
     if (tama_state.phase == tama::Phase::dead) return;  // the memorial screen has its own button
+    if (guess.active) {
+        if (code == LV_EVENT_RELEASED) {
+            lv_point_t point;
+            lv_indev_get_point(lv_indev_active(), &point);
+            guess_tap(point.x);
+        }
+        return;
+    }
 
     if (code == LV_EVENT_PRESSING && !hold_handled && !gesture_used && now - touch_pressed_at >= 850 &&
         pet_alive()) {
@@ -499,7 +526,7 @@ static void bmi160_tick(lv_timer_t *) {
     if (photo_sync_is_open() || wifi_setup_open || wifi_startup_wait || pairing_open || photo_pairing_locked()) return;
     const uint32_t now = lv_tick_get();
     // A sleeping puppy or an egg does not react to being moved.
-    const bool reacts = pet_alive() && !tama_state.asleep && !care_open && !settings_open;
+    const bool reacts = pet_alive() && !tama_state.asleep && !pet_panel_open() && !settings_open;
     if (!bmi160_ok || !bmi160_device) {
         static uint32_t last_retry = 0;
         if (now - last_retry >= 2000) {
@@ -538,8 +565,15 @@ static void bmi160_tick(lv_timer_t *) {
     inertial_x += (target_x - inertial_x) / 4;
     inertial_y += (target_y - inertial_y) / 4;
     pet_lean(inertial_x * 5, inertial_y * 7);
+    if (catch_game_running()) {
+        // The tilt steers the bowl; nothing else reacts meanwhile.
+        catch_game_tilt(LV_CLAMP(-100, -tilt_x * 100 / 7000, 100));
+        last_activity = now;
+        return;
+    }
+    if (guess.active) return;
 
-    if (jerk > 23000 && now - last_shake > 1700 && tama_state.phase != tama::Phase::dead && !care_open &&
+    if (jerk > 23000 && now - last_shake > 1700 && tama_state.phase != tama::Phase::dead && !pet_panel_open() &&
         !settings_open) {
         last_shake = now;
         shake_until = now + 1450;
@@ -685,10 +719,15 @@ static void tama_levels(int levels[tama::need_count]) {
     for (int i = 0; i < tama::need_count; ++i) levels[i] = static_cast<int>(std::lround(tama_state.need[i]));
 }
 
+static const char *const form_names[tama::form_count] = {
+    "Малыш", "Щенок", "Подросток", "Хулиган", "Золотце", "Пятныш", "Рыжик", "Шоколадка", "Лохматик"};
+static const char *const stage_names[] = {"Малыш", "Ребёнок", "Подросток", "Взрослый", "Старичок"};
+
 static PetMood base_mood_for_needs() {
+    if (tama_state.misbehaving) return PetMood::naughty;
     if (tama_state.asleep) return PetMood::sleepy;
     tama::Need need;
-    if (!tama::most_wanted(tama_state, need)) return PetMood::idle;
+    if (!tama::most_wanted(tama_state, need)) return tama_state.poops >= 3 ? PetMood::sad : PetMood::idle;
     switch (need) {
         case tama::Need::health: return PetMood::sick;
         case tama::Need::food: return PetMood::hungry;
@@ -699,27 +738,38 @@ static PetMood base_mood_for_needs() {
     return PetMood::idle;
 }
 
+// What the thought bubble asks for, most urgent first.
 static int want_icon_for_needs() {
+    using icons::Icon;
+    if (tama::sick(tama_state)) return static_cast<int>(Icon::medicine);
+    if (tama_state.misbehaving) return static_cast<int>(Icon::exclaim);
+    if (tama_state.asleep) return tama_state.light_on ? static_cast<int>(Icon::lamp) : -1;
     tama::Need need;
-    if (!tama::most_wanted(tama_state, need)) return -1;
-    switch (need) {
-        case tama::Need::health: return static_cast<int>(icons::Icon::medicine);
-        case tama::Need::food: return static_cast<int>(icons::Icon::bowl);
-        case tama::Need::fun: return static_cast<int>(icons::Icon::ball);
-        case tama::Need::energy: return static_cast<int>(icons::Icon::moon);
-        case tama::Need::clean: return static_cast<int>(icons::Icon::bubbles);
+    if (tama::most_wanted(tama_state, need)) {
+        switch (need) {
+            case tama::Need::food: return static_cast<int>(Icon::bowl);
+            case tama::Need::fun: return static_cast<int>(Icon::games);
+            case tama::Need::energy: return static_cast<int>(Icon::moon);
+            case tama::Need::clean: return static_cast<int>(Icon::bubbles);
+            case tama::Need::health: return static_cast<int>(Icon::medicine);
+        }
     }
-    return -1;
+    return tama_state.poops >= 2 ? static_cast<int>(Icon::broom) : -1;
 }
 
 static void show_memorial() {
     const int days = tama::age_days(tama_state, wall_now());
-    static const char *const causes[] = {"еды", "внимания", "сна", "чистоты", "здоровья"};
-    char text[96];
-    if (days == 0) std::snprintf(text, sizeof(text), "Прожил меньше дня. Ему не хватило %s.",
-                                 causes[static_cast<int>(tama_state.cause)]);
-    else std::snprintf(text, sizeof(text), "Прожил %d %s. Ему не хватило %s.", days, days_word(days),
-                       causes[static_cast<int>(tama_state.cause)]);
+    char text[128];
+    if (tama_state.death == tama::Death::old_age) {
+        std::snprintf(text, sizeof(text), "Прожил долгую жизнь: %d %s.\nПоколение %d", days, days_word(days),
+                      tama_state.generation);
+    } else {
+        const char *cause = tama_state.death == tama::Death::hunger ? "еды" :
+                            tama_state.death == tama::Death::sadness ? "внимания" :
+                            tama_state.death == tama::Death::dirt ? "чистоты" : "лечения";
+        if (days == 0) std::snprintf(text, sizeof(text), "Прожил меньше дня. Ему не хватило %s.", cause);
+        else std::snprintf(text, sizeof(text), "Прожил %d %s. Ему не хватило %s.", days, days_word(days), cause);
+    }
     // Called every second while the memorial shows; unchanged text is not redrawn.
     if (std::strcmp(lv_label_get_text(ui::memorial_text), text) == 0) return;
     lv_label_set_text(ui::memorial_title, "Биби на радуге");
@@ -734,82 +784,259 @@ static void tama_refresh() {
     pet_set_egg(egg, LV_MIN(4, egg_taps));
     lv_obj_set_hidden(ui::memorial_panel, !dead);
     lv_obj_set_hidden(ui::needs_layer, !pet_alive());
-    lv_obj_set_hidden(ui::care_hint, !pet_alive());
+    lv_obj_set_hidden(ui::care_hint, !pet_alive() || guess.active);
     if (dead) show_memorial();
     if (!pet_alive()) {
         pet_want(-1);
+        pet_set_poops(0);
         return;
     }
+    pet_set_form(static_cast<int>(tama_state.form));
+    pet_set_age(tama_state.stage <= tama::Stage::child ? PetAge::young :
+                tama_state.stage == tama::Stage::senior ? PetAge::old : PetAge::grown);
     int levels[tama::need_count];
     tama_levels(levels);
     ui::set_needs(levels);
-    pet_set_base(base_mood_for_needs());
-    pet_want(tama_state.asleep ? -1 : want_icon_for_needs());
+    pet_set_poops(tama_state.poops);
+    if (!guess.active) {
+        pet_set_base(base_mood_for_needs());
+        pet_want(want_icon_for_needs());
+    }
     // Mud shows up once the puppy is less than 60 % clean.
     pet_set_dirt(LV_CLAMP(0, (60 - levels[static_cast<int>(tama::Need::clean)]) * 100 / 60, 100));
 }
 
-static void refresh_care_panel() {
-    int levels[tama::need_count];
-    tama_levels(levels);
-    ui::set_care(levels, tama_state.asleep, tama::sick(tama_state));
+static void age_text(char *text, size_t size) {
     const int days = tama::age_days(tama_state, wall_now());
-    if (days == 0) lv_label_set_text(ui::care_age, "Первый день");
-    else lv_label_set_text_fmt(ui::care_age, "%d %s", days, days_word(days));
+    const char *stage = stage_names[static_cast<int>(tama_state.stage)];
+    if (days == 0) std::snprintf(text, size, "%s, первый день", stage);
+    else std::snprintf(text, size, "%s, %d %s", stage, days, days_word(days));
+}
+
+static void refresh_care_panel() {
+    ui::CareView view = {};
+    tama_levels(view.levels);
+    view.asleep = tama_state.asleep;
+    view.light_on = tama_state.light_on;
+    view.sick = tama::sick(tama_state);
+    view.misbehaving = tama_state.misbehaving;
+    view.poops = tama_state.poops;
+    view.discipline = static_cast<int>(tama_state.discipline);
+    ui::set_care(view);
+    lv_label_set_text(ui::care_name, form_names[static_cast<int>(tama_state.form)]);
+    char age[48];
+    age_text(age, sizeof(age));
+    lv_label_set_text(ui::care_age, age);
     tama::Need need;
     const char *status = "Всё хорошо";
     uint32_t color = ui::good;
-    if (tama_state.asleep) {
-        status = "Спит";
-        color = ui::muted;
+    if (tama::sick(tama_state)) {
+        status = "Болеет";
+        color = ui::love;
+    } else if (tama_state.misbehaving) {
+        status = "Капризничает";
+        color = ui::accent;
+    } else if (tama_state.asleep) {
+        status = tama_state.light_on ? "Спит при свете" : "Спит";
+        color = tama_state.light_on ? ui::accent : ui::muted;
     } else if (tama::most_wanted(tama_state, need)) {
         static const char *const wants[] = {"Хочет есть", "Скучает", "Устал", "Хочет помыться", "Болеет"};
         status = wants[static_cast<int>(need)];
-        color = need == tama::Need::health ? ui::love : ui::accent;
+        color = ui::accent;
+    } else if (tama_state.poops) {
+        status = "Надо убрать";
+        color = ui::accent;
     }
     lv_label_set_text(ui::care_status, status);
     lv_obj_set_style_text_color(ui::care_status, lv_color_hex(color), 0);
 }
 
-static void open_care() {
-    if (care_open || !pet_alive()) return;
-    tama::advance(tama_state, wall_now());
-    care_open = true;
-    refresh_care_panel();
-    lv_obj_set_hidden(ui::care_panel, false);
-    lv_obj_move_foreground(ui::care_panel);
+static void refresh_status_panel() {
+    char age[48], weight[16];
+    age_text(age, sizeof(age));
+    std::snprintf(weight, sizeof(weight), "%.1f кг", tama_state.weight);
+    for (char *c = weight; *c; ++c)
+        if (*c == '.') *c = ',';
+    ui::set_status({form_names[static_cast<int>(tama_state.form)], age, weight,
+                    static_cast<int>(tama::level(tama_state, tama::Need::food)),
+                    static_cast<int>(tama::level(tama_state, tama::Need::fun)),
+                    static_cast<int>(tama_state.discipline), tama_state.generation, tama_state.mistakes});
+}
+
+static void show_pet_panel(lv_obj_t *panel) {
+    for (lv_obj_t *other : {ui::care_panel, ui::status_panel, ui::games_panel})
+        lv_obj_set_hidden(other, other != panel);
+    care_open = panel == ui::care_panel;
+    status_open = panel == ui::status_panel;
+    games_open = panel == ui::games_panel;
+    if (panel) lv_obj_move_foreground(panel);
     last_activity = lv_tick_get();
     tracking_touch = false;
     pet_release_look();
+}
+
+static void open_care() {
+    if (pet_panel_open() || !pet_alive()) return;
+    tama::advance(tama_state, wall_now());
+    refresh_care_panel();
+    show_pet_panel(ui::care_panel);
     set_brightness(255);
     haptics_pulse();
 }
 
+// Closes the care, status and games screens (not a running catch game).
 static void close_care() {
-    if (!care_open) return;
-    care_open = false;
-    lv_obj_set_hidden(ui::care_panel, true);
+    if (!care_open && !status_open && !games_open) return;
+    show_pet_panel(nullptr);
+    start_awake_cycle(last_activity);
+}
+
+// Asks the rules whether the puppy would play now, without changing anything.
+static tama::Result play_check() {
+    tama::State probe = tama_state;
+    return tama::care(probe, tama::Care::game_lost, wall_now());
+}
+
+static void refusal(tama::Result result, tama::Care care) {
+    using tama::Result;
+    if (result == Result::asleep) {
+        say("Тсс, Биби спит");
+        return;
+    }
+    const char *why = result == Result::not_hungry ? (care == tama::Care::treat ? "Хватит вкусняшек" : "Биби не голоден") :
+                      result == Result::too_tired ? "Биби устал играть" :
+                      result == Result::not_tired ? "Биби не хочет спать" :
+                      result == Result::not_sick ? "Биби здоров" :
+                      result == Result::nothing ? "Тут чисто" :
+                      result == Result::naughty ? "Биби капризничает" : nullptr;
+    force_emotion(result == Result::too_tired ? PetMood::sleepy :
+                  result == Result::naughty ? PetMood::naughty : PetMood::refuse, 1600, SOUND_REFUSE);
+    if (why) say(why);
+}
+
+static void game_result(bool won, const char *text) {
+    tama::care(tama_state, won ? tama::Care::game_won : tama::Care::game_lost, wall_now());
+    save_tama();
     last_activity = lv_tick_get();
     start_awake_cycle(last_activity);
+    force_emotion(won ? PetMood::excited : PetMood::sad, 2200, won ? SOUND_SECRET : SOUND_REFUSE);
+    say(text);
+    tama_refresh();
+}
+
+static void start_guess_round() {
+    guess.waiting = true;
+    pet_release_look();
+    pet_show(PetMood::curious, 60000);
+    lv_obj_set_hidden(ui::game_arrows, false);
+    lv_label_set_text_fmt(ui::game_label, "%d : %d", guess.wins, guess.round - guess.wins);
+}
+
+static void start_guess() {
+    close_care();
+    guess = {true, false, 0, 0, 0};
+    lv_obj_set_hidden(ui::clock_label, true);
+    lv_obj_set_hidden(ui::game_label, false);
+    lv_obj_set_hidden(ui::care_hint, true);
+    pet_want(-1);
+    say("Куда он посмотрит?");
+    start_guess_round();
+}
+
+static void end_guess(bool counted) {
+    if (!guess.active) return;
+    const int wins = guess.wins;
+    guess.active = false;
+    guess.waiting = false;
+    lv_obj_set_hidden(ui::game_arrows, true);
+    lv_obj_set_hidden(ui::game_label, true);
+    lv_obj_set_hidden(ui::clock_label, false);
+    pet_release_look();
+    pet_show(PetMood::idle, 1);
+    if (!counted) {
+        tama_refresh();
+        return;
+    }
+    char text[48];
+    std::snprintf(text, sizeof(text), wins >= 3 ? "Победа! %d из 5" : "Не вышло: %d из 5", wins);
+    game_result(wins >= 3, text);
+}
+
+static void guess_tap(int x) {
+    if (!guess.waiting) return;
+    guess.waiting = false;
+    lv_obj_set_hidden(ui::game_arrows, true);
+    const int chosen = x < 233 ? -1 : 1;
+    const int looked = lv_rand(0, 1) ? 1 : -1;
+    // Looking far to one side and holding it there while the round is judged.
+    pet_look(looked < 0 ? 0 : 466, 150);
+    const bool right = chosen == looked;
+    if (right) ++guess.wins;
+    ++guess.round;
+    force_emotion(right ? PetMood::happy : PetMood::sad, 1100, right ? SOUND_HAPPY : SOUND_REFUSE);
+    lv_label_set_text_fmt(ui::game_label, "%d : %d", guess.wins, guess.round - guess.wins);
+    guess.next_at = lv_tick_get() + 1400;
+}
+
+static void guess_tick(lv_timer_t *) {
+    if (!guess.active) return;
+    if (screen_asleep) {
+        end_guess(false);
+        return;
+    }
+    if (guess.waiting || static_cast<int32_t>(lv_tick_get() - guess.next_at) < 0) return;
+    if (guess.round >= 5) end_guess(true);
+    else start_guess_round();
+}
+
+static void start_catch() {
+    close_care();
+    catch_game_start([](int caught, int dropped) {
+        char text[48];
+        // Most of the bones, and at least eight of them.
+        const bool won = caught >= 8 && caught * 10 >= (caught + dropped) * 6;
+        std::snprintf(text, sizeof(text), won ? "Поймал %d! Победа" : "Поймал %d. Ещё разок?", caught);
+        game_result(won, text);
+    }, [] { start_bibi_sound(SOUND_TOUCH); });
+    set_brightness(255);
+}
+
+static void open_games() {
+    const tama::Result check = play_check();
+    if (check != tama::Result::done) {
+        close_care();
+        refusal(check, tama::Care::game_lost);
+        return;
+    }
+    show_pet_panel(ui::games_panel);
 }
 
 static void do_care(ui::CareButton button) {
     using tama::Care;
     using tama::Result;
+    if (button == ui::CareButton::games) {
+        open_games();
+        return;
+    }
     Care care = Care::meal;
     switch (button) {
         case ui::CareButton::meal: care = Care::meal; break;
         case ui::CareButton::treat: care = Care::treat; break;
-        case ui::CareButton::play: care = Care::play; break;
-        case ui::CareButton::sleep: care = tama_state.asleep ? Care::wake : Care::sleep; break;
+        case ui::CareButton::light:
+            care = tama_state.asleep && !tama_state.light_on ? Care::wake : Care::sleep;
+            break;
         case ui::CareButton::heal: care = Care::heal; break;
         case ui::CareButton::wash: care = Care::wash; break;
+        case ui::CareButton::flush: care = Care::flush; break;
+        case ui::CareButton::scold: care = Care::scold; break;
+        case ui::CareButton::games: break;
     }
+    const bool was_asleep = tama_state.asleep;
     close_care();
     const Result result = tama::care(tama_state, care, wall_now());
     save_tama();
     haptics_pulse();
-    if (result == Result::done) {
+    if (result == Result::done || result == Result::still_sick || result == Result::unfair) {
         switch (care) {
             case Care::meal:
                 pet_prop(PetProp::bowl, 3200);
@@ -819,35 +1046,33 @@ static void do_care(ui::CareButton button) {
                 pet_prop(PetProp::bone, 2400);
                 force_emotion(PetMood::eating, 2400, SOUND_EAT);
                 break;
-            case Care::play:
-                pet_prop(PetProp::ball, 4200);
-                force_emotion(PetMood::playing, 4200, SOUND_HAPPY);
-                break;
             case Care::wash:
                 force_emotion(PetMood::bath, 3200, SOUND_SPLASH);
                 break;
+            case Care::flush:
+                force_emotion(PetMood::happy, 1500, SOUND_SPLASH);
+                say("Чисто!");
+                break;
             case Care::sleep:
                 start_bibi_sound(SOUND_SLEEP);
-                say("Спокойной ночи");
+                say(was_asleep ? "Свет выключен" : "Спокойной ночи");
                 break;
             case Care::wake:
                 force_emotion(PetMood::surprised, 1300, SOUND_SURPRISE);
                 break;
             case Care::heal:
                 force_emotion(PetMood::healed, 2800, SOUND_SECRET);
+                if (result == Result::still_sick) say("Нужно ещё лекарство");
+                break;
+            case Care::scold:
+                force_emotion(PetMood::sad, 1800, SOUND_REFUSE);
+                say(result == Result::unfair ? "За что?" : "Биби понял");
                 break;
             default:
                 break;
         }
-    } else if (result == Result::asleep) {
-        say("Тсс, Биби спит");
     } else {
-        const char *why = result == Result::not_hungry ? (care == Care::treat ? "Хватит вкусняшек" : "Биби не голоден") :
-                          result == Result::too_tired ? "Биби устал играть" :
-                          result == Result::not_tired ? "Биби не хочет спать" :
-                          result == Result::not_sick ? "Биби здоров" : nullptr;
-        force_emotion(result == Result::too_tired ? PetMood::sleepy : PetMood::refuse, 1600, SOUND_REFUSE);
-        if (why) say(why);
+        refusal(result, care);
     }
     tama_refresh();
 }
@@ -891,15 +1116,38 @@ static void tama_tick(lv_timer_t *) {
     if (photo_pairing_locked() || pairing_unlocking || wifi_startup_wait || wifi_setup_open) return;
     const uint32_t now = lv_tick_get();
     const bool was_alive = pet_alive();
+    const auto stage = tama_state.stage;
+    const bool was_naughty = tama_state.misbehaving;
+    const bool was_dark_wanted = tama::calling(tama_state) && tama_state.asleep;
+    const int poops = tama_state.poops;
     tama::advance(tama_state, wall_now());
+    const bool quiet = settings_open || photo_sync_is_open() || pet_panel_open() || guess.active;
     if (was_alive && tama_state.phase == tama::Phase::dead) {
         save_tama();
+        end_guess(false);
+        catch_game_stop();
         close_care();
         tama_refresh();
-        call_attention("Биби ушёл на радугу", SOUND_SAD);
+        call_attention(tama_state.death == tama::Death::old_age ? "Биби прожил долгую жизнь" : "Биби ушёл на радугу",
+                       SOUND_SAD);
         return;
     }
     if (pet_alive()) {
+        if (tama_state.stage != stage) {
+            save_tama();
+            char text[48];
+            if (tama_state.stage == tama::Stage::adult)
+                std::snprintf(text, sizeof(text), "Биби вырос: %s!", form_names[static_cast<int>(tama_state.form)]);
+            else if (tama_state.stage == tama::Stage::senior)
+                std::snprintf(text, sizeof(text), "Биби стал старичком");
+            else
+                std::snprintf(text, sizeof(text), "Биби подрос!");
+            tama_refresh();
+            if (!quiet) {
+                call_attention(text, SOUND_SECRET);
+                force_emotion(PetMood::excited, 3000);
+            }
+        }
         // One alarm when a need runs low; it re-arms once the need recovers.
         static const char *const alarms[] = {"Биби голоден", "Биби скучает", "Биби устал", "Биби испачкался",
                                              "Биби заболел"};
@@ -909,16 +1157,25 @@ static void tama_tick(lv_timer_t *) {
             const float low = need == tama::Need::health ? tama::sick_below : tama::low_below;
             if (!alarmed[i] && value < low && !(need == tama::Need::energy && tama_state.asleep)) {
                 alarmed[i] = true;
-                if (!care_open && !settings_open && !photo_sync_is_open()) call_attention(alarms[i], SOUND_SAD);
+                if (!quiet) call_attention(alarms[i], SOUND_SAD);
             } else if (alarmed[i] && value > low + 10) {
                 alarmed[i] = false;
             }
+        }
+        if (!quiet) {
+            if (tama_state.misbehaving && !was_naughty) call_attention("Биби капризничает", SOUND_CURIOUS);
+            else if (tama::calling(tama_state) && tama_state.asleep && !was_dark_wanted)
+                call_attention("Биби уснул. Выключи свет", SOUND_SLEEP);
+            else if (tama_state.poops > poops && !screen_asleep) say("Биби накакал");
         }
     }
     // The meters move by about one percent every ten minutes; refreshing the
     // open care screen every few seconds is plenty.
     static unsigned ticks;
-    if (care_open && ++ticks % 5 == 0) refresh_care_panel();
+    if (++ticks % 5 == 0) {
+        if (care_open) refresh_care_panel();
+        if (status_open) refresh_status_panel();
+    }
     tama_refresh();
     if (now - last_tama_save >= 10 * 60 * 1000) save_tama();
 }
@@ -1122,8 +1379,16 @@ static void settings_tick(lv_timer_t *) {
         return;
     }
     if (photo_sync_is_open()) return;
-    if (care_open) {
-        // PWR or a quiet while closes the care screen.
+    if (catch_game_running()) {
+        if (toggle) catch_game_stop();  // PWR ends the game without a result
+        return;
+    }
+    if (guess.active && toggle) {
+        end_guess(false);
+        return;
+    }
+    if (care_open || status_open || games_open) {
+        // PWR or a quiet while closes the pet screens.
         if (toggle) close_care();
         else if (now - last_activity >= idle_timeout_ms) {
             close_care();
@@ -1165,6 +1430,8 @@ void bibi_photo_visibility_changed(bool open) {
     const uint32_t now = lv_tick_get();
     if (open) {
         close_care();
+        end_guess(false);
+        catch_game_stop();
         if (reset_open) close_reset_screen();
         close_wifi_setup();
         if (settings_open) lv_obj_set_hidden(settings_panel, true);
@@ -1282,6 +1549,23 @@ void ui::action(ui::Action id) {
         case ui::Action::care_close:
             close_care();
             break;
+        case ui::Action::status_open:
+            refresh_status_panel();
+            show_pet_panel(ui::status_panel);
+            break;
+        case ui::Action::status_close:
+            refresh_care_panel();
+            show_pet_panel(ui::care_panel);
+            break;
+        case ui::Action::games_close:
+            close_care();
+            break;
+        case ui::Action::game_guess:
+            start_guess();
+            break;
+        case ui::Action::game_catch:
+            start_catch();
+            break;
         case ui::Action::new_egg:
             start_new_egg();
             break;
@@ -1363,13 +1647,13 @@ void bibi_couple_status(unsigned surprises, int days, int together) {
 }
 
 bool bibi_photo_auto_ready() {
-    return couple_notice && !settings_open && !care_open && !wifi_setup_open && !wifi_startup_wait &&
+    return couple_notice && !settings_open && !pet_panel_open() && !guess.active && !wifi_setup_open && !wifi_startup_wait &&
            !pairing_open && !reset_open && !update_open && !photo_sync_is_open() &&
            lv_obj_is_hidden(couple_notice);
 }
 
 bool bibi_update_may_start() {
-    if (!update_panel || update_open || settings_open || care_open || wifi_setup_open || wifi_startup_wait ||
+    if (!update_panel || update_open || settings_open || pet_panel_open() || guess.active || wifi_setup_open || wifi_startup_wait ||
         reset_open || pairing_unlocking || photo_sync_is_open() || !lv_obj_is_hidden(couple_notice))
         return false;
     // Install while nobody is looking, or while BIBI waits for activation.
@@ -1524,6 +1808,7 @@ void user_ui_init(void) {
 
     lv_timer_create(photo_button_tick, 20, nullptr);
     ui::build_panels(screen, BIBI_WEB_URL);
+    catch_game_init(screen);
     lv_obj_add_event_cb(ui::settings_list, [](lv_event_t *) { last_activity = lv_tick_get(); },
                         LV_EVENT_SCROLL, nullptr);
     lv_obj_add_event_cb(update_panel, bibi_touch, LV_EVENT_PRESSED, nullptr);
@@ -1539,6 +1824,7 @@ void user_ui_init(void) {
     lv_timer_create(animate_pet, 25, nullptr);
     lv_timer_create(bmi160_tick, 40, nullptr);
     lv_timer_create(tama_tick, 1000, nullptr);
+    lv_timer_create(guess_tick, 100, nullptr);
     lv_timer_create(environment_tick, 1000, nullptr);
     tama_refresh();
     if (tama_state.phase == tama::Phase::egg) say("Постучи по яйцу");

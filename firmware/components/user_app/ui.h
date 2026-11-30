@@ -25,8 +25,27 @@ constexpr uint32_t danger = 0xFF6B6B;
 constexpr uint32_t good = 0x7DDBA3;
 
 // Care actions, in the order of the buttons around the care screen.
-enum class CareButton : uint8_t { meal, treat, play, sleep, heal, wash };
-constexpr int care_button_count = 6;
+enum class CareButton : uint8_t { meal, treat, games, light, heal, wash, flush, scold };
+constexpr int care_button_count = 8;
+
+// What the care screen shows.
+struct CareView {
+    int levels[5];  // tama::Need order: food, fun, energy, clean, health
+    bool asleep, light_on, sick, misbehaving;
+    int poops;
+    int discipline;
+};
+
+// The status screen.
+struct StatusView {
+    const char *name;     // the form, e.g. "Рыжик"
+    const char *age;      // "Взрослый, 5 дней" (the device font has no middle dot)
+    const char *weight;   // "9,8 кг"
+    int food, fun;        // 0..100, shown as four hearts
+    int discipline;       // 0..100, four segments
+    int generation;
+    int mistakes;
+};
 
 enum class Action : intptr_t {
     volume,          // cycle the speaker volume
@@ -38,7 +57,12 @@ enum class Action : intptr_t {
     reset_cancel,
     reset_confirm,
     pairing_close,   // tap on the pairing / "my BIBI" screen
-    care_close,      // tap in the middle of the care screen
+    care_close,      // swipe down on the care screen
+    status_open,     // tap in the middle of the care screen
+    status_close,
+    game_guess,      // the games screen: left or right
+    game_catch,      //                   catch the bones
+    games_close,
     new_egg,         // on the memorial screen
     care_first,      // care_first + CareButton: a care button
 };
@@ -68,6 +92,10 @@ extern lv_obj_t *care_panel;
 extern lv_obj_t *care_name;
 extern lv_obj_t *care_age;
 extern lv_obj_t *care_status;
+extern lv_obj_t *status_panel;
+extern lv_obj_t *games_panel;
+extern lv_obj_t *game_label;     // score line at the top of the home screen during a game
+extern lv_obj_t *game_arrows;    // "<  >" hint while a guess is expected
 extern lv_obj_t *memorial_panel;
 extern lv_obj_t *memorial_title;
 extern lv_obj_t *memorial_text;
@@ -117,9 +145,9 @@ void play_welcome();
 // Needs 0..100 in tama::Need order (food, fun, energy, clean, health).
 // The home ring shows the first four.
 void set_needs(const int levels[5]);
-// Updates the care screen: meters, the sleep/wake button and whether
-// medicine is offered.
-void set_care(const int levels[5], bool asleep, bool sick);
+// Updates the care screen: meters, the light button and which buttons matter now.
+void set_care(const CareView &view);
+void set_status(const StatusView &view);
 // Restyles the settings rows after the list scrolled: the row in the middle
 // is bright, the others fade towards the edge of the round screen.
 void refresh_settings_rows();

@@ -7,7 +7,7 @@
 
 namespace icons {
 
-enum class Icon : uint8_t { bowl, bone, ball, bubbles, moon, sun, medicine, egg, heart };
+enum class Icon : uint8_t { bowl, bone, ball, bubbles, moon, sun, medicine, egg, heart, poop, broom, lamp, exclaim, games };
 
 // Colours of the four needs (food, fun, energy, clean) and health.
 constexpr uint32_t food_color = 0xFFB45B;

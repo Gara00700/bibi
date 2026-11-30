@@ -30,7 +30,11 @@ enum class PetMood : uint8_t {
     bath,       // squeezed eyes, wet ears, foam
     playing,    // chases the ball
     healed,     // medicine helped: happy with green sparkles
+    naughty,    // misbehaving: cheeky squint, tongue out
 };
+
+// Baby and child have big eyes, an old dog grey brows and whiskers.
+enum class PetAge : uint8_t { young, grown, old };
 
 // Things the puppy uses while a care action plays.
 enum class PetProp : uint8_t { none, bowl, bone, ball };
@@ -64,3 +68,9 @@ void pet_set_dirt(int dirt);
 // Egg instead of the puppy; cracks 0..4. pet_egg_tap() makes it wobble.
 void pet_set_egg(bool egg, int cracks);
 void pet_egg_tap();
+// Looks of the puppy: index into pet_art_forms (the order of tama::Form).
+// Unpacks the new layers; on failure the old look stays.
+void pet_set_form(int form);
+void pet_set_age(PetAge age);
+// Poops next to the puppy, 0..4.
+void pet_set_poops(int poops);
