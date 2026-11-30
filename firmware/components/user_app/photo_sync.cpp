@@ -34,13 +34,9 @@
 #include "services/gatt/ble_svc_gatt.h"
 
 static const char *TAG = "BIBI_SYNC";
-static constexpr char DEVICE_NAME[] = BIBI_DEVICE_CODE;
-static constexpr char PHOTO_URL[] = BIBI_DEVICE_API "/photo";
-static constexpr char ALBUM_URL[] = BIBI_DEVICE_API "/album?display=3";
-static constexpr char DEVICE_URL[] = BIBI_DEVICE_API;
-static constexpr char PAIRING_URL[] = BIBI_DEVICE_API "/pairing";
-static constexpr char RESET_URL[] = BIBI_DEVICE_API "/reset";
-static constexpr char REACTION_URL[] = BIBI_DEVICE_API "/reaction/";
+// Album format 4 adds the TOGETHER line and reaction/anniversary notifications.
+static constexpr char ALBUM_PATH[] = "album?display=4";
+static int last_http_status;
 static std::atomic_bool pairing_locked{true};
 static std::atomic_bool reset_pending{false};
 static char reset_token[33];
@@ -188,8 +184,8 @@ static void ble_advertise() {
     // Keep the name in the primary packet and move the UUID to scan data.
     ble_hs_adv_fields fields = {};
     fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-    fields.name = reinterpret_cast<const uint8_t *>(DEVICE_NAME);
-    fields.name_len = std::strlen(DEVICE_NAME);
+    fields.name = reinterpret_cast<const uint8_t *>(bibi_device_code());
+    fields.name_len = std::strlen(bibi_device_code());
     fields.name_is_complete = 1;
     int rc = ble_gap_adv_set_fields(&fields);
     if (rc != 0) {
@@ -209,7 +205,7 @@ static void ble_advertise() {
     params.disc_mode = BLE_GAP_DISC_MODE_GEN;
     rc = ble_gap_adv_start(own_addr_type, nullptr, BLE_HS_FOREVER, &params, gap_event, nullptr);
     if (rc != 0) ESP_LOGE(TAG, "BLE advertising start failed: %d", rc);
-    else ESP_LOGI(TAG, "Bluetooth Wi-Fi setup open as %s", DEVICE_NAME);
+    else ESP_LOGI(TAG, "Bluetooth Wi-Fi setup open as %s", bibi_device_code());
 }
 
 static int gap_event(ble_gap_event *event, void *) {
@@ -262,7 +258,7 @@ static void ble_init() {
     ble_svc_gatt_init();
     ble_gatts_count_cfg(gatt_services);
     ble_gatts_add_svcs(gatt_services);
-    ble_svc_gap_device_name_set(DEVICE_NAME);
+    ble_svc_gap_device_name_set(bibi_device_code());
     nimble_port_freertos_init(ble_host_task);
 }
 
@@ -277,8 +273,10 @@ static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &
     const esp_err_t opened = esp_http_client_open(client, 0);
     bool ok = false;
     received = 0;
+    last_http_status = 0;
     if (opened == ESP_OK) {
         const int64_t length = esp_http_client_fetch_headers(client);
+        last_http_status = esp_http_client_get_status_code(client);
         if (esp_http_client_get_status_code(client) == 200 &&
             length >= 0 && static_cast<uint64_t>(length) <= capacity) {
             while (received < static_cast<size_t>(length)) {
@@ -326,7 +324,9 @@ static bool save_pairing_confirmation(bool confirmed) {
 static bool send_pairing_reset() {
     uint8_t reply[6];
     size_t received;
-    if (!read_bytes(RESET_URL, reply, sizeof(reply), received, reset_token) ||
+    char url[128];
+    bibi_device_url(url, sizeof(url), "reset");
+    if (!read_bytes(url, reply, sizeof(reply), received, reset_token) ||
         received != sizeof(reply) || std::memcmp(reply, "RESET\n", sizeof(reply)) != 0 ||
         !save_pairing_confirmation(false)) return false;
 
@@ -345,7 +345,9 @@ static bool send_pairing_reset() {
 static bool poll_pairing() {
     char body[20] = {};
     size_t received;
-    if (!read_bytes(PAIRING_URL, reinterpret_cast<uint8_t *>(body), sizeof(body) - 1, received)) return false;
+    char url[128];
+    bibi_device_url(url, sizeof(url), "pairing");
+    if (!read_bytes(url, reinterpret_cast<uint8_t *>(body), sizeof(body) - 1, received)) return false;
     if (received == 7 && std::strcmp(body, "PAIRED\n") == 0) {
         if (!lvgl_lock(1000)) return true;
         const bool displayed = bibi_pairing_confirmed();
@@ -371,6 +373,7 @@ static bool poll_pairing() {
 struct CoupleSummary {
     unsigned surprises = 0;
     int days = -1;
+    int together = -1;
     unsigned long long event = 0;
     unsigned long long photo = 0;
     uint64_t next = 0;
@@ -378,13 +381,22 @@ struct CoupleSummary {
 };
 
 static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, CoupleSummary &summary) {
-    char list[ALBUM_CAPACITY * 21 + 128] = {};
+    char list[ALBUM_CAPACITY * 21 + 160] = {};
     size_t received;
     count = 0;
-    if (!read_bytes(ALBUM_URL, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received)) {
+    char url[128];
+    bibi_device_url(url, sizeof(url), ALBUM_PATH);
+    if (!read_bytes(url, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received)) {
         return false;
     }
     char *line = list;
+    if (std::strncmp(line, "TOGETHER ", 9) == 0) {
+        char *end;
+        const long days = std::strtol(line + 9, &end, 10);
+        if (end == line + 9 || *end != '\n' || days < -1 || days > 100000) return false;
+        summary.together = static_cast<int>(days);
+        line = end + 1;
+    }
     if (std::strncmp(line, "PAIR ", 5) == 0) {
         char *end = std::strchr(line, '\n');
         if (!end) return false;
@@ -563,9 +575,11 @@ static void submit_reaction(PhotoReaction kind) {
 static void send_queued_reaction() {
     ReactionJob job;
     if (!reactions || xQueueReceive(reactions, &job, 0) != pdPASS) return;
-    char url[sizeof(REACTION_URL) + 32];
-    std::snprintf(url, sizeof(url), "%s%llu/%s", REACTION_URL,
+    char path[64];
+    std::snprintf(path, sizeof(path), "reaction/%llu/%s",
                   static_cast<unsigned long long>(job.version), photo_reaction_name(job.kind));
+    char url[160];
+    bibi_device_url(url, sizeof(url), path);
     uint8_t reply[5];
     size_t received;
     const bool sent = !photo_pairing_locked() && bibi_wifi_ready() &&
@@ -698,6 +712,36 @@ void photo_sync_toggle(void) {
     }
 }
 
+// Drops the album and closes the photo. Called with the LVGL lock held.
+static void forget_album() {
+    latest_photo = nullptr;
+    current_photo = nullptr;
+    album_count = 0;
+    requested_photo = 0;
+    lv_timer_pause(photo_transition_timer);
+    cancel_photo_dismiss();
+    hide_reactions();
+    set_photo_side(photo_closed_side);
+    lv_obj_set_hidden(photo_panel, true);
+    release_photo_preview();
+    bibi_couple_status(0, -1, -1);
+}
+
+// The server no longer knows this keychain as paired: it was unpaired in the
+// web app or reflashed with a new key. Show a new pairing code.
+static void lose_pairing() {
+    ESP_LOGW("BIBI_PAIR", "Server reports this keychain as unpaired (HTTP %d)", last_http_status);
+    save_pairing_confirmation(false);
+    if (lvgl_lock(1000)) {
+        forget_album();
+        pairing_locked.store(true);
+        bibi_pairing_lost();
+        lvgl_unlock();
+    } else {
+        pairing_locked.store(true);
+    }
+}
+
 bool photo_pairing_request_reset(void) {
     if (photo_pairing_locked()) return false;
     nvs_handle_t storage;
@@ -712,17 +756,7 @@ bool photo_pairing_request_reset(void) {
     nvs_close(storage);
     if (saved != ESP_OK) return false;
 
-    latest_photo = nullptr;
-    current_photo = nullptr;
-    album_count = 0;
-    requested_photo = 0;
-    lv_timer_pause(photo_transition_timer);
-    cancel_photo_dismiss();
-    hide_reactions();
-    set_photo_side(photo_closed_side);
-    lv_obj_set_hidden(photo_panel, true);
-    release_photo_preview();
-    bibi_couple_status(0, -1);
+    forget_album();
     reset_pending.store(true);
     pairing_locked.store(true);
     return true;
@@ -820,6 +854,10 @@ static void sync_task(void *) {
     uint64_t to_deliver = 0;
     while (true) {
         ble_update();
+        if (bibi_wifi_ready() && !bibi_identity_ensure_key()) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
         bibi_ota_tick();
         send_queued_reaction();
         if (photo_pairing_locked()) {
@@ -848,9 +886,10 @@ static void sync_task(void *) {
                 last_poll = now;
                 auto ack = [](const char *action, uint64_t id) {
                     if (!id) return false;
-                    char url[sizeof(DEVICE_URL) + 38];
-                    std::snprintf(url, sizeof(url), "%s/%s/%llu", DEVICE_URL, action,
-                                  static_cast<unsigned long long>(id));
+                    char path[40];
+                    std::snprintf(path, sizeof(path), "%s/%llu", action, static_cast<unsigned long long>(id));
+                    char url[160];
+                    bibi_device_url(url, sizeof(url), path);
                     uint8_t reply[3];
                     size_t received;
                     return read_bytes(url, reply, sizeof(reply), received, nullptr, true) &&
@@ -871,13 +910,16 @@ static void sync_task(void *) {
                     if (lvgl_lock(1000)) {
                         if (!photo_pairing_locked()) {
                             summary = update;
-                            bibi_couple_status(summary.surprises, summary.days);
+                            bibi_couple_status(summary.surprises, summary.days, summary.together);
                             if (seconds) photo_display_seconds = seconds;
                             album_count = count;
                             std::memcpy(album, versions, count * sizeof(versions[0]));
                         }
                         lvgl_unlock();
                     }
+                } else if (last_http_status == 401 || last_http_status == 403) {
+                    lose_pairing();
+                    continue;
                 } else {
                     album_connection = ServerStatus::retrying;
                     if (++album_failures >= 3) {
@@ -900,7 +942,7 @@ static void sync_task(void *) {
                 } else if (may_show && pending_event && summary.photo) {
                     version = summary.photo;
                     purpose = Download::event;
-                } else if (may_show && pending_event && !summary.photo && bibi_couple_notify(summary.kind)) {
+                } else if (may_show && pending_event && !summary.photo && bibi_couple_notify(summary.kind, summary.together)) {
                     seen = summary.event;
                 } else if (may_show && summary.next) {
                     version = summary.next;
@@ -925,9 +967,10 @@ static void sync_task(void *) {
                     spare->pixels = static_cast<uint8_t *>(
                         heap_caps_malloc(PHOTO_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
                 }
-                char url[sizeof(PHOTO_URL) + 22];
-                std::snprintf(url, sizeof(url), "%s/%llu", PHOTO_URL,
-                              static_cast<unsigned long long>(version));
+                char path[32];
+                std::snprintf(path, sizeof(path), "photo/%llu", static_cast<unsigned long long>(version));
+                char url[160];
+                bibi_device_url(url, sizeof(url), path);
                 size_t received;
                 const bool ok = spare->pixels &&
                     read_bytes(url, spare->pixels, PHOTO_BYTES, received) && received == PHOTO_BYTES;
@@ -1025,6 +1068,7 @@ void photo_sync_init(void) {
     pairing_locked.store(confirmed != 1 || photo_pairing_reset_pending());
     ESP_LOGI("BIBI_PAIR", "%s", photo_pairing_reset_pending() ? "Resuming ownership reset" :
              photo_pairing_locked() ? "Waiting for web activation" : "Activated");
+    bibi_identity_init();
     bibi_ota_init();
     bibi_wifi_init();
     ble_init();

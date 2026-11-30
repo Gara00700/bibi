@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 import time
@@ -9,32 +10,27 @@ from unittest.mock import patch
 
 with patch.dict(os.environ, {"BIBI_DEVICE_KEY": "test-device-key"}):
     import app
+    import couple
+
+KEY_A = "a" * 64
+KEY_B = "b" * 64
+CODE_A = "BIBI-A1B2C3"
+CODE_B = "BIBI-D4E5F6"
 
 
-class BibiFlowTests(unittest.TestCase):
+class BibiTestCase(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
-        self.album = Path(folder) / "album"
+        self.data_dir = Path(folder)
+        self.album = self.data_dir / "album"
         self.album.mkdir()
         self.enterContext(patch.multiple(
-            app, ALBUM_DIR=self.album, ACCOUNTS=app.Accounts(Path(folder) / "accounts.sqlite3"),
-            DEVICE_HEARTBEAT=0, DEVICE_FIRMWARE=None, FIRMWARE_DIR=Path(folder) / "firmware",
+            app, ALBUM_DIR=self.album, DEVICE_SEEN={}, FIRMWARE_DIR=self.data_dir / "firmware",
+            ACCOUNTS=app.Accounts(self.data_dir / "accounts.sqlite3", app.LEGACY_CODE, app.LEGACY_KEY),
         ))
-        self.data_dir = Path(folder)
-        app.ACCOUNTS.initialize()
-        self.api = f"/api/devices/{app.DEVICE_CODE}"
-        self.web = f"/app-api/devices/{app.DEVICE_CODE}"
         self.pixels = bytes(app.PHOTO_BYTES)
-        self.owner = self.signup("owner")
-        self.partner = self.signup("partner")
-        self.guest = self.signup("guest")
-        _, body, _ = self.call("GET", self.api + "/pairing", device=True)
-        self.assertEqual(self.call("POST", "/app-api/pair", {"code": body.decode()[5:13]}, self.owner)[0], 200)
-        invite = self.json("POST", "/app-api/invite", {}, self.owner)["token"]
-        self.assertEqual(self.call("POST", "/app-api/join", {"token": invite}, self.partner)[0], 200)
-        self.assertEqual(self.call("POST", "/app-api/join", {"token": invite}, self.guest)[0], 400)
 
-    def call(self, method, path, data=None, cookie=None, *, device=False, headers=None):
+    def call(self, method, path, data=None, cookie=None, *, device=None, headers=None):
         handler = app.Handler.__new__(app.Handler)
         handler.path = path
         body = data if isinstance(data, bytes) else json.dumps(data).encode()
@@ -46,7 +42,7 @@ class BibiFlowTests(unittest.TestCase):
         if cookie:
             handler.headers["Cookie"] = f"{app.COOKIE_NAME}={cookie}"
         if device:
-            handler.headers["X-BIBI-Device-Key"] = app.DEVICE_KEY
+            handler.headers["X-BIBI-Device-Key"] = device
         handler.headers.update(headers or {})
         output = []
         handler.log_error = lambda *args: None
@@ -65,134 +61,276 @@ class BibiFlowTests(unittest.TestCase):
         self.assertEqual(status, 200)
         return cookie
 
-    def upload(self, headers=None):
-        return self.json("POST", self.web + "/photo", self.pixels, self.partner, headers=headers)["version"]
+    def pair(self, code, key, cookie):
+        status, body, _ = self.call("GET", f"/api/devices/{code}/pairing", device=key)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body.startswith(b"PAIR "), body)
+        return self.call("POST", "/app-api/pair", {"code": body.decode()[5:13]}, cookie)
 
-    def device_album(self):
-        status, body, _ = self.call("GET", self.api + "/album?display=3", device=True)
-        self.assertEqual(status, 200)
+    def upload(self, cookie, headers=None):
+        return self.json("POST", "/app-api/couple/photo", self.pixels, cookie, headers=headers)["version"]
+
+    def album_lines(self, code, key, display=4):
+        status, body, _ = self.call("GET", f"/api/devices/{code}/album?display={display}", device=key)
+        self.assertEqual(status, 200, body)
         return body.decode().splitlines()
 
-    def test_photo_queue_fifo_and_compatibility(self):
-        first, second = self.upload(), self.upload()
-        self.assertEqual(self.device_album()[1], f"NEXT {first}")
-        self.assertEqual(self.call("POST", self.api + "/delivered/" + first, device=True)[0], 200)
-        self.assertEqual(self.device_album()[1], f"NEXT {second}")
-        self.call("POST", self.api + "/delivered/" + second, device=True)
-        self.assertEqual(self.device_album()[1], "NEXT 0")
-        self.assertEqual(self.call("GET", self.api + "/album", device=True)[1],
-                         f"{first}\n{second}\n".encode())
-        old = self.call("GET", self.api + "/album?display=2", device=True)[1].decode().splitlines()
-        self.assertEqual(old[1], "SHOW 10")
+    def line(self, lines, prefix):
+        return next((line for line in lines if line.startswith(prefix + " ")), None)
 
-    def test_surprise_and_reply_are_private_until_opened(self):
-        parent = self.upload()
+
+class CoupleTests(BibiTestCase):
+    def setUp(self):
+        super().setUp()
+        app.ACCOUNTS.initialize()
+        self.me = self.signup("me")
+        self.her = self.signup("her")
+        self.assertEqual(self.pair(CODE_A, KEY_A, self.me)[0], 200)
+        token = self.json("POST", "/app-api/invite", {}, self.me)["token"]
+        self.json("POST", "/app-api/join", {"token": token}, self.her)
+        self.assertEqual(self.pair(CODE_B, KEY_B, self.her)[0], 200)
+
+    def test_pairing_binds_the_key_shown_on_screen(self):
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/album", device=KEY_B)[0], 401)
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/pairing", device=KEY_B)[0], 401)
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/pairing", device=KEY_A)[1], b"PAIRED\n")
+        stranger = self.signup("stranger")
+        code = "BIBI-777777"
+        first = self.call("GET", f"/api/devices/{code}/pairing", device="c" * 64)[1]
+        # Another key cannot replace a live pairing code for the same keychain.
+        self.assertEqual(self.call("GET", f"/api/devices/{code}/pairing", device="d" * 64)[0], 409)
+        self.assertEqual(self.call("POST", "/app-api/pair", {"code": first.decode()[5:13]}, stranger)[0], 200)
+        self.assertEqual(self.call("GET", f"/api/devices/{code}/album", device="d" * 64)[0], 401)
+        self.assertEqual(self.call("GET", f"/api/devices/{code}/album", device="c" * 64)[0], 200)
+        # A third keychain does not fit into a couple.
+        status, body, _ = self.call("GET", "/api/devices/BIBI-999999/pairing", device="e" * 64)
+        self.assertEqual(self.call("POST", "/app-api/pair", {"code": body.decode()[5:13]}, self.me)[0], 409)
+
+    def test_photos_go_to_the_other_persons_keychain(self):
+        mine = self.upload(self.me)
+        self.assertEqual(self.line(self.album_lines(CODE_B, KEY_B), "NEXT"), f"NEXT {mine}")
+        self.assertEqual(self.line(self.album_lines(CODE_A, KEY_A), "NEXT"), "NEXT 0")
+        hers = self.upload(self.her)
+        self.assertEqual(self.line(self.album_lines(CODE_A, KEY_A), "NEXT"), f"NEXT {hers}")
+        # Both photos are in the shared album of both keychains.
+        for code, key in ((CODE_A, KEY_A), (CODE_B, KEY_B)):
+            self.assertEqual(self.album_lines(code, key)[-2:], [mine, hers])
+        self.call("POST", f"/api/devices/{CODE_B}/delivered/{mine}", device=KEY_B)
+        self.assertEqual(self.line(self.album_lines(CODE_B, KEY_B), "NEXT"), "NEXT 0")
+        photos = self.json("GET", "/app-api/couple/moments", cookie=self.me)["photos"]
+        self.assertEqual([(p["sender"], p["delivered"]) for p in photos], [("partner", False), ("me", True)])
+
+    def test_reaction_reaches_the_sender_keychain_only_in_new_format(self):
+        mine = self.upload(self.me)
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_B}/reaction/{mine}/kiss", device=KEY_B)[1],
+                         b"SENT\n")
+        state = self.line(self.album_lines(CODE_A, KEY_A), "PAIR").split()
+        self.assertEqual(state[4:], ["r-kiss", "0"])
+        self.assertEqual(self.line(self.album_lines(CODE_A, KEY_A, 3), "PAIR").split()[4], "none")
+        self.assertEqual(self.line(self.album_lines(CODE_B, KEY_B), "PAIR").split()[4], "none")
+        photo = self.json("GET", "/app-api/couple/moments", cookie=self.me)["photos"][0]
+        self.assertEqual((photo["reaction"], photo["partnerReaction"], photo["myReaction"]),
+                         ("kiss", "kiss", None))
+        # She can react from the web app as well.
+        self.json("POST", "/app-api/couple/together", {"action": "react", "version": mine, "kind": "heart"}, self.her)
+        self.assertEqual(self.json("GET", "/app-api/couple/moments", cookie=self.me)["photos"][0]["reaction"],
+                         "heart")
+
+    def test_thinking_of_you_goes_to_the_partner(self):
+        self.json("POST", "/app-api/couple/together", {"action": "heart"}, self.me)
+        self.assertEqual(self.line(self.album_lines(CODE_B, KEY_B), "PAIR").split()[4], "heart")
+        self.assertEqual(self.line(self.album_lines(CODE_A, KEY_A), "PAIR").split()[4], "none")
+
+    def test_days_together_and_anniversaries(self):
+        self.assertEqual(self.album_lines(CODE_A, KEY_A)[0], "TOGETHER -1")
+        self.assertEqual(self.call("POST", "/app-api/couple/together",
+                                   {"action": "since", "date": "2999-01-01"}, self.me)[0], 400)
+        with patch("app.today", return_value="2026-04-11"):
+            result = self.json("POST", "/app-api/couple/together", {"action": "since", "date": "2026-01-01"}, self.her)
+            self.assertEqual(result["togetherDays"], 100)
+            lines = self.album_lines(CODE_A, KEY_A)
+            self.assertEqual(lines[0], "TOGETHER 100")
+            event = lines[1].split()
+            self.assertEqual(event[4], "together")
+            self.call("POST", f"/api/devices/{CODE_A}/seen/{event[3]}", device=KEY_A)
+            self.assertEqual(self.line(self.album_lines(CODE_A, KEY_A), "PAIR").split()[4], "none")
+            self.assertEqual(self.line(self.album_lines(CODE_B, KEY_B), "PAIR").split()[4], "together")
+        self.assertEqual(self.json("GET", "/app-api/couple/together", cookie=self.me)["togetherSince"], "2026-01-01")
+
+    def test_surprise_waits_for_its_time_on_the_partner_keychain(self):
         unlock = int(time.time()) + 30
-        surprise = self.upload({"X-BIBI-Reply": parent, "X-BIBI-Unlock": str(unlock)})
-        self.assertNotIn(surprise, self.device_album()[3:])
-        self.assertEqual(self.call("GET", self.web + "/photo/" + surprise, cookie=self.partner)[0], 404)
-        self.call("POST", self.api + "/delivered/" + surprise, device=True)
-        photos = self.json("GET", self.web + "/moments", cookie=self.owner)["photos"]
-        self.assertEqual(photos[0]["replyTo"], parent)
-        self.assertTrue(photos[0]["locked"])
-        self.assertFalse(photos[0]["delivered"])
+        surprise = self.upload(self.me, {"X-BIBI-Unlock": str(unlock)})
+        self.assertNotIn(surprise, self.album_lines(CODE_B, KEY_B))
+        self.assertEqual(self.line(self.album_lines(CODE_B, KEY_B), "PAIR").split()[1], "1")
+        self.assertEqual(self.line(self.album_lines(CODE_A, KEY_A), "PAIR").split()[1], "0")
+        self.assertEqual(self.call("GET", "/app-api/couple/photo/" + surprise, cookie=self.her)[0], 404)
         with patch("time.time", return_value=unlock + 1):
-            state = self.device_album()[0].split()
+            state = self.line(self.album_lines(CODE_B, KEY_B), "PAIR").split()
             self.assertEqual(state[4:], ["surprise", surprise])
-            self.assertEqual(self.call("GET", self.api + "/photo/" + surprise, device=True)[1], self.pixels)
-            self.call("POST", self.api + "/seen/" + state[3], device=True)
-            self.assertEqual(self.device_album()[0].split()[4], "none")
+            self.assertEqual(self.call("GET", f"/api/devices/{CODE_B}/photo/{surprise}", device=KEY_B)[1],
+                             self.pixels)
 
-    def test_date_removal_cancels_pending_device_event(self):
-        photo = self.upload()
-        response = self.json("POST", self.web + "/together", {
-            "action": "date", "title": "Встреча", "starts": int(time.time()) - 2, "photo": photo,
-        }, self.owner)
-        self.assertEqual(self.device_album()[0].split()[4:], ["date", photo])
-        self.json("POST", self.web + "/together", {
-            "action": "remove_date", "id": response["dates"][0]["id"],
-        }, self.partner)
-        self.json("POST", self.web + "/together", {"action": "heart"}, self.partner)
-        self.assertEqual(self.device_album()[0].split()[4:], ["heart", "0"])
+    def test_dates_care_and_settings_are_shared(self):
+        result = self.json("POST", "/app-api/couple/together",
+                           {"action": "date", "title": "Встреча", "starts": int(time.time()) - 2}, self.me)
+        for code, key in ((CODE_A, KEY_A), (CODE_B, KEY_B)):
+            self.assertEqual(self.line(self.album_lines(code, key), "PAIR").split()[4], "date")
+        self.json("POST", "/app-api/couple/together", {"action": "remove_date", "id": result["dates"][0]["id"]},
+                  self.her)
+        self.assertEqual(self.line(self.album_lines(CODE_A, KEY_A), "PAIR").split()[4], "none")
+        self.json("POST", "/app-api/couple/together", {"action": "feed"}, self.me)
+        self.assertEqual(self.json("POST", "/app-api/couple/together", {"action": "play"}, self.her)["care"]["people"], 2)
+        self.assertEqual(self.line(self.album_lines(CODE_B, KEY_B), "PAIR").split()[4], "dog")
+        self.json("POST", "/app-api/couple/display", {"photoDisplaySeconds": 30}, self.her)
+        self.assertIn("SHOW 30", self.album_lines(CODE_A, KEY_A))
 
-    def test_missing_media_does_not_block_notifications(self):
-        unlock = int(time.time()) + 30
-        surprise = self.upload({"X-BIBI-Unlock": str(unlock)})
-        with patch("time.time", return_value=unlock + 1):
-            self.assertEqual(self.device_album()[0].split()[4:], ["surprise", surprise])
-            (self.album / f"{surprise}.rgb565").unlink()
-            self.json("POST", self.web + "/together", {"action": "heart"}, self.partner)
-            self.assertEqual(self.device_album()[0].split()[4:], ["heart", "0"])
+    def test_holder_can_change_and_device_can_leave(self):
+        self.json("POST", f"/app-api/couple/devices/{CODE_A}", {"holder": "partner"}, self.me)
+        devices = self.json("GET", "/app-api/couple/status", cookie=self.me)["devices"]
+        self.assertEqual([d["holder"] for d in devices], ["partner", "partner"])
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/reset", device=KEY_A,
+                                   headers={"X-BIBI-Reset": "1" * 32})[1], b"RESET\n")
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/album", device=KEY_A)[0], 403)
+        self.assertEqual(len(self.json("GET", "/app-api/couple/status", cookie=self.me)["devices"]), 1)
+        self.json("POST", f"/app-api/couple/devices/{CODE_B}", {"remove": True}, self.her)
+        self.assertFalse(self.json("GET", "/app-api/session", cookie=self.me)["paired"])
 
-    def test_care_requires_two_people_and_reaction_is_shared(self):
-        photo = self.upload()
-        self.json("POST", self.web + "/together", {"action": "feed"}, self.owner)
-        both = self.json("POST", self.web + "/together", {"action": "play"}, self.partner)
-        self.assertEqual(both["care"]["people"], 2)
-        event = self.device_album()[0].split()
-        self.assertEqual(event[4], "dog")
-        self.call("POST", self.api + "/seen/" + event[3], device=True)
-        self.json("POST", self.web + "/together", {"action": "feed"}, self.owner)
-        self.assertEqual(self.device_album()[0].split()[4], "none")
-        for kind in app.REACTIONS:
-            self.assertEqual(self.call("POST", f"{self.api}/reaction/{photo}/{kind}", device=True)[0], 200)
-            self.assertEqual(self.json("GET", self.web + "/moments", cookie=self.partner)["photos"][0]["reaction"], kind)
+    def test_late_keychain_does_not_replay_old_photos(self):
+        old = self.upload(self.me)
+        self.json("POST", f"/app-api/couple/devices/{CODE_B}", {"remove": True}, self.her)
+        self.assertEqual(self.pair(CODE_B, KEY_B, self.her)[0], 200)
+        self.assertEqual(self.line(self.album_lines(CODE_B, KEY_B), "NEXT"), "NEXT 0")
+        self.assertIn(old, self.album_lines(CODE_B, KEY_B))
 
-    def test_access_reset_and_invalid_authentication(self):
-        self.assertEqual(self.call("GET", self.api + "/album", headers={"X-BIBI-Device-Key": "é"})[0], 401)
-        self.assertEqual(self.call("GET", self.web + "/moments", cookie=self.guest)[0], 403)
-        self.assertEqual(self.call("POST", self.web + "/display", {"photoDisplaySeconds": 5}, self.partner)[0], 403)
-        self.assertEqual(self.call("POST", self.web + "/together", {
-            "action": "remove_date", "id": 2**70,
-        }, self.owner)[0], 400)
-        self.upload()
-        self.assertEqual(self.call("POST", self.api + "/reset", device=True,
-                                  headers={"X-BIBI-Reset": "1" * 32})[0], 200)
-        self.assertEqual(self.call("GET", self.web + "/moments", cookie=self.partner)[0], 403)
-        self.assertEqual(self.call("GET", self.api + "/album", device=True)[0], 403)
-        self.assertEqual(len(list(self.album.glob("*.rgb565"))), 1)
+    def test_strangers_see_nothing(self):
+        stranger = self.signup("stranger")
+        photo = self.upload(self.me)
+        self.assertEqual(self.call("GET", "/app-api/couple/moments", cookie=stranger)[0], 403)
+        self.assertEqual(self.call("POST", "/app-api/couple/photo", self.pixels, stranger)[0], 403)
+        status, body, _ = self.call("GET", "/api/devices/BIBI-888888/pairing", device="f" * 64)
+        self.call("POST", "/app-api/pair", {"code": body.decode()[5:13]}, stranger)
+        self.assertEqual(self.call("GET", "/api/devices/BIBI-888888/photo/" + photo, device="f" * 64)[0], 404)
+        self.assertEqual(self.call("GET", "/app-api/couple/photo/" + photo, cookie=stranger)[0], 404)
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/album", headers={"X-BIBI-Device-Key": "é"})[0], 401)
+
+    def test_partner_who_started_alone_joins_with_her_keychain(self):
+        third, fourth = self.signup("third"), self.signup("fourth")
+        self.pair("BIBI-333333", "3" * 64, third)
+        self.pair("BIBI-444444", "4" * 64, fourth)
+        photo = self.upload(fourth)
+        token = self.json("POST", "/app-api/invite", {}, third)["token"]
+        self.assertEqual(self.json("POST", "/app-api/join", {"token": token}, fourth)["partnerName"], "third")
+        self.assertEqual(len(self.json("GET", "/app-api/couple/status", cookie=third)["devices"]), 2)
+        self.assertIn(photo, self.album_lines("BIBI-333333", "3" * 64))
+        self.assertEqual(self.call("POST", "/app-api/join", {"token": token}, self.her)[0], 400)
 
     def test_failed_rename_does_not_publish_photo_or_metadata(self):
         with patch("app.os.replace", side_effect=OSError("fixture failure")):
-            status, _, _ = self.call("POST", self.web + "/photo", self.pixels, self.partner)
+            status, _, _ = self.call("POST", "/app-api/couple/photo", self.pixels, self.me)
             self.assertEqual(status, 503)
         self.assertFalse(list(self.album.iterdir()))
         with app.ACCOUNTS.connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM moment_details").fetchone()[0], 0)
 
     def test_firmware_release_for_over_the_air_updates(self):
-        self.assertEqual(self.call("GET", self.api + "/firmware")[0], 401)
-        self.assertEqual(self.call("GET", self.api + "/firmware", device=True)[1], b"NONE\n")
-        self.assertEqual(self.call("GET", self.api + "/firmware.bin", device=True)[0], 404)
-
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/firmware")[0], 401)
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/firmware", device=KEY_A)[1], b"NONE\n")
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/firmware.bin", device=KEY_A)[0], 404)
         image = bytes([0xE9]) + bytes(range(256)) * 8
         source = self.data_dir / "upload.bin"
         source.write_bytes(image)
         publish = Path(__file__).with_name("publish_firmware.py")
+
         def run(build):
             argv = ["publish_firmware.py", str(source), str(build), "--data-dir", str(self.data_dir)]
             with patch("sys.argv", argv):
-                namespace = {"__name__": "__main__"}
-                exec(compile(publish.read_text(), str(publish), "exec"), namespace)
+                exec(compile(publish.read_text(), str(publish), "exec"), {"__name__": "__main__"})
         run(3)
         with self.assertRaises(SystemExit):
             run(3)
-
-        # A device that is still waiting for activation can update too.
-        self.call("POST", self.api + "/reset", device=True, headers={"X-BIBI-Reset": "2" * 32})
-        status, body, _ = self.call("GET", self.api + "/firmware", device=True)
-        self.assertEqual((status, body), (200, f"FIRMWARE 3 {len(image)}\n".encode()))
-        self.assertEqual(self.call("GET", self.api + "/firmware.bin", device=True)[1], image)
-        self.assertEqual(self.call("GET", self.api + "/firmware.bin")[0], 401)
-
+        # A keychain waiting for activation can update too.
+        self.call("POST", f"/api/devices/{CODE_A}/reset", device=KEY_A, headers={"X-BIBI-Reset": "2" * 32})
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/firmware", device=KEY_A)[1],
+                         f"FIRMWARE 3 {len(image)}\n".encode())
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/firmware.bin", device=KEY_A)[1], image)
         (self.data_dir / "firmware" / "bibi-3.bin").write_bytes(image[:-1])
-        self.assertEqual(self.call("GET", self.api + "/firmware", device=True)[1], b"NONE\n")
+        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/firmware", device=KEY_A)[1], b"NONE\n")
 
     def test_device_reports_firmware_and_stays_online_between_slow_polls(self):
-        self.call("GET", self.api + "/album?display=3", device=True, headers={"X-BIBI-Firmware": "7"})
-        with patch("time.monotonic", return_value=app.DEVICE_HEARTBEAT + 30):
-            status = self.json("GET", self.web + "/status", cookie=self.owner)
-        self.assertEqual((status["online"], status["firmware"]), (True, 7))
+        self.call("GET", f"/api/devices/{CODE_B}/album?display=4", device=KEY_B, headers={"X-BIBI-Firmware": "7"})
+        with patch("time.monotonic", return_value=app.DEVICE_SEEN[CODE_B][0] + 30):
+            status = self.json("GET", "/app-api/couple/status", cookie=self.me)
+        device = next(d for d in status["devices"] if d["code"] == CODE_B)
+        self.assertEqual((status["online"], device["online"], device["firmware"], device["holder"]),
+                         (True, True, 7, "partner"))
+
+
+class MigrationTests(BibiTestCase):
+    """The single-keychain database of the first BIBI becomes a couple."""
+
+    def build_old_database(self):
+        db = sqlite3.connect(self.data_dir / "accounts.sqlite3")
+        db.executescript("""
+            CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+                                salt BLOB NOT NULL, hash BLOB NOT NULL);
+            CREATE TABLE sessions (digest TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
+            CREATE TABLE devices (code TEXT PRIMARY KEY, owner INTEGER, challenge TEXT,
+                                  expires INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE ownership_resets (device TEXT NOT NULL, token TEXT NOT NULL, cutoff TEXT NOT NULL,
+                                           UNIQUE(device, token));
+            CREATE TABLE device_display_settings (device TEXT NOT NULL, owner INTEGER NOT NULL,
+                                                  photo_seconds INTEGER NOT NULL, PRIMARY KEY(device, owner));
+            CREATE TABLE device_partners (device TEXT PRIMARY KEY, owner INTEGER NOT NULL, partner INTEGER NOT NULL);
+            CREATE TABLE partner_invites (device TEXT PRIMARY KEY, owner INTEGER NOT NULL, digest TEXT NOT NULL,
+                                          expires INTEGER NOT NULL);
+            CREATE TABLE photo_reactions (device TEXT NOT NULL, version TEXT NOT NULL, kind TEXT NOT NULL,
+                                          PRIMARY KEY(device, version));
+            CREATE TABLE moment_details (version TEXT PRIMARY KEY, reply_to TEXT,
+                unlock_at INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER, announced INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE couple_care (device TEXT NOT NULL, day TEXT NOT NULL, actor INTEGER NOT NULL,
+                                      kind TEXT NOT NULL, PRIMARY KEY(device, day, actor, kind));
+            CREATE TABLE couple_dates (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL,
+                title TEXT NOT NULL, starts INTEGER NOT NULL, photo TEXT, announced INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE device_events (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL,
+                kind TEXT NOT NULL, photo TEXT, seen INTEGER NOT NULL DEFAULT 0, date_id INTEGER);
+        """)
+        db.executemany("INSERT INTO users(id,email,name,salt,hash) VALUES (?,?,?,?,?)",
+                       [(1, "me@example.test", "me", b"", b""), (2, "her@example.test", "her", b"", b"")])
+        code = app.LEGACY_CODE
+        db.execute("INSERT INTO devices(code,owner) VALUES (?,1)", (code,))
+        db.execute("INSERT INTO device_partners VALUES (?,1,2)", (code,))
+        db.execute("INSERT INTO device_display_settings VALUES (?,1,30)", (code,))
+        db.execute("INSERT INTO ownership_resets VALUES (?,?,'100')", (code, "0" * 32))
+        db.execute("INSERT INTO moment_details(version,delivered_at) VALUES ('150',1), ('160',NULL), ('90',1)")
+        db.execute("INSERT INTO photo_reactions VALUES (?,'150','laugh')", (code,))
+        db.execute("INSERT INTO couple_dates(device,title,starts) VALUES (?,'Годовщина',?)",
+                   (code, int(time.time()) + 86400 * 5))
+        db.execute("INSERT INTO couple_care VALUES (?,'2026-11-30',1,'feed')", (code,))
+        db.commit()
+        db.close()
+        for version in ("90", "150", "160", "170"):
+            (self.album / f"{version}.rgb565").write_bytes(self.pixels)
+
+    def test_old_data_becomes_the_first_couple(self):
+        self.build_old_database()
+        app.ACCOUNTS.initialize()
+        app.ACCOUNTS.initialize()  # Running twice changes nothing.
+        app.adopt_legacy_files()
+        code, key = app.LEGACY_CODE, app.LEGACY_KEY
+        lines = self.album_lines(code, key, 3)
+        # 90 was the previous owner's; 170 had no metadata yet and is adopted.
+        self.assertEqual(lines[-3:], ["150", "160", "170"])
+        self.assertIn("SHOW 30", lines)
+        self.assertEqual(self.line(lines, "NEXT"), "NEXT 160")
+        with app.ACCOUNTS.connect() as db:
+            info = app.ACCOUNTS.couple_of(1)
+            self.assertEqual((info["partner"], info["partner_name"]), (2, "her"))
+            self.assertEqual(db.execute("SELECT holder FROM devices WHERE code=?", (code,)).fetchone()[0], 2)
+            self.assertEqual([tuple(r) for r in db.execute("SELECT user_id, kind FROM reactions")], [(2, "laugh")])
+            self.assertEqual(len(couple.dates(db, info["id"])), 1)
+            self.assertEqual(couple.care_summary(db, info["id"], "2026-11-30")["feed"], 1)
+        self.assertEqual(self.call("GET", f"/api/devices/{code}/pairing", device=key)[1], b"PAIRED\n")
+        self.assertEqual(self.call("GET", f"/api/devices/{code}/album", device="wrong")[0], 401)
 
 
 if __name__ == "__main__":

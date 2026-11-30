@@ -1,6 +1,60 @@
 #include "bibi_server.h"
 
 #include <cstdio>
+#include <cstring>
+
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_random.h"
+#include "nvs.h"
+
+namespace {
+char device_code[12] = "BIBI-000000";
+char device_key[65] = {};
+}
+
+void bibi_identity_init() {
+    uint8_t mac[6] = {};
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK)
+        std::snprintf(device_code, sizeof(device_code), "BIBI-%02X%02X%02X", mac[3], mac[4], mac[5]);
+    nvs_handle_t handle;
+    if (nvs_open("bibi_id", NVS_READONLY, &handle) == ESP_OK) {
+        size_t length = sizeof(device_key);
+        if (nvs_get_str(handle, "key", device_key, &length) != ESP_OK || length != sizeof(device_key))
+            device_key[0] = '\0';
+        nvs_close(handle);
+    }
+    ESP_LOGI("BIBI_ID", "Keychain %s, key %s", device_code, device_key[0] ? "stored" : "not created yet");
+}
+
+const char *bibi_device_code() { return device_code; }
+
+bool bibi_identity_ensure_key() {
+    if (device_key[0]) return true;
+    uint8_t random[32];
+    esp_fill_random(random, sizeof(random));
+    char key[65];
+    for (size_t i = 0; i < sizeof(random); ++i)
+        std::snprintf(key + i * 2, 3, "%02x", static_cast<unsigned>(random[i]));
+    nvs_handle_t handle;
+    esp_err_t result = nvs_open("bibi_id", NVS_READWRITE, &handle);
+    if (result == ESP_OK) {
+        result = nvs_set_str(handle, "key", key);
+        if (result == ESP_OK) result = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    if (result != ESP_OK) {
+        ESP_LOGE("BIBI_ID", "Could not store the device key: %s", esp_err_to_name(result));
+        return false;
+    }
+    std::memcpy(device_key, key, sizeof(device_key));
+    ESP_LOGI("BIBI_ID", "Created the device key");
+    return true;
+}
+
+void bibi_device_url(char *out, size_t capacity, const char *suffix) {
+    std::snprintf(out, capacity, "%s/api/devices/%s/%s", BIBI_SERVER_ORIGIN, device_code, suffix);
+}
 
 // Let's Encrypt roots from https://letsencrypt.org/certificates/ (verified by
 // SHA-256 fingerprint): ISRG Root X1, ISRG Root X2, Root YE and Root YR.
@@ -104,7 +158,7 @@ const size_t bibi_server_ca_len = sizeof(bibi_server_ca);
 void bibi_add_device_headers(esp_http_client_handle_t client) {
     static char build[12];
     if (!build[0]) std::snprintf(build, sizeof(build), "%d", BIBI_FIRMWARE_BUILD);
-    esp_http_client_set_header(client, "X-BIBI-Device-Key", BIBI_DEVICE_API_KEY);
+    esp_http_client_set_header(client, "X-BIBI-Device-Key", device_key);
     esp_http_client_set_header(client, "X-BIBI-Firmware", build);
     esp_http_client_set_header(client, "Cache-Control", "no-store");
 }
