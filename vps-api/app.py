@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import hmac
 import json
 import os
 import re
@@ -11,14 +10,16 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
-from datetime import datetime
+from datetime import date as Date, datetime
 from zoneinfo import ZoneInfo
 from accounts import Accounts, COOKIE_NAME, SESSION_TTL
 import couple
 
 
-DEVICE_CODE = os.environ.get("BIBI_DEVICE_CODE", "BIBI-7K2P9")
-DEVICE_KEY = os.environ["BIBI_DEVICE_KEY"]
+# The first BIBI was built with one shared key. It keeps working until it is
+# reflashed with firmware that generates its own key.
+LEGACY_CODE = os.environ.get("BIBI_DEVICE_CODE", "BIBI-7K2P9")
+LEGACY_KEY = os.environ.get("BIBI_DEVICE_KEY") or None
 WEB_ORIGIN = os.environ.get(
     "BIBI_WEB_ORIGIN", "https://bibi.89.108.79.42.nip.io",
 )
@@ -30,14 +31,16 @@ ALBUM_DIR = DATA_DIR / "album"
 FIRMWARE_DIR = DATA_DIR / "firmware"
 ALBUM_WINDOW = 32
 ALBUM_LOCK = threading.Lock()
-ACCOUNTS = Accounts(DATA_DIR / "accounts.sqlite3")
+ACCOUNTS = Accounts(DATA_DIR / "accounts.sqlite3", LEGACY_CODE, LEGACY_KEY)
 AUTH_SLOTS = threading.BoundedSemaphore(4)
 REACTIONS = ("heart", "laugh", "think", "angry", "kiss")
-DEVICE_HEARTBEAT = 0.0
-DEVICE_FIRMWARE = None
+# code -> (time.monotonic() of the last album poll, firmware build or None)
+DEVICE_SEEN = {}
 # BIBI polls every 5 s while someone is looking at it and every 15 s while the
 # screen sleeps. Allow two missed polls before the web app shows it offline.
 ONLINE_WINDOW = 45
+DEVICE_PATH = re.compile(r"/api/devices/([^/]+)/(.+)")
+VERSION = re.compile(r"[1-9][0-9]{0,19}")
 
 
 def album_versions() -> list[int]:
@@ -45,17 +48,6 @@ def album_versions() -> list[int]:
         int(path.stem) for path in ALBUM_DIR.glob("*.rgb565")
         if path.stem.isascii() and path.stem.isdecimal()
     )
-
-
-def active_album(include_scheduled=False) -> list[int]:
-    cutoff = ACCOUNTS.album_cutoff(DEVICE_CODE)
-    versions = [version for version in album_versions() if version > cutoff]
-    if include_scheduled:
-        return versions
-    with ACCOUNTS.connect() as db:
-        locked = {row[0] for row in db.execute("SELECT version FROM moment_details WHERE unlock_at>?",
-                                              (int(time.time()),))}
-    return [version for version in versions if str(version) not in locked]
 
 
 def firmware_release():
@@ -92,8 +84,22 @@ def import_latest() -> None:
         os.link(PHOTO_PATH, destination)
 
 
-def save_photo(body: bytes, reply=None, unlock_at=0) -> int:
-    floor = max(max(album_versions(), default=0), ACCOUNTS.album_cutoff(DEVICE_CODE))
+def adopt_legacy_files() -> None:
+    """Album files without metadata belong to the first keychain's couple."""
+    with ACCOUNTS.connect() as db:
+        row = db.execute("SELECT couple_id FROM devices WHERE code=?", (LEGACY_CODE,)).fetchone()
+        if not row or row[0] is None:
+            return
+        cutoff = db.execute("""SELECT cutoff FROM ownership_resets WHERE device=?
+                               ORDER BY rowid DESC LIMIT 1""", (LEGACY_CODE,)).fetchone()
+        cutoff = int(cutoff[0]) if cutoff else 0
+        db.execute("BEGIN IMMEDIATE")
+        couple.adopt_files(db, row[0], [v for v in album_versions() if v > cutoff])
+        db.execute("COMMIT")
+
+
+def save_photo(body: bytes, couple_id, sender, reply=None, unlock_at=0) -> int:
+    floor = max(album_versions(), default=0)
     with ACCOUNTS.connect() as db:
         last = db.execute("SELECT version FROM moment_details ORDER BY length(version) DESC, version DESC LIMIT 1").fetchone()
     if last:
@@ -108,8 +114,7 @@ def save_photo(body: bytes, reply=None, unlock_at=0) -> int:
         with ACCOUNTS.connect() as db:
             # Publish metadata before the file. Even if the process stops
             # between the two, a surprise cannot be exposed as an ordinary photo.
-            db.execute("INSERT INTO moment_details(version,reply_to,unlock_at) VALUES (?,?,?)",
-                       (str(version), reply, unlock_at))
+            couple.add_photo(db, version, couple_id, sender, reply, unlock_at)
             try:
                 os.replace(temp_name, ALBUM_DIR / f"{version}.rgb565")
             except OSError:
@@ -120,12 +125,20 @@ def save_photo(body: bytes, reply=None, unlock_at=0) -> int:
     return version
 
 
-def same_secret(value: str | None, expected: str) -> bool:
-    return bool(value) and value.isascii() and hmac.compare_digest(value, expected)
+def couple_album(couple_id, include_scheduled=False):
+    present = set(album_versions())
+    with ACCOUNTS.connect() as db:
+        versions = couple.album(db, couple_id, int(time.time()), include_scheduled)
+    return [version for version in versions if version in present]
+
+
+def device_online(code):
+    seen = DEVICE_SEEN.get(code)
+    return bool(seen) and time.monotonic() - seen[0] < ONLINE_WINDOW
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "BIBI-API/1.0"
+    server_version = "BIBI-API/2.0"
 
     def log_message(self, fmt, *args):
         print(f"{self.address_string()} - {fmt % args}", flush=True)
@@ -146,11 +159,11 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
         self.finish_response(status, body, "application/json; charset=utf-8", cookie)
 
+    def text(self, body: str):
+        self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
+
     def error(self, status, reason):
         self.json_response(status, {"ok": False, "error": reason})
-
-    def authorized_device(self) -> bool:
-        return same_secret(self.headers.get("X-BIBI-Device-Key"), DEVICE_KEY)
 
     def session_token(self):
         cookie = SimpleCookie()
@@ -159,185 +172,6 @@ class Handler(BaseHTTPRequestHandler):
         except CookieError:
             return None
         return cookie[COOKIE_NAME].value if COOKIE_NAME in cookie else None
-
-    def session_access(self):
-        user = ACCOUNTS.session_user(self.session_token())
-        return ACCOUNTS.access(DEVICE_CODE, user["id"]) if user else None
-
-    def session_data(self, user):
-        access = ACCOUNTS.access(DEVICE_CODE, user["id"]) if user else None
-        return {"name": user["name"] if user else None,
-                "paired": bool(access), "canManageDevice": access == "owner"}
-
-    def status(self):
-        versions = active_album()
-        payload = {"ok": True, "code": DEVICE_CODE, "hasPhoto": bool(versions),
-                   "photoDisplaySeconds": ACCOUNTS.photo_seconds(DEVICE_CODE),
-                   "online": DEVICE_HEARTBEAT > 0 and time.monotonic() - DEVICE_HEARTBEAT < ONLINE_WINDOW,
-                   "firmware": DEVICE_FIRMWARE}
-        if versions:
-            version = str(versions[-1])
-            with ACCOUNTS.connect() as db:
-                details = couple.photo_details(db, [version]).get(version)
-            payload.update(version=version, bytes=PHOTO_BYTES,
-                           delivered=bool(details.get("delivered_at")) if details else None)
-        self.json_response(200, payload)
-
-    def valid_device_path(self, suffix: str) -> bool:
-        return urlparse(self.path).path == f"/api/devices/{DEVICE_CODE}/{suffix}"
-
-    def do_GET(self):
-        path = urlparse(self.path).path
-        if path == "/health":
-            self.json_response(200, {"ok": True})
-            return
-        if path == "/app-api/session":
-            user = ACCOUNTS.session_user(self.session_token())
-            self.json_response(200, self.session_data(user))
-            return
-        web_prefix = f"/app-api/devices/{DEVICE_CODE}/"
-        if path.startswith(web_prefix):
-            with ALBUM_LOCK:
-                self.web_media(path.removeprefix(web_prefix))
-            return
-        if self.valid_device_path("firmware") or self.valid_device_path("firmware.bin"):
-            self.firmware(path.endswith(".bin"))
-            return
-        if self.valid_device_path("pairing"):
-            if not self.authorized_device():
-                self.error(401, "unauthorized")
-                return
-            code = ACCOUNTS.pairing_code(DEVICE_CODE)
-            body = f"PAIR {code}\n" if code else "PAIRED\n"
-            self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
-            return
-        with ALBUM_LOCK:
-            self.device_media(path)
-
-    def firmware(self, binary):
-        # Devices waiting for activation may need a fix too, so only the
-        # device key is required here, not a paired owner.
-        if not self.authorized_device():
-            self.error(401, "unauthorized")
-            return
-        release = firmware_release()
-        if not binary:
-            body = f"FIRMWARE {release[0]} {release[1]}\n" if release else "NONE\n"
-            self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
-        elif not release:
-            self.error(404, "no_firmware")
-        else:
-            self.finish_response(200, release[2].read_bytes(), "application/octet-stream")
-
-    def device_media(self, path):
-        global DEVICE_HEARTBEAT, DEVICE_FIRMWARE
-        if self.valid_device_path("status"):
-            if not self.can_read_device():
-                return
-            self.status()
-            return
-        if self.valid_device_path("album"):
-            if not self.can_read_device():
-                return
-            DEVICE_HEARTBEAT = time.monotonic()
-            build = self.headers.get("X-BIBI-Firmware", "")
-            if build.isascii() and build.isdecimal() and len(build) <= 9:
-                DEVICE_FIRMWARE = int(build)
-            album = active_album()
-            body = "".join(f"{version}\n" for version in album[-ALBUM_WINDOW:])
-            query = urlparse(self.path).query
-            if query in ("display=1", "display=2", "display=3"):
-                body = f"SHOW {ACCOUNTS.photo_seconds(DEVICE_CODE)}\n" + body
-            if query in ("display=2", "display=3"):
-                cutoff = str(ACCOUNTS.album_cutoff(DEVICE_CODE))
-                available = {str(version) for version in album}
-                present = {str(version) for version in album_versions()}
-                with ACCOUNTS.connect() as db:
-                    pending, count, days = couple.device_state(db, DEVICE_CODE, cutoff, available, present)
-                    if query == "display=3":
-                        body = f"NEXT {couple.next_delivery(db, available)}\n" + body
-                if pending:
-                    event = f'{pending["id"]} {pending["kind"]} {pending["photo"] or 0}'
-                else:
-                    event = "0 none 0"
-                body = f"PAIR {count} {days} {event}\n" + body
-            self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
-            return
-        photo_prefix = f"/api/devices/{DEVICE_CODE}/photo/"
-        if self.valid_device_path("photo") or path.startswith(photo_prefix):
-            if not self.can_read_device():
-                return
-            if path.startswith(photo_prefix):
-                version = path[len(photo_prefix):]
-                if not (version.isascii() and version.isdecimal() and len(version) <= 20):
-                    self.json_response(404, {"ok": False, "error": "no_photo"})
-                    return
-                if not self.photo_exists(version):
-                    self.error(404, "no_photo")
-                    return
-            else:
-                versions = active_album()
-                version = str(versions[-1]) if versions else ""
-            try:
-                body = (ALBUM_DIR / f"{version}.rgb565").read_bytes()
-            except FileNotFoundError:
-                self.json_response(404, {"ok": False, "error": "no_photo"})
-                return
-            self.finish_response(200, body, "application/x-bibi-rgb565")
-            return
-        self.json_response(404, {"ok": False, "error": "not_found"})
-
-    def web_media(self, path):
-        access = self.session_access()
-        if not access:
-            self.error(403, "pairing_required")
-        elif path == "status":
-            self.status()
-        elif path == "partner":
-            self.json_response(200, {"name": ACCOUNTS.partner_name(DEVICE_CODE) if access == "owner" else None})
-        elif path == "moments":
-            versions = [str(version) for version in reversed(active_album(True)[-ALBUM_WINDOW:])]
-            reactions = ACCOUNTS.reactions(DEVICE_CODE, versions)
-            with ACCOUNTS.connect() as db:
-                details = couple.photo_details(db, versions)
-            now = time.time()
-            self.json_response(200, {"photos": [
-                {"version": version, "reaction": reactions.get(version), "replyTo": row.get("reply_to"),
-                 "unlockAt": row.get("unlock_at") or None, "locked": row.get("unlock_at", 0) > now,
-                 "delivered": bool(row.get("delivered_at")) if row else None}
-                for version in versions for row in (details.get(version, {}),)
-            ]})
-        elif path == "together":
-            with ACCOUNTS.connect() as db:
-                self.json_response(200, {"care": couple.care_summary(db, DEVICE_CODE, today()),
-                                         "dates": couple.dates(db, DEVICE_CODE)})
-        elif path.startswith("photo/"):
-            version = path.removeprefix("photo/")
-            if not self.photo_exists(version):
-                self.error(404, "no_photo")
-                return
-            self.finish_response(200, (ALBUM_DIR / f"{version}.rgb565").read_bytes(),
-                                 "application/x-bibi-rgb565")
-        else:
-            self.error(404, "not_found")
-
-    def photo_exists(self, version):
-        if (not isinstance(version, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", version)
-                or int(version) <= ACCOUNTS.album_cutoff(DEVICE_CODE)
-                or not (ALBUM_DIR / f"{version}.rgb565").is_file()):
-            return False
-        with ACCOUNTS.connect() as db:
-            row = db.execute("SELECT unlock_at FROM moment_details WHERE version=?", (version,)).fetchone()
-        return not row or row[0] <= int(time.time())
-
-    def can_read_device(self):
-        if not self.authorized_device():
-            self.error(401, "unauthorized")
-        elif not ACCOUNTS.owner(DEVICE_CODE):
-            self.error(403, "pairing_required")
-        else:
-            return True
-        return False
 
     def read_json(self):
         try:
@@ -349,20 +183,236 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError):
             return None
 
+    # ------------------------------------------------------------- web session
+
+    def web_user(self):
+        """(user, couple) of the signed-in person; couple may be None."""
+        user = ACCOUNTS.session_user(self.session_token())
+        return (user, ACCOUNTS.couple_of(user["id"])) if user else (None, None)
+
+    def session_data(self, user):
+        info = ACCOUNTS.couple_of(user["id"]) if user else None
+        devices = ACCOUNTS.devices_of(info["id"]) if info else []
+        return {"name": user["name"] if user else None,
+                "paired": bool(devices),
+                "canManageDevice": bool(devices),
+                "canInvite": bool(info) and info["partner"] is None,
+                "partnerName": info["partner_name"] if info else None}
+
+    @staticmethod
+    def holder_label(holder, user_id):
+        return None if holder is None else "me" if holder == user_id else "partner"
+
+    def status(self, user, info):
+        versions = couple_album(info["id"])
+        devices = ACCOUNTS.devices_of(info["id"])
+        payload = {"ok": True, "hasPhoto": bool(versions), "photoDisplaySeconds": info["photo_seconds"],
+                   "online": any(device_online(d["code"]) for d in devices),
+                   "devices": [{"code": d["code"], "holder": self.holder_label(d["holder"], user["id"]),
+                                "online": device_online(d["code"]),
+                                "firmware": DEVICE_SEEN.get(d["code"], (0, None))[1]} for d in devices]}
+        if versions:
+            version = str(versions[-1])
+            with ACCOUNTS.connect() as db:
+                details = couple.photo_details(db, info["id"], [version], user["id"]).get(version)
+            payload.update(version=version, bytes=PHOTO_BYTES,
+                           delivered=details["delivered"] if details else None)
+        self.json_response(200, payload)
+
+    def web_get(self, path):
+        user, info = self.web_user()
+        if not info or not ACCOUNTS.devices_of(info["id"]):
+            self.error(403, "pairing_required")
+            return
+        if path == "status":
+            self.status(user, info)
+        elif path == "partner":
+            self.json_response(200, {"name": info["partner_name"]})
+        elif path == "moments":
+            versions = [str(v) for v in reversed(couple_album(info["id"], True)[-ALBUM_WINDOW:])]
+            with ACCOUNTS.connect() as db:
+                details = couple.photo_details(db, info["id"], versions, user["id"])
+            now = time.time()
+            photos = []
+            for version in versions:
+                row = details.get(version, {})
+                reactions = row.get("reactions", {})
+                sender = row.get("sender")
+                others = [kind for person, kind in reactions.items() if person != sender]
+                photos.append({
+                    "version": version, "sender": self.holder_label(sender, user["id"]),
+                    "reaction": others[0] if others else None,
+                    "myReaction": reactions.get(user["id"]),
+                    "partnerReaction": reactions.get(info["partner"]) if info["partner"] else None,
+                    "replyTo": row.get("reply_to"), "unlockAt": row.get("unlock_at") or None,
+                    "locked": (row.get("unlock_at") or 0) > now, "delivered": row.get("delivered"),
+                })
+            self.json_response(200, {"photos": photos})
+        elif path == "together":
+            day = today()
+            with ACCOUNTS.connect() as db:
+                self.json_response(200, {
+                    "care": couple.care_summary(db, info["id"], day), "dates": couple.dates(db, info["id"]),
+                    "togetherSince": info["together_since"],
+                    "togetherDays": couple.together_days(info["together_since"], day)})
+        elif path.startswith("photo/"):
+            version = path.removeprefix("photo/")
+            if not self.photo_visible(info["id"], version):
+                self.error(404, "no_photo")
+                return
+            self.finish_response(200, (ALBUM_DIR / f"{version}.rgb565").read_bytes(),
+                                 "application/x-bibi-rgb565")
+        else:
+            self.error(404, "not_found")
+
+    def photo_visible(self, couple_id, version):
+        if not isinstance(version, str) or not VERSION.fullmatch(version):
+            return False
+        if not (ALBUM_DIR / f"{version}.rgb565").is_file():
+            return False
+        with ACCOUNTS.connect() as db:
+            row = couple.photo_row(db, version)
+        return bool(row) and row["couple_id"] == couple_id and row["unlock_at"] <= int(time.time())
+
+    # ----------------------------------------------------------------- devices
+
+    def device_get(self, code, action):
+        key = self.headers.get("X-BIBI-Device-Key", "")
+        if action == "pairing":
+            result, challenge = ACCOUNTS.pairing_code(code, key)
+            if result == "paired":
+                self.text("PAIRED\n")
+            elif result == "code":
+                self.text(f"PAIR {challenge}\n")
+            else:
+                self.error({"unknown_device": 404, "busy": 409}.get(result, 401), result)
+            return
+        ok, couple_id, holder = ACCOUNTS.authenticate(code, key)
+        if not ok:
+            self.error(401, "unauthorized")
+            return
+        if action in ("firmware", "firmware.bin"):
+            # Keychains waiting for activation may need a fix too.
+            self.firmware(action.endswith(".bin"))
+            return
+        if couple_id is None:
+            self.error(403, "pairing_required")
+            return
+        if action == "album":
+            with ALBUM_LOCK:
+                self.device_album(code, couple_id, holder)
+        elif action == "photo" or action.startswith("photo/"):
+            with ALBUM_LOCK:
+                version = action.removeprefix("photo").removeprefix("/")
+                if not version:
+                    versions = couple_album(couple_id)
+                    version = str(versions[-1]) if versions else ""
+                if not self.photo_visible(couple_id, version):
+                    self.error(404, "no_photo")
+                    return
+                self.finish_response(200, (ALBUM_DIR / f"{version}.rgb565").read_bytes(),
+                                     "application/x-bibi-rgb565")
+        else:
+            self.error(404, "not_found")
+
+    def device_album(self, code, couple_id, holder):
+        build = self.headers.get("X-BIBI-Firmware", "")
+        DEVICE_SEEN[code] = (time.monotonic(),
+                             int(build) if build.isascii() and build.isdecimal() and len(build) <= 9 else None)
+        query = urlparse(self.path).query
+        display = int(query[8:]) if re.fullmatch(r"display=[1-4]", query) else 0
+        album = couple_album(couple_id)
+        available = {str(version) for version in album}
+        present = {str(version) for version in album_versions()}
+        with ACCOUNTS.connect() as db:
+            seconds = db.execute("SELECT photo_seconds FROM couples WHERE id=?", (couple_id,)).fetchone()[0]
+        lines = [f"{version}\n" for version in album[-ALBUM_WINDOW:]]
+        if display >= 1:
+            lines.insert(0, f"SHOW {seconds}\n")
+        if display >= 2:
+            with ACCOUNTS.connect() as db:
+                pending, count, days, together = couple.device_state(
+                    db, couple_id, code, holder, available, present, today(), display >= 4)
+                if display >= 3:
+                    lines.insert(0, f"NEXT {couple.next_delivery(db, couple_id, code, holder, available)}\n")
+            event = f'{pending["id"]} {pending["kind"]} {pending["photo"] or 0}' if pending else "0 none 0"
+            lines.insert(0, f"PAIR {count} {days} {event}\n")
+            if display >= 4:
+                lines.insert(0, f"TOGETHER {together}\n")
+        self.text("".join(lines))
+
+    def device_post(self, code, action):
+        ok, couple_id, holder = ACCOUNTS.authenticate(code, self.headers.get("X-BIBI-Device-Key", ""))
+        if not ok:
+            self.error(401, "unauthorized")
+            return
+        if action == "reset":
+            token = self.headers.get("X-BIBI-Reset", "")
+            if not re.fullmatch(r"[a-f0-9]{32}", token):
+                self.error(400, "invalid_reset")
+                return
+            with ALBUM_LOCK:
+                ACCOUNTS.reset_from_device(code, token)
+            self.text("RESET\n")
+            return
+        if couple_id is None:
+            self.error(403, "pairing_required")
+            return
+        kind, _, value = action.partition("/")
+        with ALBUM_LOCK:
+            if kind == "reaction":
+                version, _, reaction = value.partition("/")
+                if reaction not in REACTIONS or not self.photo_visible(couple_id, version):
+                    self.error(400, "invalid_reaction")
+                    return
+                with ACCOUNTS.connect() as db:
+                    owner = db.execute("SELECT owner FROM couples WHERE id=?", (couple_id,)).fetchone()[0]
+                    couple.react(db, couple_id, version, holder if holder is not None else owner, reaction)
+                self.text("SENT\n")
+            elif kind in ("delivered", "seen"):
+                if not VERSION.fullmatch(value):
+                    self.error(400, "invalid_ack")
+                    return
+                with ACCOUNTS.connect() as db:
+                    if kind == "seen":
+                        db.execute("DELETE FROM device_events WHERE device=? AND CAST(id AS TEXT)=?", (code, value))
+                    elif self.photo_visible(couple_id, value):
+                        couple.deliver(db, value, code)
+                self.text("OK\n")
+            else:
+                self.error(404, "not_found")
+
+    def firmware(self, binary):
+        release = firmware_release()
+        if not binary:
+            self.text(f"FIRMWARE {release[0]} {release[1]}\n" if release else "NONE\n")
+        elif not release:
+            self.error(404, "no_firmware")
+        else:
+            self.finish_response(200, release[2].read_bytes(), "application/octet-stream")
+
+    # ------------------------------------------------------------------ routes
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/health":
+            self.json_response(200, {"ok": True})
+        elif path == "/app-api/session":
+            user = ACCOUNTS.session_user(self.session_token())
+            self.json_response(200, self.session_data(user))
+        elif path.startswith("/app-api/couple/"):
+            with ALBUM_LOCK:
+                self.web_get(path.removeprefix("/app-api/couple/"))
+        elif match := DEVICE_PATH.fullmatch(path):
+            self.device_get(*match.groups())
+        else:
+            self.error(404, "not_found")
+
     def do_POST(self):
         path = urlparse(self.path).path
-        if self.valid_device_path("reset"):
-            self.reset_device()
+        if match := DEVICE_PATH.fullmatch(path):
+            self.device_post(*match.groups())
             return
-        reaction_prefix = f"/api/devices/{DEVICE_CODE}/reaction/"
-        if path.startswith(reaction_prefix):
-            self.react_to_photo(path.removeprefix(reaction_prefix))
-            return
-        for kind in ("delivered", "seen"):
-            prefix = f"/api/devices/{DEVICE_CODE}/{kind}/"
-            if path.startswith(prefix):
-                self.acknowledge(kind, path.removeprefix(prefix))
-                return
         if not path.startswith("/app-api/"):
             self.error(404, "not_found")
             return
@@ -372,23 +422,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/app-api/logout":
             ACCOUNTS.sign_out(self.session_token())
             self.json_response(200, {"ok": True}, "")
-            return
-        if path in ("/app-api/register", "/app-api/login", "/app-api/pair"):
+        elif path in ("/app-api/register", "/app-api/login"):
             self.account_action(path)
-            return
-        if path == f"/app-api/devices/{DEVICE_CODE}/display":
-            self.set_display()
-            return
-        if path in ("/app-api/invite", "/app-api/join"):
+        elif path == "/app-api/pair":
+            self.pair()
+        elif path in ("/app-api/invite", "/app-api/join"):
             self.partner_action(path)
-            return
-        if path == f"/app-api/devices/{DEVICE_CODE}/together":
-            self.together()
-            return
-        if path != f"/app-api/devices/{DEVICE_CODE}/photo":
+        elif path == "/app-api/couple/photo":
+            self.upload()
+        elif path.startswith("/app-api/couple/"):
+            self.couple_action(path.removeprefix("/app-api/couple/"))
+        else:
             self.error(404, "not_found")
-            return
-        if not self.session_access():
+
+    # ------------------------------------------------------------- web actions
+
+    def upload(self):
+        user, info = self.web_user()
+        if not info:
             self.error(403, "pairing_required")
             return
         if self.headers.get("Content-Type") != "application/x-bibi-rgb565":
@@ -399,23 +450,17 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         if length != PHOTO_BYTES:
-            self.json_response(
-                400,
-                {"ok": False, "error": "invalid_size", "expected": PHOTO_BYTES},
-            )
+            self.json_response(400, {"ok": False, "error": "invalid_size", "expected": PHOTO_BYTES})
             return
         body = self.rfile.read(length)
         if len(body) != PHOTO_BYTES:
             self.json_response(400, {"ok": False, "error": "incomplete_upload"})
             return
         with ALBUM_LOCK:
-            if not self.session_access():
-                self.error(403, "pairing_required")
-                return
             reply = self.headers.get("X-BIBI-Reply")
             unlock = self.headers.get("X-BIBI-Unlock", "0")
             now = int(time.time())
-            if (reply and not self.photo_exists(reply)) or not re.fullmatch(r"[0-9]{1,10}", unlock):
+            if (reply and not self.photo_visible(info["id"], reply)) or not re.fullmatch(r"[0-9]{1,10}", unlock):
                 self.error(400, "invalid_moment")
                 return
             unlock_at = int(unlock)
@@ -423,157 +468,146 @@ class Handler(BaseHTTPRequestHandler):
                 self.error(400, "invalid_moment")
                 return
             try:
-                version = save_photo(body, reply, unlock_at)
+                version = save_photo(body, info["id"], user["id"], reply, unlock_at)
             except (OSError, sqlite3.Error) as error:
                 self.log_error("Could not store the uploaded photo (%s)", type(error).__name__)
                 self.error(503, "storage_error")
                 return
         self.json_response(200, {"ok": True, "version": str(version), "bytes": PHOTO_BYTES})
 
-    def acknowledge(self, kind, value):
-        with ALBUM_LOCK:
-            if not self.can_read_device():
-                return
-            if not re.fullmatch(r"[1-9][0-9]{0,19}", value):
-                self.error(400, "invalid_ack")
-                return
-            with ACCOUNTS.connect() as db:
-                if kind == "seen":
-                    db.execute("DELETE FROM device_events WHERE device=? AND CAST(id AS TEXT)=?",
-                               (DEVICE_CODE, value))
-                elif self.photo_exists(value):
-                    db.execute("""
-                        INSERT INTO moment_details(version,delivered_at) VALUES (?,?)
-                        ON CONFLICT(version) DO UPDATE SET delivered_at=COALESCE(delivered_at,excluded.delivered_at)
-                    """, (value, int(time.time())))
-        self.finish_response(200, b"OK\n", "text/plain; charset=ascii")
-
-    def together(self):
-        user = ACCOUNTS.session_user(self.session_token())
+    def couple_action(self, path):
+        user, info = self.web_user()
         data = self.read_json()
-        if not data or not user:
+        if not info:
             self.error(403, "pairing_required")
             return
+        if data is None:
+            self.error(400, "invalid_fields")
+            return
         with ALBUM_LOCK:
-            if not ACCOUNTS.access(DEVICE_CODE, user["id"]):
-                self.error(403, "pairing_required")
-                return
-            action = data.get("action")
-            with ACCOUNTS.connect() as db:
-                if action in ("feed", "play"):
-                    result = {"care": couple.care(db, DEVICE_CODE, user["id"], action, today())}
-                elif action == "heart":
-                    count = db.execute("SELECT COUNT(*) FROM device_events WHERE device=? AND seen=0",
-                                       (DEVICE_CODE,)).fetchone()[0]
-                    if count >= 32:
-                        self.error(429, "try_later")
-                        return
-                    couple.event(db, DEVICE_CODE, "heart")
-                    result = {}
-                elif action == "date":
-                    title, starts, photo = data.get("title"), data.get("starts"), data.get("photo")
-                    if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 38
-                            or any(0xD800 <= ord(c) <= 0xDFFF for c in title)
-                            or type(starts) is not int or not int(time.time()) - 86400 < starts < time.time() + 3650 * 86400
-                            or (photo and not self.photo_exists(photo)) or len(couple.dates(db, DEVICE_CODE)) >= 8):
-                        self.error(400, "invalid_date")
-                        return
-                    db.execute("INSERT INTO couple_dates(device,title,starts,photo) VALUES (?,?,?,?)",
-                               (DEVICE_CODE, title.strip(), starts, photo or None))
-                    result = {"dates": couple.dates(db, DEVICE_CODE)}
-                elif action == "remove_date" and type(data.get("id")) is int:
-                    if not 0 < data["id"] < 2**63:
-                        self.error(400, "invalid_date")
-                        return
-                    db.execute("BEGIN IMMEDIATE")
-                    db.execute("DELETE FROM couple_dates WHERE device=? AND id=?", (DEVICE_CODE, data["id"]))
-                    db.execute("DELETE FROM device_events WHERE device=? AND date_id=?", (DEVICE_CODE, data["id"]))
-                    db.execute("COMMIT")
-                    result = {"dates": couple.dates(db, DEVICE_CODE)}
-                else:
-                    self.error(400, "invalid_action")
+            if path == "display":
+                seconds = data.get("photoDisplaySeconds")
+                if type(seconds) is not int or seconds not in (5, 10, 30, 60):
+                    self.error(400, "invalid_duration")
                     return
+                ACCOUNTS.set_photo_seconds(info["id"], seconds)
+                self.json_response(200, {"ok": True, "photoDisplaySeconds": seconds})
+            elif path == "together":
+                self.together(user, info, data)
+            elif path.startswith("devices/"):
+                code = path.removeprefix("devices/")
+                if data.get("remove") is True:
+                    done = ACCOUNTS.release(info["id"], code)
+                elif data.get("holder") in ("me", "partner"):
+                    holder = user["id"] if data["holder"] == "me" else info["partner"]
+                    done = holder is not None and ACCOUNTS.set_holder(info["id"], code, holder)
+                else:
+                    done = False
+                if not done:
+                    self.error(400, "invalid_device")
+                    return
+                self.json_response(200, {"ok": True, **self.session_data(user)})
+            else:
+                self.error(404, "not_found")
+
+    def together(self, user, info, data):
+        couple_id = info["id"]
+        action = data.get("action")
+        with ACCOUNTS.connect() as db:
+            if action in ("feed", "play"):
+                result = {"care": couple.care(db, couple_id, user["id"], action, today())}
+            elif action == "heart":
+                targets = couple.recipients(db, couple_id, user["id"])
+                busy = db.execute("SELECT COUNT(*) FROM device_events WHERE seen=0 AND device IN (%s)"
+                                  % ",".join("?" * len(targets)), targets).fetchone()[0] if targets else 0
+                if busy >= 32:
+                    self.error(429, "try_later")
+                    return
+                for device in targets:
+                    couple.event(db, device, "heart")
+                result = {}
+            elif action == "react":
+                version, kind = data.get("version"), data.get("kind")
+                if kind not in REACTIONS or not self.photo_visible(couple_id, version):
+                    self.error(400, "invalid_reaction")
+                    return
+                couple.react(db, couple_id, version, user["id"], kind)
+                result = {}
+            elif action == "since":
+                day = data.get("date")
+                if day is not None:
+                    try:
+                        valid = (isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day)
+                                 and Date(1950, 1, 1) <= Date.fromisoformat(day) <= Date.fromisoformat(today()))
+                    except ValueError:
+                        valid = False
+                    if not valid:
+                        self.error(400, "invalid_date")
+                        return
+                ACCOUNTS.set_together_since(couple_id, day)
+                result = {"togetherSince": day, "togetherDays": couple.together_days(day, today())}
+            elif action == "date":
+                title, starts, photo = data.get("title"), data.get("starts"), data.get("photo")
+                if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 38
+                        or any(0xD800 <= ord(c) <= 0xDFFF for c in title)
+                        or type(starts) is not int or not int(time.time()) - 86400 < starts < time.time() + 3650 * 86400
+                        or (photo and not self.photo_visible(couple_id, photo))
+                        or len(couple.dates(db, couple_id)) >= 8):
+                    self.error(400, "invalid_date")
+                    return
+                db.execute("INSERT INTO dates(couple_id,title,starts,photo) VALUES (?,?,?,?)",
+                           (couple_id, title.strip(), starts, photo or None))
+                result = {"dates": couple.dates(db, couple_id)}
+            elif action == "remove_date" and type(data.get("id")) is int:
+                if not 0 < data["id"] < 2**63:
+                    self.error(400, "invalid_date")
+                    return
+                couple.remove_date(db, couple_id, data["id"])
+                result = {"dates": couple.dates(db, couple_id)}
+            else:
+                self.error(400, "invalid_action")
+                return
         self.json_response(200, {"ok": True, **result})
 
-    def react_to_photo(self, target):
-        version, _, kind = target.partition("/")
+    def pair(self):
+        user = ACCOUNTS.session_user(self.session_token())
+        data = self.read_json()
+        if not user:
+            self.error(401, "login_required")
+            return
         with ALBUM_LOCK:
-            if not self.can_read_device():
-                return
-            if kind not in REACTIONS or not self.photo_exists(version):
-                self.error(400, "invalid_reaction")
-                return
-            ACCOUNTS.react(DEVICE_CODE, version, kind)
-        self.finish_response(200, b"SENT\n", "text/plain; charset=ascii")
+            issue, _ = ACCOUNTS.claim(user["id"], data.get("code") if data else None)
+        if issue:
+            self.error(409 if issue in ("device_claimed", "too_many_devices") else 400, issue)
+            return
+        self.json_response(200, {"ok": True, **self.session_data(user)})
 
     def partner_action(self, path):
-        user = ACCOUNTS.session_user(self.session_token())
+        user, info = self.web_user()
         if not user:
             self.error(401, "login_required")
             return
         data = self.read_json() if path == "/app-api/join" else None
         with ALBUM_LOCK:
             if path == "/app-api/invite":
-                if user["id"] != ACCOUNTS.owner(DEVICE_CODE):
+                if not info:
                     self.error(403, "pairing_required")
-                elif ACCOUNTS.partner_name(DEVICE_CODE) is not None:
+                elif info["partner"] is not None:
                     self.error(409, "partner_linked")
                 else:
-                    self.json_response(200, {"token": ACCOUNTS.issue_invite(DEVICE_CODE, user["id"])})
+                    self.json_response(200, {"token": ACCOUNTS.issue_invite(info["id"])})
                 return
-            issue = ACCOUNTS.join_partner(DEVICE_CODE, user["id"], data.get("token") if data else None)
+            issue = ACCOUNTS.join_partner(user["id"], data.get("token") if data else None)
             if issue:
                 self.error(400, issue)
             else:
                 self.json_response(200, self.session_data(user))
-
-    def set_display(self):
-        user = ACCOUNTS.session_user(self.session_token())
-        if not user:
-            self.error(403, "pairing_required")
-            return
-        data = self.read_json()
-        seconds = data.get("photoDisplaySeconds") if data else None
-        with ALBUM_LOCK:
-            if user["id"] != ACCOUNTS.owner(DEVICE_CODE):
-                self.error(403, "pairing_required")
-                return
-            if type(seconds) is not int or seconds not in (5, 10, 30, 60):
-                self.error(400, "invalid_duration")
-                return
-            ACCOUNTS.set_photo_seconds(DEVICE_CODE, user["id"], seconds)
-        self.json_response(200, {"ok": True, "photoDisplaySeconds": seconds})
-
-    def reset_device(self):
-        if not self.authorized_device():
-            self.error(401, "unauthorized")
-            return
-        token = self.headers.get("X-BIBI-Reset", "")
-        if not re.fullmatch(r"[a-f0-9]{32}", token):
-            self.error(400, "invalid_reset")
-            return
-        with ALBUM_LOCK:
-            cutoff = max(max(album_versions(), default=0), ACCOUNTS.album_cutoff(DEVICE_CODE))
-            ACCOUNTS.reset_owner(DEVICE_CODE, token, cutoff)
-        self.finish_response(200, b"RESET\n", "text/plain; charset=ascii")
 
     def account_action(self, path):
         data = self.read_json()
         if data is None:
             self.error(400, "invalid_fields")
             return
-        if path == "/app-api/pair":
-            user = ACCOUNTS.session_user(self.session_token())
-            if not user:
-                self.error(401, "login_required")
-                return
-            issue = ACCOUNTS.claim(DEVICE_CODE, user["id"], data.get("code"))
-            if issue:
-                self.error(409 if issue == "device_claimed" else 400, issue)
-                return
-            self.json_response(200, {"ok": True, **self.session_data(user)})
-            return
-
         if not AUTH_SLOTS.acquire(blocking=False):
             self.error(429, "try_later")
             return
@@ -600,5 +634,6 @@ if __name__ == "__main__":
             incomplete.unlink(missing_ok=True)
     import_latest()
     ACCOUNTS.initialize()
+    adopt_legacy_files()
     server = ThreadingHTTPServer(("127.0.0.1", 8787), Handler)
     server.serve_forever()
