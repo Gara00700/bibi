@@ -27,12 +27,17 @@ PHOTO_BYTES = 466 * 466 * 2
 PHOTO_PATH = DATA_DIR / "latest.rgb565"
 META_PATH = DATA_DIR / "latest.json"
 ALBUM_DIR = DATA_DIR / "album"
+FIRMWARE_DIR = DATA_DIR / "firmware"
 ALBUM_WINDOW = 32
 ALBUM_LOCK = threading.Lock()
 ACCOUNTS = Accounts(DATA_DIR / "accounts.sqlite3")
 AUTH_SLOTS = threading.BoundedSemaphore(4)
 REACTIONS = ("heart", "laugh", "think", "angry", "kiss")
 DEVICE_HEARTBEAT = 0.0
+DEVICE_FIRMWARE = None
+# BIBI polls every 5 s while someone is looking at it and every 15 s while the
+# screen sleeps. Allow two missed polls before the web app shows it offline.
+ONLINE_WINDOW = 45
 
 
 def album_versions() -> list[int]:
@@ -51,6 +56,22 @@ def active_album(include_scheduled=False) -> list[int]:
         locked = {row[0] for row in db.execute("SELECT version FROM moment_details WHERE unlock_at>?",
                                               (int(time.time()),))}
     return [version for version in versions if str(version) not in locked]
+
+
+def firmware_release():
+    """Return the published firmware build, its size and file, or None."""
+    try:
+        manifest = json.loads((FIRMWARE_DIR / "manifest.json").read_text())
+        build, size, name = manifest["build"], manifest["size"], manifest["file"]
+        if (type(build) is not int or not 0 < build < 2**31 or type(size) is not int
+                or not isinstance(name, str) or not re.fullmatch(r"bibi-[0-9]+\.bin", name)):
+            return None
+        path = FIRMWARE_DIR / name
+        if path.stat().st_size != size:
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return build, size, path
 
 
 def today():
@@ -152,7 +173,8 @@ class Handler(BaseHTTPRequestHandler):
         versions = active_album()
         payload = {"ok": True, "code": DEVICE_CODE, "hasPhoto": bool(versions),
                    "photoDisplaySeconds": ACCOUNTS.photo_seconds(DEVICE_CODE),
-                   "online": DEVICE_HEARTBEAT > 0 and time.monotonic() - DEVICE_HEARTBEAT < 22}
+                   "online": DEVICE_HEARTBEAT > 0 and time.monotonic() - DEVICE_HEARTBEAT < ONLINE_WINDOW,
+                   "firmware": DEVICE_FIRMWARE}
         if versions:
             version = str(versions[-1])
             with ACCOUNTS.connect() as db:
@@ -178,6 +200,9 @@ class Handler(BaseHTTPRequestHandler):
             with ALBUM_LOCK:
                 self.web_media(path.removeprefix(web_prefix))
             return
+        if self.valid_device_path("firmware") or self.valid_device_path("firmware.bin"):
+            self.firmware(path.endswith(".bin"))
+            return
         if self.valid_device_path("pairing"):
             if not self.authorized_device():
                 self.error(401, "unauthorized")
@@ -189,8 +214,23 @@ class Handler(BaseHTTPRequestHandler):
         with ALBUM_LOCK:
             self.device_media(path)
 
+    def firmware(self, binary):
+        # Devices waiting for activation may need a fix too, so only the
+        # device key is required here, not a paired owner.
+        if not self.authorized_device():
+            self.error(401, "unauthorized")
+            return
+        release = firmware_release()
+        if not binary:
+            body = f"FIRMWARE {release[0]} {release[1]}\n" if release else "NONE\n"
+            self.finish_response(200, body.encode("ascii"), "text/plain; charset=ascii")
+        elif not release:
+            self.error(404, "no_firmware")
+        else:
+            self.finish_response(200, release[2].read_bytes(), "application/octet-stream")
+
     def device_media(self, path):
-        global DEVICE_HEARTBEAT
+        global DEVICE_HEARTBEAT, DEVICE_FIRMWARE
         if self.valid_device_path("status"):
             if not self.can_read_device():
                 return
@@ -200,6 +240,9 @@ class Handler(BaseHTTPRequestHandler):
             if not self.can_read_device():
                 return
             DEVICE_HEARTBEAT = time.monotonic()
+            build = self.headers.get("X-BIBI-Firmware", "")
+            if build.isascii() and build.isdecimal() and len(build) <= 9:
+                DEVICE_FIRMWARE = int(build)
             album = active_album()
             body = "".join(f"{version}\n" for version in album[-ALBUM_WINDOW:])
             query = urlparse(self.path).query

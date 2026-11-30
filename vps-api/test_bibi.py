@@ -18,8 +18,9 @@ class BibiFlowTests(unittest.TestCase):
         self.album.mkdir()
         self.enterContext(patch.multiple(
             app, ALBUM_DIR=self.album, ACCOUNTS=app.Accounts(Path(folder) / "accounts.sqlite3"),
-            DEVICE_HEARTBEAT=0,
+            DEVICE_HEARTBEAT=0, DEVICE_FIRMWARE=None, FIRMWARE_DIR=Path(folder) / "firmware",
         ))
+        self.data_dir = Path(folder)
         app.ACCOUNTS.initialize()
         self.api = f"/api/devices/{app.DEVICE_CODE}"
         self.web = f"/app-api/devices/{app.DEVICE_CODE}"
@@ -158,6 +159,40 @@ class BibiFlowTests(unittest.TestCase):
         self.assertFalse(list(self.album.iterdir()))
         with app.ACCOUNTS.connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM moment_details").fetchone()[0], 0)
+
+    def test_firmware_release_for_over_the_air_updates(self):
+        self.assertEqual(self.call("GET", self.api + "/firmware")[0], 401)
+        self.assertEqual(self.call("GET", self.api + "/firmware", device=True)[1], b"NONE\n")
+        self.assertEqual(self.call("GET", self.api + "/firmware.bin", device=True)[0], 404)
+
+        image = bytes([0xE9]) + bytes(range(256)) * 8
+        source = self.data_dir / "upload.bin"
+        source.write_bytes(image)
+        publish = Path(__file__).with_name("publish_firmware.py")
+        def run(build):
+            argv = ["publish_firmware.py", str(source), str(build), "--data-dir", str(self.data_dir)]
+            with patch("sys.argv", argv):
+                namespace = {"__name__": "__main__"}
+                exec(compile(publish.read_text(), str(publish), "exec"), namespace)
+        run(3)
+        with self.assertRaises(SystemExit):
+            run(3)
+
+        # A device that is still waiting for activation can update too.
+        self.call("POST", self.api + "/reset", device=True, headers={"X-BIBI-Reset": "2" * 32})
+        status, body, _ = self.call("GET", self.api + "/firmware", device=True)
+        self.assertEqual((status, body), (200, f"FIRMWARE 3 {len(image)}\n".encode()))
+        self.assertEqual(self.call("GET", self.api + "/firmware.bin", device=True)[1], image)
+        self.assertEqual(self.call("GET", self.api + "/firmware.bin")[0], 401)
+
+        (self.data_dir / "firmware" / "bibi-3.bin").write_bytes(image[:-1])
+        self.assertEqual(self.call("GET", self.api + "/firmware", device=True)[1], b"NONE\n")
+
+    def test_device_reports_firmware_and_stays_online_between_slow_polls(self):
+        self.call("GET", self.api + "/album?display=3", device=True, headers={"X-BIBI-Firmware": "7"})
+        with patch("time.monotonic", return_value=app.DEVICE_HEARTBEAT + 30):
+            status = self.json("GET", self.web + "/status", cookie=self.owner)
+        self.assertEqual((status["online"], status["firmware"]), (True, 7))
 
 
 if __name__ == "__main__":
