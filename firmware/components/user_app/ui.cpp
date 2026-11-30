@@ -1,14 +1,18 @@
 #include "ui.h"
 
+#include <cmath>
 #include <cstdlib>
 
 #include "bibi_fonts.h"
+#include "icons.h"
 
 namespace ui {
 
 lv_obj_t *clock_label, *battery_ring, *couple_pill, *couple_label, *couple_icon;
-lv_obj_t *notice, *notice_title, *notice_icon;
-lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value, *face_value;
+lv_obj_t *notice, *notice_title, *notice_icon, *needs_layer, *care_hint;
+lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value;
+lv_obj_t *care_panel, *care_name, *care_age, *care_status;
+lv_obj_t *memorial_panel, *memorial_title, *memorial_text;
 lv_obj_t *reset_panel, *reset_hint;
 lv_obj_t *pairing_panel, *pairing_steps, *pairing_title, *pairing_instruction, *pairing_qr_card, *pairing_qr,
     *pairing_code_label, *pairing_hint;
@@ -165,6 +169,163 @@ lv_obj_t *settings_row(lv_obj_t *list, const char *glyph, const char *title, lv_
 
 void settings_scrolled(lv_event_t *) { refresh_settings_rows(); }
 
+// ---------------------------------------------------------------- care
+
+int need_levels[5] = {100, 100, 100, 100, 100};
+bool care_asleep, care_sick;
+
+struct CareInfo {
+    const char *title;
+    icons::Icon icon;
+    int need;       // meter around the button, -1 for none
+    uint32_t color;
+};
+constexpr CareInfo care_info[care_button_count] = {
+    {"Еда", icons::Icon::bowl, 0, icons::food_color},
+    {"Лакомство", icons::Icon::bone, -1, icons::food_color},
+    {"Игра", icons::Icon::ball, 1, icons::fun_color},
+    {"Сон", icons::Icon::moon, 2, icons::energy_color},
+    {"Лечить", icons::Icon::medicine, 4, icons::health_color},
+    {"Мытьё", icons::Icon::bubbles, 3, icons::clean_color},
+};
+constexpr int care_radius = 138;
+constexpr int care_size = 84;
+lv_obj_t *care_buttons[care_button_count];
+lv_obj_t *care_labels[care_button_count];
+
+uint32_t meter_color(int level, uint32_t color) { return level < 20 ? danger : color; }
+
+void draw_care_button(lv_event_t *event) {
+    lv_obj_t *button = lv_event_get_current_target_obj(event);
+    const int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(button)));
+    const CareInfo &info = care_info[index];
+    lv_area_t area;
+    lv_obj_get_coords(button, &area);
+    const float cx = (area.x1 + area.x2 + 1) / 2.0f, cy = (area.y1 + area.y2 + 1) / 2.0f;
+    auto *layer = lv_event_get_layer(event);
+    const bool heal = static_cast<CareButton>(index) == CareButton::heal;
+    const bool sleep = static_cast<CareButton>(index) == CareButton::sleep;
+    const bool off = heal && !care_sick;
+    if (info.need >= 0 && !off) {
+        lv_draw_arc_dsc_t arc;
+        lv_draw_arc_dsc_init(&arc);
+        arc.center = {static_cast<int32_t>(cx), static_cast<int32_t>(cy)};
+        arc.radius = care_size / 2 + 7;
+        arc.width = 5;
+        arc.rounded = 1;
+        arc.color = lv_color_hex(surface_high);
+        arc.start_angle = 0;
+        arc.end_angle = 360;
+        lv_draw_arc(layer, &arc);
+        const int level = LV_CLAMP(0, need_levels[info.need], 100);
+        if (level > 0) {
+            arc.color = lv_color_hex(meter_color(level, info.color));
+            arc.start_angle = 270;
+            arc.end_angle = 270 + 360 * level / 100.0f;
+            if (arc.end_angle >= 360) arc.end_angle -= 360;
+            if (level >= 100) arc.start_angle = 0, arc.end_angle = 360;
+            lv_draw_arc(layer, &arc);
+        }
+    }
+    const icons::Icon icon = sleep && care_asleep ? icons::Icon::sun : info.icon;
+    icons::draw(layer, icon, cx, cy, 50, surface_high, off ? LV_OPA_30 : LV_OPA_COVER);
+}
+
+void build_care(lv_obj_t *screen) {
+    care_panel = panel(screen);
+    lv_obj_add_event_cb(care_panel, on_click, LV_EVENT_CLICKED,
+                        reinterpret_cast<void *>(static_cast<intptr_t>(Action::care_close)));
+    for (int i = 0; i < care_button_count; ++i) {
+        const float angle = (-90 + 60 * i) * 0.0174533f;
+        const int x = static_cast<int>(std::lround(std::cos(angle) * care_radius));
+        const int y = static_cast<int>(std::lround(std::sin(angle) * care_radius));
+        lv_obj_t *button = lv_button_create(care_panel);
+        lv_obj_remove_style_all(button);
+        lv_obj_set_size(button, care_size, care_size);
+        lv_obj_align(button, LV_ALIGN_CENTER, x, y - 10);
+        lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(button, lv_color_hex(surface_high), 0);
+        lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(button, lv_color_hex(0x3A2D26), LV_STATE_PRESSED);
+        lv_obj_set_user_data(button, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+        lv_obj_add_event_cb(button, draw_care_button, LV_EVENT_DRAW_POST, nullptr);
+        lv_obj_add_event_cb(button, on_click, LV_EVENT_CLICKED,
+                            reinterpret_cast<void *>(static_cast<intptr_t>(care_action(static_cast<CareButton>(i)))));
+        // Room around the meter ring, so the arc is not clipped.
+        lv_obj_set_ext_draw_size(button, 10);
+        care_buttons[i] = button;
+        care_labels[i] = label(care_panel, care_info[i].title, &bibi_font_16, muted, 0);
+        lv_obj_align(care_labels[i], LV_ALIGN_CENTER, x, y + care_size / 2 + 6);
+    }
+    care_name = label(care_panel, "Биби", &bibi_font_26, text, -22);
+    care_age = label(care_panel, "", &bibi_font_16, muted, 8);
+    care_status = label(care_panel, "", &bibi_font_16, good, 32);
+}
+
+// The needs ring on the home screen: two short arcs on each side.
+struct NeedArc { int need; int from; uint32_t color; icons::Icon icon; };
+constexpr NeedArc need_arcs[] = {
+    {0, 146, icons::food_color, icons::Icon::bowl},
+    {1, 184, icons::fun_color, icons::Icon::ball},
+    {2, 326, icons::energy_color, icons::Icon::moon},
+    {3, 4, icons::clean_color, icons::Icon::bubbles},
+};
+constexpr int need_span = 30;
+
+void draw_needs(lv_event_t *event) {
+    auto *layer = lv_event_get_layer(event);
+    lv_area_t area;
+    lv_obj_get_coords(needs_layer, &area);
+    const int cx = (area.x1 + area.x2 + 1) / 2, cy = (area.y1 + area.y2 + 1) / 2;
+    for (const NeedArc &arc_info : need_arcs) {
+        const int level = LV_CLAMP(0, need_levels[arc_info.need], 100);
+        lv_draw_arc_dsc_t arc;
+        lv_draw_arc_dsc_init(&arc);
+        arc.center = {cx, cy};
+        arc.radius = 222;
+        arc.width = 6;
+        arc.rounded = 1;
+        arc.color = lv_color_hex(surface_high);
+        arc.start_angle = arc_info.from;
+        arc.end_angle = arc_info.from + need_span;
+        lv_draw_arc(layer, &arc);
+        // Every arc fills upwards from its lower end. On the left side that is
+        // the smaller angle (LVGL angles run clockwise from 3 o'clock).
+        const bool left = arc_info.from > 90 && arc_info.from < 270;
+        const float filled = need_span * level / 100.0f;
+        if (filled >= 1) {
+            arc.color = lv_color_hex(meter_color(level, arc_info.color));
+            arc.start_angle = left ? arc_info.from : arc_info.from + need_span - filled;
+            arc.end_angle = left ? arc_info.from + filled : arc_info.from + need_span;
+            lv_draw_arc(layer, &arc);
+        }
+        const float mid = (arc_info.from + need_span / 2.0f) * 0.0174533f;
+        icons::draw(layer, arc_info.icon, cx + std::cos(mid) * 194, cy + std::sin(mid) * 194, 24, background,
+                    level < 20 ? LV_OPA_COVER : LV_OPA_70);
+    }
+}
+
+void build_memorial(lv_obj_t *screen) {
+    memorial_panel = panel(screen);
+    // A small rainbow with a star.
+    static constexpr uint32_t bands[] = {0xFF8A8A, 0xFFC27A, 0xFFE38A, 0x8FE3B0, 0x8FB8FF};
+    for (int i = 0; i < 5; ++i) {
+        lv_obj_t *band = lv_arc_create(memorial_panel);
+        lv_obj_remove_style_all(band);
+        const int size = 150 - i * 18;
+        lv_obj_set_size(band, size, size);
+        lv_obj_align(band, LV_ALIGN_CENTER, 0, -70);
+        lv_arc_set_bg_angles(band, 180, 360);
+        lv_obj_set_style_arc_width(band, 8, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(band, lv_color_hex(bands[i]), LV_PART_MAIN);
+        lv_obj_set_style_arc_rounded(band, true, LV_PART_MAIN);
+        lv_obj_set_clickable(band, false);
+    }
+    memorial_title = label(memorial_panel, "", &bibi_font_26, text, 0);
+    memorial_text = label(memorial_panel, "", &bibi_font_16, muted, 44);
+    pill_button(memorial_panel, "Новое яйцо", 0, 118, 200, accent, 0x1A0F0A, Action::new_egg);
+}
+
 }  // namespace
 
 lv_obj_t *label(lv_obj_t *parent, const char *text_value, const lv_font_t *font, uint32_t color, int y) {
@@ -196,6 +357,13 @@ void build_home(lv_obj_t *screen) {
     lv_obj_set_clickable(battery_ring, false);
 
     clock_label = label(screen, "", &bibi_font_20, text, -196);
+
+    needs_layer = box(screen);
+    lv_obj_set_size(needs_layer, lv_pct(100), lv_pct(100));
+    lv_obj_center(needs_layer);
+    lv_obj_add_event_cb(needs_layer, draw_needs, LV_EVENT_DRAW_MAIN, nullptr);
+    care_hint = symbol(screen, LV_SYMBOL_UP, &lv_font_montserrat_16, muted);
+    lv_obj_align(care_hint, LV_ALIGN_CENTER, 0, 200);
 
     couple_pill = box(screen);
     lv_obj_set_size(couple_pill, LV_SIZE_CONTENT, 40);
@@ -257,12 +425,14 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     settings_row(settings_list, LV_SYMBOL_VOLUME_MAX, "Громкость", &volume_value, Action::volume);
     settings_row(settings_list, LV_SYMBOL_BELL, "Вибрация", &vibration_value, Action::vibration);
     settings_row(settings_list, LV_SYMBOL_AUDIO, "Проверить звук", nullptr, Action::sound_test);
-    settings_row(settings_list, LV_SYMBOL_EYE_OPEN, "Лицо", &face_value, Action::face);
     settings_row(settings_list, LV_SYMBOL_WIFI, "Wi-Fi", nullptr, Action::wifi_setup);
     settings_row(settings_list, LV_SYMBOL_HOME, "Мой Биби", nullptr, Action::my_bibi);
     settings_row(settings_list, LV_SYMBOL_CLOSE, "Отвязать", nullptr, Action::reset_open, danger);
     lv_obj_add_event_cb(settings_list, settings_scrolled, LV_EVENT_SCROLL, nullptr);
     label(settings_panel, "PWR — назад", &bibi_font_16, muted, 192);
+
+    build_care(screen);
+    build_memorial(screen);
 
     // Unpairing.
     reset_panel = panel(screen);
@@ -397,6 +567,32 @@ void play_welcome() {
         lv_obj_set_size(static_cast<lv_obj_t *>(object), size, size);
     });
     lv_anim_start(&reveal);
+}
+
+void set_needs(const int levels[5]) {
+    bool changed = false;
+    for (int i = 0; i < 5; ++i) {
+        // Whole percent steps are invisible on the ring; redraw on 2 % changes.
+        if (std::abs(levels[i] - need_levels[i]) >= 2 || (levels[i] < 20) != (need_levels[i] < 20) ||
+            (levels[i] == 0) != (need_levels[i] == 0)) {
+            need_levels[i] = levels[i];
+            changed = true;
+        }
+    }
+    if (changed && needs_layer) lv_obj_invalidate(needs_layer);
+    if (changed && care_panel && !lv_obj_is_hidden(care_panel))
+        for (lv_obj_t *button : care_buttons) lv_obj_invalidate(button);
+}
+
+void set_care(const int levels[5], bool asleep, bool sick) {
+    for (int i = 0; i < 5; ++i) need_levels[i] = levels[i];
+    care_asleep = asleep;
+    care_sick = sick;
+    lv_label_set_text(care_labels[static_cast<int>(CareButton::sleep)], asleep ? "Разбудить" : "Сон");
+    lv_obj_set_style_text_color(care_labels[static_cast<int>(CareButton::heal)],
+                                lv_color_hex(sick ? love : 0x4A403A), 0);
+    for (lv_obj_t *button : care_buttons) lv_obj_invalidate(button);
+    if (needs_layer) lv_obj_invalidate(needs_layer);
 }
 
 void refresh_settings_rows() {

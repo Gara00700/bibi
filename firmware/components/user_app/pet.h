@@ -23,7 +23,17 @@ enum class PetMood : uint8_t {
     hot,        // panting with a sweat drop
     cold,       // shivering
     boop,       // nose was tapped: eyes squeezed shut
+    hungry,     // pleading eyes, ears down
+    sick,       // heavy eyes, thermometer
+    eating,     // happy eyes, chewing, head down to the bowl
+    refuse,     // shakes the head: does not want that now
+    bath,       // squeezed eyes, wet ears, foam
+    playing,    // chases the ball
+    healed,     // medicine helped: happy with green sparkles
 };
+
+// Things the puppy uses while a care action plays.
+enum class PetProp : uint8_t { none, bowl, bone, ball };
 
 void pet_init(lv_obj_t *parent);
 void pet_set_visible(bool visible);
@@ -43,3 +53,14 @@ void pet_shake(int strength);
 void pet_update(uint32_t now, int sleep);
 // True when a screen point is on the puppy's nose.
 bool pet_is_nose(int screen_x, int screen_y);
+// Shows a prop for duration_ms; the bowl and the bone empty over that time.
+void pet_prop(PetProp prop, uint32_t duration_ms);
+// Thought bubble with a care icon (icons::Icon as int), or -1 for none.
+void pet_want(int icon);
+// True when a screen point is on the thought bubble.
+bool pet_is_want(int screen_x, int screen_y);
+// 0 clean .. 100 very dirty: muddy spots on the fur.
+void pet_set_dirt(int dirt);
+// Egg instead of the puppy; cracks 0..4. pet_egg_tap() makes it wobble.
+void pet_set_egg(bool egg, int cracks);
+void pet_egg_tap();

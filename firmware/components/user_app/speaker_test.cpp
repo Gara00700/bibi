@@ -42,11 +42,16 @@ constexpr Note sleep_sound[] = {{520, 100}, {390, 120}, {290, 180}};
 constexpr Note secret_sound[] = {{520, 70}, {780, 70}, {1040, 80}, {1320, 140}};
 constexpr Note curious_sound[] = {{620, 75}, {760, 100}};
 constexpr Note test_sound[] = {{660, 120}, {880, 120}, {1100, 120}};
+constexpr Note eat_sound[] = {{430, 50}, {0, 70}, {470, 50}, {0, 70}, {430, 50}, {0, 70}, {520, 90}};
+constexpr Note refuse_sound[] = {{330, 90}, {0, 40}, {280, 140}};
+constexpr Note sad_sound[] = {{660, 160}, {560, 160}, {470, 180}, {390, 320}};
+constexpr Note splash_sound[] = {{900, 40}, {1200, 40}, {1500, 50}, {0, 50}, {1100, 40}, {1400, 60}};
 
 template <size_t N> constexpr Melody melody(const Note (&notes)[N]) { return {notes, N}; }
 constexpr Melody melodies[] = {
     melody(touch_sound), melody(happy_sound), melody(surprise_sound), melody(angry_sound),
     melody(sleep_sound), melody(secret_sound), melody(curious_sound), melody(test_sound),
+    melody(eat_sound), melody(refuse_sound), melody(sad_sound), melody(splash_sound),
 };
 
 std::atomic_int speaker_volume{65};

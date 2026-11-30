@@ -3,8 +3,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 #include "bibi_fonts.h"
+#include "icons.h"
 #include "pet_art.h"
 
 namespace {
@@ -44,8 +46,8 @@ constexpr uint32_t star_yellow = 0xFFD45C;
 
 enum class Eyes : uint8_t { normal, big, round, happy, closed, squeeze, heart, spiral, half, sparkle };
 enum class Brows : uint8_t { none, raised, angry, sad };
-enum class Mouth : uint8_t { w, smile, big_smile, o, flat, frown, wobbly, pant, small };
-enum class Fx : uint8_t { none, hearts, sparkles, stars, question, anger, sweat };
+enum class Mouth : uint8_t { w, smile, big_smile, o, flat, frown, wobbly, pant, small, chew };
+enum class Fx : uint8_t { none, hearts, sparkles, stars, question, anger, sweat, bubbles, heal };
 
 struct Style {
     Eyes eyes;
@@ -74,7 +76,16 @@ constexpr Style styles[] = {
     /* hot       */ {Eyes::half, Brows::none, Mouth::pant, 24, 24, 80, 6, 800, 0, 0, Fx::sweat},
     /* cold      */ {Eyes::squeeze, Brows::sad, Mouth::flat, 28, 28, 40, 0, 0, 0, 0, Fx::none},
     /* boop      */ {Eyes::squeeze, Brows::none, Mouth::w, 18, 18, 130, 18, 380, 0, 0, Fx::none},
+    /* hungry    */ {Eyes::big, Brows::sad, Mouth::small, 30, 30, 0, 6, 1200, -4, 0, Fx::none},
+    /* sick      */ {Eyes::half, Brows::sad, Mouth::flat, 38, 38, 0, 0, 0, -3, 0, Fx::none},
+    /* eating    */ {Eyes::happy, Brows::none, Mouth::chew, 20, 20, 90, 24, 420, 0, 0, Fx::none},
+    /* refuse    */ {Eyes::squeeze, Brows::angry, Mouth::flat, 26, 26, 0, 0, 0, 0, 0, Fx::none},
+    /* bath      */ {Eyes::squeeze, Brows::none, Mouth::o, 40, 40, 60, 0, 0, 0, 0, Fx::bubbles},
+    /* playing   */ {Eyes::sparkle, Brows::raised, Mouth::big_smile, 0, 0, 110, 32, 240, 0, 10, Fx::none},
+    /* healed    */ {Eyes::happy, Brows::none, Mouth::smile, 16, 16, 140, 22, 420, 0, 0, Fx::heal},
 };
+static_assert(sizeof(styles) / sizeof(styles[0]) == static_cast<int>(PetMood::healed) + 1,
+              "one style per mood");
 
 struct Spring {
     float x = 0, v = 0;
@@ -87,8 +98,16 @@ struct Spring {
 struct Particle {
     float x, y, vx, vy;
     float age, life, size, spin;
-    uint8_t kind;  // 0 heart, 1 sparkle, 2 z
+    uint8_t kind;  // 0 heart, 1 sparkle, 2 z, 3 bubble, 4 green plus
 };
+
+// Props sit in front of the body, in a layer of their own along the bottom.
+constexpr int prop_x = 20, prop_y = 268, prop_w = 426, prop_h = 160;
+constexpr int bowl_cx = 233, bowl_rim_y = 350;
+// The thought bubble stays in one place on the screen (it does not follow the
+// head), so it only redraws when its icon changes.
+constexpr int want_cx = 350, want_cy = 96, want_w = 86, want_h = 70;
+constexpr int egg_w = 200, egg_h = 250;
 
 lv_obj_t *root;
 lv_obj_t *tail_image;
@@ -98,6 +117,17 @@ lv_obj_t *ear_images[2];
 lv_obj_t *head_image;
 lv_obj_t *face;
 lv_obj_t *fx;
+lv_obj_t *prop_layer;
+lv_obj_t *want_layer;
+lv_obj_t *egg_layer;
+PetProp prop = PetProp::none;
+uint32_t prop_started, prop_duration;
+int want_icon = -1;
+int dirt_level;
+bool egg_mode;
+int egg_cracks;
+Spring egg_wobble;
+int shown_egg_x;
 
 PetMood base_mood = PetMood::idle;
 PetMood shown_mood = PetMood::idle;
@@ -178,7 +208,7 @@ struct Pen {
     }
 
     void arc(float cx, float cy, float radius, float width, float from, float to, uint32_t color,
-             lv_opa_t opa = LV_OPA_COVER) const {
+             lv_opa_t opa = LV_OPA_COVER, bool rounded = true) const {
         const auto c = at(cx, cy);
         const float turn = std::atan2(sin_t, cos_t) * 57.2958f;
         lv_draw_arc_dsc_t dsc;
@@ -188,7 +218,7 @@ struct Pen {
         dsc.width = static_cast<uint16_t>(std::lround(width));
         dsc.start_angle = std::fmod(from + turn + 720.0f, 360.0f);
         dsc.end_angle = std::fmod(to + turn + 720.0f, 360.0f);
-        dsc.rounded = 1;
+        dsc.rounded = rounded;
         dsc.color = lv_color_hex(color);
         dsc.opa = opa;
         lv_draw_arc(layer, &dsc);
@@ -369,6 +399,16 @@ void draw_mouth(const Pen &pen, Mouth mouth) {
         case Mouth::flat:
             pen.line(x - 10, y + 4, x + 10, y + 4, 3, line_dark);
             break;
+        case Mouth::chew:
+            if (std::sin(clock_s * 15) > 0) {
+                pen.ellipse(x, y + 5, 18, 11, mouth_dark);
+                pen.ellipse(x, y + 8, 10, 5, tongue_pink, LV_OPA_80);
+            } else {
+                pen.line(x, y - 4, x, y, 3, line_dark);
+                pen.arc(x - 8, y, 8, 3, 10, 170, line_dark);
+                pen.arc(x + 8, y, 8, 3, 10, 170, line_dark);
+            }
+            break;
         case Mouth::frown:
             pen.arc(x, y + 14, 11, 3, 215, 325, line_dark);
             break;
@@ -405,10 +445,25 @@ void draw_face(lv_event_t *event) {
             pen.ellipse(96 + side * 63, 113, 24, 14, blush_pink, opa);
         }
     }
+    // Mud appears spot by spot as the puppy gets dirtier.
+    static constexpr int16_t spots[][5] = {{44, 38, 20, 13, 15}, {150, 48, 16, 12, 30}, {58, 140, 22, 13, 45},
+                                           {138, 136, 14, 10, 60}, {22, 98, 12, 16, 72}, {172, 96, 14, 11, 85}};
+    for (const auto &spot : spots) {
+        if (dirt_level < spot[4]) continue;
+        pen.ellipse(spot[0], spot[1], spot[2], spot[3], 0x7A4E33, 150);
+        pen.ellipse(spot[0] + spot[2] * 0.35f, spot[1] + 3, spot[2] * 0.5f, spot[3] * 0.6f, 0x5E3A25, 120);
+    }
     draw_brows(pen, s.brows);
     draw_eye(pen, -1, eyes, eyes == Eyes::half || eyes == Eyes::normal ? sleep * 0.8f : 0);
     draw_eye(pen, 1, eyes, eyes == Eyes::half || eyes == Eyes::normal ? sleep * 0.8f : 0);
     draw_mouth(pen, sleep_level >= 850 ? Mouth::w : s.mouth);
+    if (shown_mood == PetMood::sick) {
+        // A thermometer in the corner of the mouth. Drawn with the face, so a
+        // sick puppy costs no more redraws than a calm one.
+        pen.line(112, 121, 150, 104, 7, 0xE9E4EF);
+        pen.line(130, 113, 150, 104, 3, 0xFF6B6B);
+        pen.ellipse(112, 121, 11, 11, 0xFF6B6B);
+    }
 }
 
 void draw_fx(lv_event_t *event) {
@@ -423,7 +478,15 @@ void draw_fx(lv_event_t *event) {
         const lv_opa_t opa = static_cast<lv_opa_t>(255 * (t < 0.15f ? t / 0.15f : t > 0.7f ? (1 - t) / 0.3f : 1));
         if (p.kind == 0) pen.heart(p.x, p.y, p.size, heart_red, opa);
         else if (p.kind == 1) pen.sparkle(p.x, p.y, p.size * (1 - std::fabs(t - 0.5f)), 0xFFF3C4, opa);
-        else {
+        else if (p.kind == 3) {
+            pen.ellipse(p.x, p.y, p.size, p.size, icons::clean_color, opa / 4);
+            pen.arc(p.x, p.y, p.size / 2, 2, 0, 359, 0xDDFBF6, opa);
+            pen.ellipse(p.x - p.size * 0.2f, p.y - p.size * 0.2f, p.size * 0.28f, p.size * 0.22f, 0xFFFFFF, opa);
+        } else if (p.kind == 4) {
+            const float r = p.size / 2;
+            pen.line(p.x - r, p.y, p.x + r, p.y, p.size * 0.32f, 0x7DDBA3, opa);
+            pen.line(p.x, p.y - r, p.x, p.y + r, p.size * 0.32f, 0x7DDBA3, opa);
+        } else {
             lv_draw_label_dsc_t label;
             lv_draw_label_dsc_init(&label);
             label.text = "z";
@@ -437,6 +500,11 @@ void draw_fx(lv_event_t *event) {
         }
     }
     const float bob = std::sin(clock_s * 4) * 4;
+    if (prop == PetProp::bone) {
+        const float left = 1 - std::fmin(1.0f, (lv_tick_get() - prop_started) / static_cast<float>(prop_duration));
+        const auto c = pen.at(96, 128);
+        icons::draw(pen.layer, icons::Icon::bone, c.x, c.y, 44 + 40 * left, 0);
+    }
     if (s.fx == Fx::stars) {
         for (int i = 0; i < 3; ++i) {
             const float a = clock_s * 3.2f + i * 2.094f;
@@ -461,6 +529,13 @@ void draw_fx(lv_event_t *event) {
             const float ox = cx + std::cos(a) * 13 * pulse, oy = cy + std::sin(a) * 13 * pulse;
             pen.line(ix, iy, ox, oy, 4, 0xFF5A5A);
         }
+    } else if (s.fx == Fx::bubbles) {
+        // A cap of foam on the head.
+        static constexpr int16_t foam[][3] = {{60, 12, 34}, {88, 2, 42}, {120, 6, 38}, {146, 18, 28}, {38, 26, 24}};
+        for (const auto &f : foam) {
+            pen.ellipse(f[0], f[1] + bob * 0.3f, f[2], f[2] * 0.8f, 0xFFFFFF, LV_OPA_90);
+            pen.ellipse(f[0] - f[2] * 0.15f, f[1] - f[2] * 0.12f + bob * 0.3f, f[2] * 0.4f, f[2] * 0.3f, 0xE6FBF8);
+        }
     } else if (s.fx == Fx::sweat) {
         const float slide = std::fmod(clock_s * 9, 26.0f);
         const float x = 166, y = 26 + slide;
@@ -468,6 +543,76 @@ void draw_fx(lv_event_t *event) {
         pen.triangle(x - 6, y, x + 6, y, x, y - 13, 0x8FD3FF, opa);
         pen.ellipse(x, y + 1, 12, 12, 0x8FD3FF, opa);
         pen.ellipse(x - 2, y, 4, 4, 0xFFFFFF, opa);
+    }
+}
+
+float prop_progress() {
+    if (!prop_duration) return 1;
+    return std::fmin(1.0f, (lv_tick_get() - prop_started) / static_cast<float>(prop_duration));
+}
+
+void draw_prop(lv_event_t *event) {
+    Pen pen{lv_event_get_layer(event), 0, 0, 1, 0};
+    if (prop == PetProp::bowl) {
+        const float left = 1 - prop_progress();
+        if (left > 0.02f) {
+            pen.ellipse(bowl_cx, bowl_rim_y - 2 - 8 * left, 40 + 50 * left, 12 + 24 * left, 0xC9824A);
+            if (left > 0.3f) {
+                pen.ellipse(bowl_cx - 18, bowl_rim_y - 12 * left, 14, 11, 0xE3A266);
+                pen.ellipse(bowl_cx + 16, bowl_rim_y - 10 * left, 14, 11, 0xA9653A);
+                pen.ellipse(bowl_cx, bowl_rim_y - 22 * left, 13, 10, 0xDB9658);
+            }
+        }
+        pen.arc(bowl_cx, bowl_rim_y, 54, 54, 0, 180, icons::food_color, LV_OPA_COVER, false);
+        pen.ellipse(bowl_cx, bowl_rim_y, 124, 16, 0xFFCF94);
+        pen.ellipse(bowl_cx + 22, bowl_rim_y + 22, 18, 10, 0xFFFFFF, LV_OPA_40);
+    } else if (prop == PetProp::ball) {
+        const float t = (lv_tick_get() - prop_started) / 1000.0f;
+        const float x = bowl_cx + std::sin(t * 2.4f) * 128;
+        const float lift = std::fabs(std::sin(t * 5.5f)) * 78;
+        pen.ellipse(x, 414, 44 - lift * 0.25f, 8, 0x000000, LV_OPA_40);
+        pen.ellipse(x, 414, 36 - lift * 0.2f, 6, 0x2A221E);
+        icons::draw(pen.layer, icons::Icon::ball, x, 388 - lift, 58, 0);
+    }
+}
+
+float ball_look() {
+    const float t = (lv_tick_get() - prop_started) / 1000.0f;
+    return std::sin(t * 2.4f) * 0.9f;
+}
+
+void draw_want(lv_event_t *event) {
+    if (want_icon < 0) return;
+    Pen pen{lv_event_get_layer(event), 0, 0, 1, 0};
+    constexpr uint32_t cloud = 0xFFF4EA;
+    pen.ellipse(want_cx - 40, want_cy + 36, 10, 10, cloud);
+    pen.ellipse(want_cx - 27, want_cy + 26, 15, 15, cloud);
+    pen.ellipse(want_cx, want_cy, want_w, want_h, cloud);
+    pen.ellipse(want_cx - 22, want_cy - 18, 40, 34, cloud);
+    pen.ellipse(want_cx + 22, want_cy - 16, 38, 32, cloud);
+    icons::draw(pen.layer, static_cast<icons::Icon>(want_icon), want_cx, want_cy, 48, cloud);
+}
+
+void draw_egg(lv_event_t *event) {
+    lv_area_t area;
+    lv_obj_get_coords(egg_layer, &area);
+    Pen pen{lv_event_get_layer(event), static_cast<float>(area.x1), static_cast<float>(area.y1), 1, 0};
+    const float cx = egg_w / 2.0f, cy = egg_h / 2.0f - 6;
+    pen.ellipse(cx, egg_h - 20, 150, 22, 0x1E1714);
+    pen.ellipse(cx, cy, 160, 200, 0xFFF1DD, LV_OPA_COVER, 0xF2D2B0);
+    pen.ellipse(cx - 34, cy - 50, 34, 44, 0xFFFFFF, LV_OPA_50);
+    static constexpr int16_t spots[][4] = {{-30, -10, 30, 24}, {34, 20, 36, 28}, {-14, 58, 24, 20}, {38, -54, 20, 16}};
+    for (const auto &spot : spots)
+        pen.ellipse(cx + spot[0], cy + spot[1], spot[2], spot[3], 0xFFB98F);
+    // Each crack is a zigzag that starts at the top and runs further down.
+    static constexpr int16_t zig[][2] = {{-6, -96}, {6, -76}, {-10, -58}, {8, -40}, {-6, -22},
+                                         {12, -6}, {-4, 10}, {14, 26}};
+    const int points = egg_cracks <= 0 ? 0 : 2 + egg_cracks + egg_cracks / 2;
+    for (int i = 1; i < points && i < 8; ++i)
+        pen.line(cx + zig[i - 1][0], cy + zig[i - 1][1], cx + zig[i][0], cy + zig[i][1], 4, 0x8A6A55);
+    if (egg_cracks >= 3) {
+        pen.line(cx + 8, cy - 40, cx + 34, cy - 50, 3, 0x8A6A55);
+        pen.line(cx - 6, cy - 22, cx - 36, cy - 18, 3, 0x8A6A55);
     }
 }
 
@@ -485,6 +630,12 @@ void spawn(uint8_t kind) {
             const float a = frand(0, 6.283f);
             p = {96 + std::cos(a) * frand(95, 120), 70 + std::sin(a) * frand(70, 100), 0, 0, 0,
                  frand(0.5f, 0.8f), frand(10, 16), 0, kind};
+        } else if (kind == 3) {
+            p = {frand(0, 192), frand(10, 150), frand(-8, 8), frand(-34, -16), 0, frand(1.1f, 1.8f),
+                 frand(10, 22), 0, kind};
+        } else if (kind == 4) {
+            p = {frand(30, 160), frand(50, 110), frand(-5, 5), frand(-34, -24), 0, frand(1.2f, 1.6f),
+                 frand(11, 16), 0, kind};
         } else {
             p = {150, 10, 16, -22, 0, 2.4f, frand(18, 26), 0, kind};
         }
@@ -498,6 +649,8 @@ void update_particles(float dt) {
     if (spawn_timer <= 0) {
         if (s.fx == Fx::hearts) { spawn(0); spawn_timer = 0.45f; }
         else if (s.fx == Fx::sparkles) { spawn(1); spawn_timer = 0.16f; }
+        else if (s.fx == Fx::bubbles) { spawn(3); spawn_timer = 0.1f; }
+        else if (s.fx == Fx::heal) { spawn(4); spawn_timer = 0.22f; }
         else if (sleep_level >= 900) { spawn(2); spawn_timer = 1.3f; }
         else spawn_timer = 0.2f;
     }
@@ -579,6 +732,20 @@ void pet_init(lv_obj_t *parent) {
     lv_obj_set_pos(fx, fx_x, fx_y);
     lv_obj_set_size(fx, fx_w, fx_h);
     lv_obj_add_event_cb(fx, draw_fx, LV_EVENT_DRAW_MAIN, nullptr);
+    prop_layer = plain(root);
+    lv_obj_set_pos(prop_layer, prop_x, prop_y);
+    lv_obj_set_size(prop_layer, prop_w, prop_h);
+    lv_obj_add_event_cb(prop_layer, draw_prop, LV_EVENT_DRAW_MAIN, nullptr);
+    want_layer = plain(root);
+    lv_obj_set_pos(want_layer, want_cx - 56, want_cy - 50);
+    lv_obj_set_size(want_layer, 112, 100);
+    lv_obj_add_event_cb(want_layer, draw_want, LV_EVENT_DRAW_MAIN, nullptr);
+    lv_obj_set_hidden(want_layer, true);
+    egg_layer = plain(root);
+    lv_obj_set_size(egg_layer, egg_w, egg_h);
+    lv_obj_align(egg_layer, LV_ALIGN_CENTER, 0, 8);
+    lv_obj_add_event_cb(egg_layer, draw_egg, LV_EVENT_DRAW_MAIN, nullptr);
+    lv_obj_set_hidden(egg_layer, true);
     ears[0].x = ears[1].x = styles[0].ear_left;
     tail_amp = styles[0].tail_amp;
 }
@@ -626,6 +793,54 @@ bool pet_is_nose(int screen_x, int screen_y) {
     return visible && dx * dx + dy * dy <= 26 * 26;
 }
 
+void pet_prop(PetProp shown, uint32_t duration_ms) {
+    prop = shown;
+    prop_started = lv_tick_get();
+    prop_duration = duration_ms;
+    if (prop_layer) lv_obj_invalidate(prop_layer);
+}
+
+void pet_want(int icon) {
+    if (icon == want_icon || !want_layer) return;
+    want_icon = icon;
+    lv_obj_set_hidden(want_layer, icon < 0 || egg_mode);
+    lv_obj_invalidate(want_layer);
+}
+
+bool pet_is_want(int screen_x, int screen_y) {
+    const int dx = screen_x - want_cx, dy = screen_y - want_cy;
+    return visible && !egg_mode && want_icon >= 0 && dx * dx + dy * dy <= 56 * 56;
+}
+
+void pet_set_dirt(int dirt) {
+    dirt = LV_CLAMP(0, dirt, 100);
+    if (dirt == dirt_level) return;
+    dirt_level = dirt;
+    if (face) lv_obj_invalidate(face);
+}
+
+void pet_set_egg(bool egg, int cracks) {
+    if (!root) return;
+    if (egg == egg_mode && cracks == egg_cracks) return;
+    egg_cracks = cracks;
+    lv_obj_invalidate(egg_layer);
+    if (egg == egg_mode) return;
+    egg_mode = egg;
+    for (lv_obj_t *part : {tail_image, body_image, head_group, fx, prop_layer})
+        lv_obj_set_hidden(part, egg);
+    lv_obj_set_hidden(want_layer, egg || want_icon < 0);
+    lv_obj_set_hidden(egg_layer, !egg);
+    if (!egg) {
+        // Hatched: a happy hop out of the shell.
+        hop.v -= 420;
+        for (int i = 0; i < 10; ++i) spawn(1);
+    }
+}
+
+void pet_egg_tap() {
+    egg_wobble.v += (egg_wobble.x > 0 ? -1 : 1) * 380;
+}
+
 void pet_update(uint32_t now, int sleep) {
     if (!root) return;
     if (!last_update) last_update = now;
@@ -635,6 +850,16 @@ void pet_update(uint32_t now, int sleep) {
     clock_s += dt;
     sleep_level = LV_CLAMP(0, sleep, 1000);
     if (!visible) return;
+    if (egg_mode) {
+        for (float left = dt; left > 0; left -= 0.008f)
+            egg_wobble.step(0, 160, 7, std::fmin(left, 0.008f));
+        const int x = steady(egg_wobble.x, shown_egg_x, 0.75f);
+        if (x != shown_egg_x) {
+            shown_egg_x = x;
+            lv_obj_align(egg_layer, LV_ALIGN_CENTER, x, 8 + std::abs(x) / 6);
+        }
+        return;
+    }
 
     if (temporary_active && static_cast<int32_t>(temporary_until - now) <= 0) temporary_active = false;
     PetMood mood = temporary_active ? temporary_mood : base_mood;
@@ -655,7 +880,14 @@ void pet_update(uint32_t now, int sleep) {
         const uint32_t age = blink_age - 220;
         blink = age < 70 ? age / 70.0f : 1 - (age - 70) / 80.0f;
     }
-    if (!touch_look && static_cast<int32_t>(now - next_glance) >= 0) {
+    const bool prop_active = prop != PetProp::none && now - prop_started < prop_duration;
+    if (prop != PetProp::none && !prop_active) {
+        prop = PetProp::none;
+        lv_obj_invalidate(prop_layer);
+    }
+    if (prop == PetProp::ball) look_target_x = ball_look(), look_target_y = 0.8f;
+    else if (shown_mood == PetMood::eating) look_target_x = 0, look_target_y = 1;
+    else if (!touch_look && static_cast<int32_t>(now - next_glance) >= 0) {
         const bool center = std::rand() % 3 == 0;
         look_target_x = center ? 0 : frand(-0.9f, 0.9f);
         look_target_y = center ? 0 : frand(-0.5f, 0.6f);
@@ -680,13 +912,16 @@ void pet_update(uint32_t now, int sleep) {
         const float step = std::fmin(left, 0.008f);
         look_x += (look_target_x - look_x) * std::fmin(1.0f, step * 9);
         look_y += (look_target_y - look_y) * std::fmin(1.0f, step * 9);
-        const float target_x = look_x * 6 + lean_x * 10 + shiver + dizzy * std::sin(clock_s * 7) * 9;
-        const float target_y = look_y * 3 + lean_y * 5 + breathe + sleep_level / 1000.0f * 6;
+        const float target_x = look_x * 6 + lean_x * 10 + shiver + dizzy * std::sin(clock_s * 7) * 9 +
+                               (shown_mood == PetMood::refuse ? std::sin(clock_s * 17) * 9 : 0);
+        const float shake_no = shown_mood == PetMood::refuse ? std::sin(clock_s * 17) * 7 : 0;
+        const float dip = shown_mood == PetMood::eating ? 12 + std::sin(clock_s * 15) * 2.5f : 0;
+        const float target_y = look_y * 3 + lean_y * 5 + breathe + sleep_level / 1000.0f * 6 + dip;
         const float before = head_dx.v;
         head_dx.step(target_x, 140, 11, step);
         head_dy.step(target_y, 140, 11, step);
         const float accel = (head_dx.v - before) / step;
-        tilt.step(s.tilt + dizzy * std::sin(clock_s * 5.5f) * 8, 90, 10, step);
+        tilt.step(s.tilt + dizzy * std::sin(clock_s * 5.5f) * 8 + shake_no, 90, 10, step);
         const float droop = sleep_level / 1000.0f * 10;
         ears[0].step(s.ear_left + droop - lean_x * 8, 70, 5.5f, step);
         ears[1].step(s.ear_right + droop + lean_x * 8, 70, 5.5f, step);
@@ -755,11 +990,13 @@ void pet_update(uint32_t now, int sleep) {
             shown_tail = tail_angle;
             lv_image_set_rotation(tail_image, tail_angle * 10);
         }
-        if (s.fx != Fx::none || particles_alive()) lv_obj_invalidate(fx);
+        if (s.fx != Fx::none || particles_alive() || prop == PetProp::bone) lv_obj_invalidate(fx);
+        if (prop == PetProp::bowl || prop == PetProp::ball) lv_obj_invalidate(prop_layer);
     }
     // The face redraws only when something on it changes.
     const bool animated_face = s.eyes == Eyes::heart || s.eyes == Eyes::spiral || s.eyes == Eyes::sparkle ||
-                               s.mouth == Mouth::pant || s.mouth == Mouth::wobbly || s.mouth == Mouth::o;
+                               s.mouth == Mouth::pant || s.mouth == Mouth::wobbly || s.mouth == Mouth::o ||
+                               s.mouth == Mouth::chew;
     const uint32_t face_key = static_cast<uint32_t>(shown_mood) |
         static_cast<uint32_t>(std::lround(look_x * 7) + 16) << 4 |
         static_cast<uint32_t>(std::lround(look_y * 5) + 16) << 9 |

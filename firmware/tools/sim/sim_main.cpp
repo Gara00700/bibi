@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <vector>
 
+#include "icons.h"
 #include "lvgl.h"
 #include "pet.h"
 #include "photo_reactions.h"
@@ -66,7 +67,7 @@ void mood_scene(const char *name, PetMood mood, int frames = 75) {
 // Shows one full-screen panel (or none) and renders a short clip.
 void panel_scene(const char *name, lv_obj_t *panel, int frames = 20) {
     for (lv_obj_t *other : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
-                            ui::update_panel, ui::welcome_panel})
+                            ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel})
         lv_obj_set_hidden(other, other != panel);
     if (panel) lv_obj_move_foreground(panel);
     run(name, frames, [](int) {});
@@ -102,6 +103,10 @@ int main(int argc, char **argv) {
     ui::build_home(screen);
     ui::build_panels(screen, "https://bibi.example/");
     lv_obj_set_hidden(ui::battery_ring, true);  // shown only in the home scenes
+    static const int healthy[5] = {82, 64, 71, 90, 100};
+    ui::set_needs(healthy);
+    lv_obj_set_hidden(ui::needs_layer, true);
+    lv_obj_set_hidden(ui::care_hint, true);
 
     const std::vector<Scene> scenes = {
         {"idle", [] { pet_set_base(PetMood::idle); run("idle", 120, [](int) {}); }},
@@ -141,9 +146,9 @@ int main(int argc, char **argv) {
         {"settings", [] {
             lv_label_set_text(ui::volume_value, "65%");
             lv_label_set_text(ui::vibration_value, "Средне");
-            lv_label_set_text(ui::face_value, "Пёс");
             for (lv_obj_t *other : {ui::reset_panel, ui::pairing_panel, ui::wifi_panel, ui::update_panel,
-                                    ui::welcome_panel}) lv_obj_set_hidden(other, true);
+                                    ui::welcome_panel, ui::care_panel, ui::memorial_panel})
+                lv_obj_set_hidden(other, true);
             lv_obj_set_hidden(ui::settings_panel, false);
             lv_obj_move_foreground(ui::settings_panel);
             lv_obj_update_layout(ui::settings_panel);
@@ -194,6 +199,71 @@ int main(int argc, char **argv) {
             ui::show_notice("Реакция на твоё фото", photo_reaction_icon(PhotoReaction::kiss));
             panel_scene("notice-reaction", nullptr, 20);
             ui::hide_notice();
+        }},
+        {"care", [] {
+            const int levels[5] = {34, 72, 18, 55, 38};
+            ui::set_care(levels, false, true);
+            lv_label_set_text(ui::care_age, "12 дней");
+            lv_label_set_text(ui::care_status, "Болеет");
+            panel_scene("care", ui::care_panel, 10);
+            const int calm[5] = {82, 64, 71, 90, 100};
+            ui::set_care(calm, false, false);
+        }},
+        {"needs", [] {
+            const int levels[5] = {16, 58, 74, 40, 100};
+            ui::set_needs(levels);
+            lv_obj_set_hidden(ui::needs_layer, false);
+            lv_obj_set_hidden(ui::care_hint, false);
+            lv_label_set_text(ui::clock_label, "09:05");
+            ui::set_battery(64);
+            lv_obj_set_hidden(ui::battery_ring, false);
+            ui::set_couple_line("Мы вместе 128 дней", 1);
+            pet_show(PetMood::hungry, 60000);
+            pet_want(static_cast<int>(icons::Icon::bowl));
+            panel_scene("needs", nullptr, 40);
+            pet_want(-1);
+            lv_obj_set_hidden(ui::needs_layer, true);
+            lv_obj_set_hidden(ui::care_hint, true);
+            lv_obj_set_hidden(ui::battery_ring, true);
+            ui::set_couple_line("", 0);
+            lv_label_set_text(ui::clock_label, "");
+        }},
+        {"eating", [] {
+            pet_show(PetMood::eating, 60000);
+            pet_prop(PetProp::bowl, 3000);
+            run("eating", 80, [](int) {});
+        }},
+        {"treat", [] {
+            pet_show(PetMood::eating, 60000);
+            pet_prop(PetProp::bone, 2400);
+            run("treat", 60, [](int) {});
+        }},
+        {"playing", [] {
+            pet_show(PetMood::playing, 60000);
+            pet_prop(PetProp::ball, 4000);
+            run("playing", 100, [](int) {});
+        }},
+        {"bath", [] { mood_scene("bath", PetMood::bath, 70); }},
+        {"sick", [] { pet_want(static_cast<int>(icons::Icon::medicine)); mood_scene("sick", PetMood::sick, 50); pet_want(-1); }},
+        {"refuse", [] { mood_scene("refuse", PetMood::refuse, 40); }},
+        {"healed", [] { mood_scene("healed", PetMood::healed, 50); }},
+        {"dirty", [] { pet_set_dirt(90); pet_want(static_cast<int>(icons::Icon::bubbles)); mood_scene("dirty", PetMood::idle, 30); pet_set_dirt(0); pet_want(-1); }},
+        {"egg", [] {
+            pet_set_egg(true, 0);
+            run("egg", 60, [](int i) {
+                if (i % 12 == 0) pet_egg_tap();
+                if (i % 12 == 0) pet_set_egg(true, i / 12);
+            });
+            pet_set_egg(false, 0);
+            pet_show(PetMood::excited, 60000);
+            run("hatch", 40, [](int) {});
+        }},
+        {"memorial", [] {
+            pet_set_visible(false);
+            lv_label_set_text(ui::memorial_title, "Биби на радуге");
+            lv_label_set_text(ui::memorial_text, "Прожил 12 дней. Ему не хватило еды.");
+            panel_scene("memorial", ui::memorial_panel, 10);
+            pet_set_visible(true);
         }},
         {"lean", [] {
             pet_show(PetMood::idle, 60000);

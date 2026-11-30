@@ -1,0 +1,167 @@
+#include "icons.h"
+
+#include <cmath>
+
+namespace icons {
+namespace {
+
+struct Brush {
+    lv_layer_t *layer;
+    float cx, cy, s;  // centre and size; shapes use -0.5..0.5 units of s
+    lv_opa_t opa;
+
+    int32_t px(float u) const { return static_cast<int32_t>(std::lround(cx + u * s)); }
+    int32_t py(float v) const { return static_cast<int32_t>(std::lround(cy + v * s)); }
+    lv_opa_t fade(lv_opa_t value) const { return static_cast<lv_opa_t>(value * opa / 255); }
+
+    void oval(float u, float v, float w, float h, uint32_t color, lv_opa_t alpha = LV_OPA_COVER,
+              float radius = -1) const {
+        lv_draw_rect_dsc_t rect;
+        lv_draw_rect_dsc_init(&rect);
+        rect.bg_color = lv_color_hex(color);
+        rect.bg_opa = fade(alpha);
+        rect.radius = radius < 0 ? LV_RADIUS_CIRCLE : static_cast<int32_t>(radius * s);
+        const lv_area_t area = {px(u - w / 2), py(v - h / 2), px(u + w / 2) - 1, py(v + h / 2) - 1};
+        lv_draw_rect(layer, &rect, &area);
+    }
+
+    void ring(float u, float v, float r, float width, uint32_t color, float from = 0, float to = 360,
+              lv_opa_t alpha = LV_OPA_COVER, bool rounded = true) const {
+        lv_draw_arc_dsc_t arc;
+        lv_draw_arc_dsc_init(&arc);
+        arc.center = {px(u), py(v)};
+        arc.radius = static_cast<uint16_t>(std::lround(r * s));
+        arc.width = static_cast<uint16_t>(std::fmax(1.0f, std::lround(width * s)));
+        arc.start_angle = from;
+        arc.end_angle = to;
+        arc.rounded = rounded;
+        arc.color = lv_color_hex(color);
+        arc.opa = fade(alpha);
+        lv_draw_arc(layer, &arc);
+    }
+
+    void line(float u1, float v1, float u2, float v2, float width, uint32_t color) const {
+        lv_draw_line_dsc_t dsc;
+        lv_draw_line_dsc_init(&dsc);
+        dsc.p1 = {static_cast<lv_value_precise_t>(cx + u1 * s), static_cast<lv_value_precise_t>(cy + v1 * s)};
+        dsc.p2 = {static_cast<lv_value_precise_t>(cx + u2 * s), static_cast<lv_value_precise_t>(cy + v2 * s)};
+        dsc.width = static_cast<int32_t>(std::fmax(1.0f, std::lround(width * s)));
+        dsc.round_start = 1;
+        dsc.round_end = 1;
+        dsc.color = lv_color_hex(color);
+        dsc.opa = fade(LV_OPA_COVER);
+        lv_draw_line(layer, &dsc);
+    }
+
+    void triangle(float u1, float v1, float u2, float v2, float u3, float v3, uint32_t color) const {
+        lv_draw_triangle_dsc_t dsc;
+        lv_draw_triangle_dsc_init(&dsc);
+        dsc.p[0] = {static_cast<lv_value_precise_t>(cx + u1 * s), static_cast<lv_value_precise_t>(cy + v1 * s)};
+        dsc.p[1] = {static_cast<lv_value_precise_t>(cx + u2 * s), static_cast<lv_value_precise_t>(cy + v2 * s)};
+        dsc.p[2] = {static_cast<lv_value_precise_t>(cx + u3 * s), static_cast<lv_value_precise_t>(cy + v3 * s)};
+        dsc.color = lv_color_hex(color);
+        dsc.opa = fade(LV_OPA_COVER);
+        lv_draw_triangle(layer, &dsc);
+    }
+};
+
+void bowl(const Brush &b) {
+    // Kibble heap, then the bowl in front of it: a half disk under the rim.
+    b.oval(0, -0.04f, 0.62f, 0.34f, 0xC9824A);
+    b.oval(-0.14f, -0.12f, 0.13f, 0.11f, 0xE3A266);
+    b.oval(0.1f, -0.1f, 0.13f, 0.11f, 0xA9653A);
+    b.oval(0.0f, -0.17f, 0.12f, 0.1f, 0xDB9658);
+    b.ring(0, 0, 0.37f, 0.37f, food_color, 0, 180, LV_OPA_COVER, false);
+    b.oval(0, 0, 0.86f, 0.12f, 0xFFCF94);
+    b.oval(0.16f, 0.14f, 0.12f, 0.08f, 0xFFFFFF, LV_OPA_40);
+}
+
+void bone_shape(const Brush &b, float grow, uint32_t color) {
+    const float a = -0.55f, c = std::cos(a), d = std::sin(a);
+    const float half = 0.25f;
+    b.line(-half * c, -half * d, half * c, half * d, 0.17f + grow * 2, color);
+    for (int end = -1; end <= 1; end += 2) {
+        const float x = end * half * c, y = end * half * d;
+        // Two knobs at each end, across the bone.
+        for (int side = -1; side <= 1; side += 2)
+            b.oval(x + side * d * 0.08f + end * c * 0.03f, y - side * c * 0.08f + end * d * 0.03f,
+                   0.2f + grow * 2, 0.2f + grow * 2, color);
+    }
+}
+
+void bone(const Brush &b) {
+    // A darker outline keeps the bone visible against the cream chest fur.
+    bone_shape(b, 0.035f, 0xB9825A);
+    bone_shape(b, 0, 0xFBEBD3);
+    const float a = -0.55f, c = std::cos(a), d = std::sin(a);
+    b.line(-0.12f * c, -0.12f * d - 0.03f, 0.12f * c, 0.12f * d - 0.03f, 0.04f, 0xFFFFFF);
+}
+
+void ball(const Brush &b) {
+    b.oval(0, 0, 0.72f, 0.72f, 0xB9E35A);
+    b.ring(-0.5f, 0, 0.42f, 0.05f, 0xFFFFFF, 320, 40, LV_OPA_80);
+    b.ring(0.5f, 0, 0.42f, 0.05f, 0xFFFFFF, 140, 220, LV_OPA_80);
+    b.oval(-0.13f, -0.16f, 0.16f, 0.12f, 0xFFFFFF, LV_OPA_50);
+}
+
+void bubbles(const Brush &b) {
+    const float spots[3][3] = {{-0.1f, 0.08f, 0.26f}, {0.2f, -0.16f, 0.16f}, {0.22f, 0.24f, 0.11f}};
+    for (const auto &spot : spots) {
+        b.oval(spot[0], spot[1], spot[2] * 2, spot[2] * 2, clean_color, LV_OPA_30);
+        b.ring(spot[0], spot[1], spot[2], 0.045f, clean_color);
+        b.oval(spot[0] - spot[2] * 0.38f, spot[1] - spot[2] * 0.38f, spot[2] * 0.5f, spot[2] * 0.4f, 0xFFFFFF);
+    }
+}
+
+void moon(const Brush &b, uint32_t behind) {
+    b.oval(0, 0, 0.7f, 0.7f, energy_color);
+    b.oval(0.17f, -0.14f, 0.58f, 0.58f, behind);
+    b.oval(0.2f, 0.18f, 0.08f, 0.08f, 0xFFFFFF, LV_OPA_80);
+    b.oval(0.3f, -0.3f, 0.06f, 0.06f, 0xFFFFFF, LV_OPA_60);
+}
+
+void sun(const Brush &b) {
+    for (int i = 0; i < 8; ++i) {
+        const float a = i * 0.785398f;
+        b.line(std::cos(a) * 0.3f, std::sin(a) * 0.3f, std::cos(a) * 0.42f, std::sin(a) * 0.42f, 0.07f, fun_color);
+    }
+    b.oval(0, 0, 0.44f, 0.44f, fun_color);
+}
+
+void medicine(const Brush &b) {
+    b.oval(0, 0, 0.72f, 0.72f, 0xFFF4EA, LV_OPA_COVER, 0.2f);
+    b.oval(0, 0, 0.18f, 0.5f, health_color, LV_OPA_COVER, 0.05f);
+    b.oval(0, 0, 0.5f, 0.18f, health_color, LV_OPA_COVER, 0.05f);
+}
+
+void egg(const Brush &b) {
+    b.oval(0, 0.04f, 0.6f, 0.78f, 0xFFF1DD);
+    b.oval(-0.12f, -0.12f, 0.12f, 0.1f, 0xFFB98F);
+    b.oval(0.14f, 0.1f, 0.15f, 0.12f, 0xFFB98F);
+    b.oval(-0.06f, 0.24f, 0.09f, 0.08f, 0xFFB98F);
+}
+
+void heart(const Brush &b) {
+    b.oval(-0.15f, -0.08f, 0.38f, 0.38f, health_color);
+    b.oval(0.15f, -0.08f, 0.38f, 0.38f, health_color);
+    b.triangle(-0.33f, 0.0f, 0.33f, 0.0f, 0, 0.36f, health_color);
+}
+
+}  // namespace
+
+void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t behind, lv_opa_t opa) {
+    const Brush b{layer, cx, cy, size, opa};
+    switch (icon) {
+        case Icon::bowl: bowl(b); break;
+        case Icon::bone: bone(b); break;
+        case Icon::ball: ball(b); break;
+        case Icon::bubbles: bubbles(b); break;
+        case Icon::moon: moon(b, behind); break;
+        case Icon::sun: sun(b); break;
+        case Icon::medicine: medicine(b); break;
+        case Icon::egg: egg(b); break;
+        case Icon::heart: heart(b); break;
+    }
+}
+
+}  // namespace icons
