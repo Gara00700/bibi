@@ -26,7 +26,7 @@ CC = shlex.split(os.environ.get("CC", f"{sys.executable} -m ziglang cc"))
 FLAGS = ["-O2", "-g0", "-DLV_CONF_INCLUDE_SIMPLE", "-DBIBI_SIMULATOR", f"-I{HERE}", f"-I{LVGL}",
          f"-I{APP}", "-w"]
 # UI sources that only depend on LVGL.
-APP_SOURCES = ["pet.cpp", "icons.cpp", "tama.cpp", "catch_game.cpp", "pet_art.c", "reaction_art.c", "ui.cpp", "photo_reactions.cpp", "bibi_font_16.c", "bibi_font_20.c", "bibi_font_26.c"]
+APP_SOURCES = ["pet.cpp", "icons.cpp", "tama.cpp", "shop.cpp", "family.cpp", "catch_game.cpp", "pet_art.c", "reaction_art.c", "ui.cpp", "photo_reactions.cpp", "bibi_font_16.c", "bibi_font_20.c", "bibi_font_26.c"]
 
 
 def compile_one(source: Path, object_file: Path, cpp=False):

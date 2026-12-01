@@ -22,7 +22,7 @@ typedef struct {
 } pet_art_form_t;
 
 /* In the order of tama::Form. */
-#define PET_ART_FORM_COUNT 9
+#define PET_ART_FORM_COUNT 10
 extern const pet_art_form_t pet_art_forms[PET_ART_FORM_COUNT];
 
 #ifdef __cplusplus

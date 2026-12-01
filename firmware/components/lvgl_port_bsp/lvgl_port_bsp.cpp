@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "lvgl_port_bsp.h"
+#include "esp_heap_caps.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
@@ -190,6 +191,12 @@ void Lvgl_PortInit(void) {
     Lvgl_LcdPanelIinit(LCD_HOST);
 
     lv_init();
+    // The pet screens exceed the internal pool. TLSF caps each pool at LV_MEM_SIZE.
+    constexpr size_t ui_pool_count = 4;
+    for (size_t i = 0; i < ui_pool_count; ++i) {
+        void *ui_pool = heap_caps_malloc(LV_MEM_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        ESP_ERROR_CHECK(ui_pool && lv_mem_add_pool(ui_pool, LV_MEM_SIZE) ? ESP_OK : ESP_ERR_NO_MEM);
+    }
     lv_display_t * disp = lv_display_create(LCD_H_RES, LCD_V_RES); 
     lv_display_set_flush_cb(disp, lvgl_flush_cb);                  
     lv_display_set_flush_wait_cb(disp,lvgl_wait_cb);

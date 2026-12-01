@@ -5,6 +5,7 @@
 #include "bibi_wifi.h"
 #include "haptics.h"
 #include "photo_reactions.h"
+#include "pet_link.h"
 
 #include <cstring>
 #include <cstdlib>
@@ -34,8 +35,9 @@
 #include "services/gatt/ble_svc_gatt.h"
 
 static const char *TAG = "BIBI_SYNC";
-// Album format 4 adds the TOGETHER line and reaction/anniversary notifications.
-static constexpr char ALBUM_PATH[] = "album?display=4";
+// Album format 4 adds the TOGETHER line and reaction/anniversary notifications,
+// format 5 the PET line for the puppies (pet_link.cpp).
+static constexpr char ALBUM_PATH[] = "album?display=5";
 static int last_http_status;
 static std::atomic_bool pairing_locked{true};
 static std::atomic_bool reset_pending{false};
@@ -301,6 +303,13 @@ static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &
     return ok;
 }
 
+bool bibi_device_call(const char *path, bool post, char *reply, size_t capacity, size_t &received) {
+    if (capacity < 2) return false;
+    char url[192];
+    bibi_device_url(url, sizeof(url), path);
+    return read_bytes(url, reinterpret_cast<uint8_t *>(reply), capacity - 1, received, nullptr, post);
+}
+
 bool photo_pairing_locked(void) {
     return pairing_locked.load();
 }
@@ -380,8 +389,9 @@ struct CoupleSummary {
     char kind[12] = {};
 };
 
-static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, CoupleSummary &summary) {
-    char list[ALBUM_CAPACITY * 21 + 160] = {};
+static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, CoupleSummary &summary,
+                       PetStatus &pet) {
+    char list[ALBUM_CAPACITY * 21 + 260] = {};
     size_t received;
     count = 0;
     char url[128];
@@ -390,6 +400,16 @@ static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, Cou
         return false;
     }
     char *line = list;
+    pet = {};
+    pet.partner_phase = pet.partner_stage = pet.partner_form = -1;
+    if (std::strncmp(line, "PET ", 4) == 0) {
+        // A PET line this firmware cannot read must not stop the photos.
+        char *end = std::strchr(line, '\n');
+        if (!end) return false;
+        *end = '\0';
+        if (!pet_link_parse(line, pet)) ESP_LOGW(TAG, "Unknown pet line: %s", line);
+        line = end + 1;
+    }
     if (std::strncmp(line, "TOGETHER ", 9) == 0) {
         char *end;
         const long days = std::strtol(line + 9, &end, 10);
@@ -904,7 +924,8 @@ static void sync_task(void *) {
                 size_t count;
                 uint32_t seconds = 0;
                 CoupleSummary update;
-                if (read_album(versions, count, seconds, update)) {
+                PetStatus pet;
+                if (read_album(versions, count, seconds, update, pet)) {
                     album_connection = ServerStatus::ready;
                     album_failures = 0;
                     if (lvgl_lock(1000)) {
@@ -917,6 +938,7 @@ static void sync_task(void *) {
                         }
                         lvgl_unlock();
                     }
+                    pet_link_run(pet);
                 } else if (last_http_status == 401 || last_http_status == 403) {
                     lose_pairing();
                     continue;

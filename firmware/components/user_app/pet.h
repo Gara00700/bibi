@@ -74,3 +74,15 @@ void pet_set_form(int form);
 void pet_set_age(PetAge age);
 // Poops next to the puppy, 0..4.
 void pet_set_poops(int poops);
+// Clothes from the shop (shop::Item as int: bow, party hat, glasses, crown), -1 for none.
+void pet_set_wear(int item);
+// Moves the puppy sideways, to make room for a guest. 0 is the middle.
+void pet_set_offset(int dx);
+// A still, smiling puppy in any form: the partner's puppy on a visit and both
+// puppies at the wedding. parent nullptr: on the home screen next to the puppy.
+// slot 0 or 1; cx is the head's middle, ground the line
+// under the paws, size relative to the puppy on the home screen. love: heart eyes.
+void pet_portrait_show(int slot, lv_obj_t *parent, int form, int cx, int ground, float size, bool love);
+void pet_portrait_move(int slot, int cx, int ground);
+// Hides it and frees its fur layers.
+void pet_portrait_hide(int slot);

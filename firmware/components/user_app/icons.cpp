@@ -189,6 +189,104 @@ void games(const Brush &b) {
     b.oval(0.3f, 0.07f, 0.09f, 0.09f, 0xFFE07A);
 }
 
+
+void coin(const Brush &b) {
+    b.oval(0, 0.03f, 0.72f, 0.72f, 0xC98A1E);
+    b.oval(0, 0, 0.72f, 0.72f, coin_color);
+    b.ring(0, 0, 0.27f, 0.05f, 0xE3A42C);
+    // A paw print stamped in the middle.
+    b.oval(0, 0.07f, 0.2f, 0.16f, 0xC98A1E);
+    for (int i = -1; i <= 1; ++i) b.oval(i * 0.1f, -0.08f - (i ? 0 : 0.03f), 0.08f, 0.09f, 0xC98A1E);
+    b.oval(-0.16f, -0.2f, 0.12f, 0.08f, 0xFFFFFF, LV_OPA_60);
+}
+
+void steak(const Brush &b) {
+    b.oval(-0.04f, 0.02f, 0.7f, 0.52f, 0x9E3B2C);
+    b.oval(-0.04f, 0.0f, 0.62f, 0.44f, 0xD8564A);
+    b.ring(-0.04f, 0.0f, 0.24f, 0.045f, 0xF4D6C2, 200, 340);
+    b.line(0.26f, 0.06f, 0.42f, 0.2f, 0.09f, 0xFBEBD3);
+    b.oval(0.44f, 0.18f, 0.12f, 0.12f, 0xFBEBD3);
+    b.oval(0.38f, 0.26f, 0.12f, 0.12f, 0xFBEBD3);
+}
+
+void cake(const Brush &b) {
+    b.oval(0, 0.16f, 0.72f, 0.36f, 0xF5B6C8, LV_OPA_COVER, 0.06f);
+    b.oval(0, 0.0f, 0.72f, 0.12f, 0xFFF4EA, LV_OPA_COVER, 0.06f);
+    for (int i = -1; i <= 1; ++i) b.oval(i * 0.22f, 0.05f, 0.12f, 0.14f, 0xFFF4EA);
+    b.oval(0, 0.22f, 0.72f, 0.05f, 0xE07A98);
+    b.oval(0, -0.18f, 0.06f, 0.24f, 0x8FB8FF, LV_OPA_COVER, 0.02f);
+    b.oval(0, -0.34f, 0.08f, 0.12f, 0xFFC94D);
+}
+
+void ice_cream(const Brush &b) {
+    b.triangle(-0.2f, -0.02f, 0.2f, -0.02f, 0, 0.42f, 0xE0A35E);
+    b.line(-0.1f, 0.06f, 0.08f, 0.22f, 0.03f, 0xB97A3A);
+    b.line(0.1f, 0.06f, -0.06f, 0.24f, 0.03f, 0xB97A3A);
+    b.oval(0, -0.12f, 0.44f, 0.34f, 0xFFB8D0);
+    b.oval(0.02f, -0.32f, 0.26f, 0.22f, 0xFFF0D8);
+    b.oval(0.04f, -0.44f, 0.1f, 0.1f, 0xFF5E87);
+}
+
+void vitamins(const Brush &b) {
+    b.line(-0.2f, 0.2f, 0.2f, -0.2f, 0.3f, 0xFFF4EA);
+    b.line(-0.2f, 0.2f, 0.0f, 0.0f, 0.3f, 0x7DDBA3);
+    b.oval(0.1f, -0.16f, 0.08f, 0.06f, 0xFFFFFF, LV_OPA_80);
+}
+
+void bow(const Brush &b) {
+    b.triangle(0, 0, -0.38f, -0.24f, -0.38f, 0.24f, 0xFF5E87);
+    b.triangle(0, 0, 0.38f, -0.24f, 0.38f, 0.24f, 0xFF5E87);
+    b.oval(0, 0, 0.18f, 0.2f, 0xE0406C);
+    b.oval(-0.26f, -0.08f, 0.08f, 0.06f, 0xFFFFFF, LV_OPA_50);
+}
+
+void party_hat(const Brush &b) {
+    b.triangle(-0.26f, 0.3f, 0.26f, 0.3f, 0.02f, -0.34f, 0x8FB8FF);
+    b.line(-0.17f, 0.1f, 0.13f, 0.04f, 0.05f, 0xFFE07A);
+    b.line(-0.09f, -0.1f, 0.08f, -0.13f, 0.05f, 0xFF8A8A);
+    b.oval(0.02f, -0.36f, 0.14f, 0.14f, 0xFFE07A);
+    b.oval(0, 0.3f, 0.6f, 0.08f, 0x6E95E8);
+}
+
+void glasses(const Brush &b) {
+    // A bright frame keeps the dark lenses visible on dark buttons.
+    for (int side = -1; side <= 1; side += 2) {
+        b.oval(side * 0.2f, 0.02f, 0.38f, 0.32f, 0xFF8A5B, LV_OPA_COVER, 0.1f);
+        b.oval(side * 0.2f, 0.02f, 0.3f, 0.24f, 0x2A1C24, LV_OPA_COVER, 0.07f);
+        b.oval(side * 0.2f - 0.06f, -0.03f, 0.08f, 0.05f, 0xFFFFFF, LV_OPA_60);
+    }
+    b.line(-0.04f, -0.04f, 0.04f, -0.04f, 0.05f, 0xFF8A5B);
+}
+
+void crown(const Brush &b) {
+    b.triangle(-0.34f, 0.2f, -0.34f, -0.22f, -0.12f, 0.06f, 0xFFC94D);
+    b.triangle(-0.18f, 0.2f, 0.0f, -0.3f, 0.18f, 0.2f, 0xFFC94D);
+    b.triangle(0.34f, 0.2f, 0.34f, -0.22f, 0.12f, 0.06f, 0xFFC94D);
+    b.oval(0, 0.2f, 0.68f, 0.16f, 0xE3A42C, LV_OPA_COVER, 0.03f);
+    b.oval(0, 0.2f, 0.1f, 0.1f, 0xFF5E87);
+    b.oval(0, -0.3f, 0.08f, 0.08f, 0x8FE3B0);
+}
+
+void ring_icon(const Brush &b) {
+    b.ring(0, 0.08f, 0.24f, 0.07f, 0xFFC94D);
+    b.triangle(-0.12f, -0.2f, 0.12f, -0.2f, 0, -0.04f, 0x9DE1FF);
+    b.oval(0, -0.24f, 0.24f, 0.1f, 0xC8F0FF, LV_OPA_COVER, 0.03f);
+    b.oval(-0.04f, -0.25f, 0.05f, 0.04f, 0xFFFFFF);
+}
+
+void bag(const Brush &b) {
+    b.ring(0, -0.14f, 0.13f, 0.05f, 0xC9935E, 180, 360);
+    b.oval(0, 0.1f, 0.62f, 0.5f, 0xFF8A5B, LV_OPA_COVER, 0.1f);
+    b.oval(0, 0.1f, 0.18f, 0.18f, coin_color);
+}
+
+void house(const Brush &b) {
+    b.triangle(-0.4f, -0.02f, 0.4f, -0.02f, 0, -0.38f, 0xFF8A8A);
+    b.oval(0, 0.18f, 0.56f, 0.4f, 0xFFE9D0, LV_OPA_COVER, 0.03f);
+    b.oval(0, 0.26f, 0.16f, 0.24f, 0xC9935E, LV_OPA_COVER, 0.07f);
+    b.oval(-0.16f, 0.1f, 0.06f, 0.06f, 0xFF5E87);
+}
+
 }  // namespace
 
 void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t behind, lv_opa_t opa) {
@@ -208,6 +306,18 @@ void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t
         case Icon::lamp: lamp(b); break;
         case Icon::exclaim: exclaim(b); break;
         case Icon::games: games(b); break;
+        case Icon::coin: coin(b); break;
+        case Icon::steak: steak(b); break;
+        case Icon::cake: cake(b); break;
+        case Icon::ice_cream: ice_cream(b); break;
+        case Icon::vitamins: vitamins(b); break;
+        case Icon::bow: bow(b); break;
+        case Icon::party_hat: party_hat(b); break;
+        case Icon::glasses: glasses(b); break;
+        case Icon::crown: crown(b); break;
+        case Icon::ring: ring_icon(b); break;
+        case Icon::bag: bag(b); break;
+        case Icon::house: house(b); break;
     }
 }
 

@@ -1,9 +1,12 @@
-// Host tests for the pet rules in components/user_app/tama.cpp.
+// Host tests for the pet rules (tama.cpp), the shop (shop.cpp) and the
+// couple's shared puppy (family.cpp) in components/user_app.
 //
 //   python3 firmware/tools/tama/run_tests.py
 #include <cmath>
 #include <cstdio>
 
+#include "family.h"
+#include "shop.h"
 #include "tama.h"
 
 using namespace tama;
@@ -217,6 +220,175 @@ static void loaded_states_are_checked() {
     CHECK(!valid(s));
 }
 
+static void shop_food() {
+    State s = hatched();
+    advance(s, t0 + 2 * hour);
+    s.need[0] = 20;
+    CHECK(care(s, Care::steak, s.updated) == Result::done);
+    CHECK(level(s, Need::food) >= 89);
+    CHECK(care(s, Care::steak, s.updated) == Result::done);  // 90 %: still room
+    CHECK(care(s, Care::steak, s.updated) == Result::not_hungry);
+    s.need[0] = 50;
+    s.need[1] = 30;
+    const float weight = s.weight;
+    CHECK(care(s, Care::cake, s.updated) == Result::done);
+    CHECK(level(s, Need::fun) >= 64 && s.weight > weight);
+    CHECK(care(s, Care::ice_cream, s.updated) == Result::done);
+    s.need[4] = 100;
+    CHECK(care(s, Care::vitamins, s.updated) == Result::not_sick);
+    s.need[4] = 60;  // not sick yet, but vitamins still help
+    CHECK(care(s, Care::vitamins, s.updated) == Result::done && level(s, Need::health) >= 84);
+    s.need[1] = 40;
+    CHECK(care(s, Care::visit, s.updated) == Result::done && level(s, Need::fun) >= 54);
+}
+
+static State family_puppy(Form mother, Form father, uint32_t seed = 77) {
+    State s = family_egg(t0, 2, seed, mother, father);
+    CHECK(s.shared && s.parents[0] == static_cast<uint8_t>(mother));
+    CHECK(care(s, Care::hatch, t0) == Result::done);
+    return s;
+}
+
+// Raised until just before growing up, then grown with the given record.
+static void grow_with(State &s, int stage_mistakes, float discipline) {
+    raise_well(s, t0 + 71 * hour);
+    CHECK(s.stage == Stage::teen);
+    s.stage_mistakes = static_cast<uint8_t>(stage_mistakes);
+    s.discipline = discipline;
+    s.misbehaving = false;
+    advance(s, t0 + 72 * hour + minute);
+    CHECK(s.stage == Stage::adult);
+}
+
+static void shared_puppy_inherits_its_parents() {
+    State best = family_puppy(Form::adult_golden, Form::adult_choco);
+    grow_with(best, 0, 80);
+    CHECK(best.form == Form::adult_cupid);
+    bool golden = false, choco = false;
+    for (uint32_t seed = 1; seed <= 12; ++seed) {
+        State s = family_puppy(Form::adult_golden, Form::adult_choco, seed);
+        grow_with(s, 2, 80);
+        CHECK(s.form == Form::adult_golden || s.form == Form::adult_choco);
+        golden |= s.form == Form::adult_golden;
+        choco |= s.form == Form::adult_choco;
+    }
+    CHECK(golden && choco);  // either parent, depending on the seed
+    State neglected = family_puppy(Form::adult_golden, Form::adult_choco);
+    grow_with(neglected, 6, 0);
+    CHECK(neglected.form != Form::adult_golden && neglected.form != Form::adult_choco &&
+          neglected.form != Form::adult_cupid);
+    // A puppy of its own never becomes a Cupid.
+    State own = hatched();
+    grow_with(own, 0, 80);
+    CHECK(own.form == Form::adult_golden);
+    // Two keepers: a few more days of life; the family goes on after it.
+    CHECK(best.lifespan == own.lifespan + 3 * day);
+    CHECK(can_marry(own) && !can_marry(best));
+    advance(best, best.born + best.lifespan + hour);
+    CHECK(best.phase == Phase::dead);
+    CHECK(care(best, Care::hatch, best.updated) == Result::done);
+    CHECK(best.phase == Phase::egg && best.shared && best.generation == 3);
+    CHECK(best.parents[1] == static_cast<uint8_t>(Form::adult_choco));
+}
+
+// The care of two keepers over three days, as the server would list it.
+static int keeper_actions(family::Action *out, int capacity, int64_t started) {
+    int count = 0;
+    auto add = [&](int64_t at, Care care) {
+        if (count < capacity) out[count] = {static_cast<uint32_t>(count + 1), at, care}, ++count;
+    };
+    add(started + minute, Care::hatch);
+    for (int64_t t = started + 20 * minute; t < started + 75 * hour; t += 47 * minute) {
+        add(t, Care::meal);
+        add(t + 5, Care::flush);
+        if ((t / minute) % 3 == 0) add(t + 9, Care::game_won);
+        if ((t / minute) % 5 == 0) add(t + 12, Care::scold);
+        if ((t / minute) % 7 == 0) add(t + 20, Care::wash);
+    }
+    return count;
+}
+
+static bool same_puppy(const State &a, const State &b) {
+    for (int i = 0; i < need_count; ++i)
+        if (a.need[i] != b.need[i]) return false;
+    return a.phase == b.phase && a.stage == b.stage && a.form == b.form && a.poops == b.poops &&
+           a.mistakes == b.mistakes && a.seed == b.seed && a.updated == b.updated && a.weight == b.weight &&
+           a.discipline == b.discipline && a.misbehaving == b.misbehaving && a.asleep == b.asleep;
+}
+
+static void both_keychains_show_the_same_shared_puppy() {
+    const family::Header header = {9, t0, 4242, 3, static_cast<uint8_t>(Form::adult_spotty),
+                                   static_cast<uint8_t>(Form::adult_ginger)};
+    static family::Action actions[600];
+    const int count = keeper_actions(actions, 600, t0);
+    CHECK(count > 100);
+    // One keychain gets everything at once; the other in small pieces, looking
+    // at the puppy (with its own unconfirmed action on top) in between.
+    family::Family a = family::start(header), b = family::start(header);
+    for (int i = 0; i < count; ++i) CHECK(family::apply(a, actions[i]));
+    for (int i = 0; i < count; ++i) {
+        if (i % 9 == 0) {
+            const family::Pending mine = {actions[i].at, actions[i].care};
+            const State shown = family::view(b, &mine, 1, actions[i].at + 30);
+            CHECK(shown.phase != Phase::dead);
+        }
+        CHECK(family::apply(b, actions[i]));
+    }
+    CHECK(same_puppy(a.checkpoint, b.checkpoint));
+    CHECK(a.checkpoint.phase == Phase::alive && a.checkpoint.stage == Stage::adult && a.checkpoint.shared);
+    // A pending action shows the same as the confirmed one.
+    family::Family c = family::start(header);
+    for (int i = 0; i + 1 < count; ++i) family::apply(c, actions[i]);
+    const family::Pending last = {actions[count - 1].at, actions[count - 1].care};
+    CHECK(same_puppy(family::view(c, &last, 1, t0 + 80 * hour), family::view(a, nullptr, 0, t0 + 80 * hour)));
+    // Out of order or unknown actions are refused.
+    family::Family d = family::start(header);
+    CHECK(!family::apply(d, actions[1]));
+    CHECK(!family::apply(d, {1, t0, static_cast<Care>(40)}));
+    CHECK(d.applied == 0 && family::valid(d));
+}
+
+static void server_lines_are_parsed() {
+    family::Header header;
+    CHECK(family::parse_header("FAMILY 3 1780000000 123456 2 6 5\n", header));
+    CHECK(header.id == 3 && header.started == 1780000000 && header.seed == 123456 && header.generation == 2 &&
+          header.mother == 6 && header.father == 5);
+    CHECK(!family::parse_header("FAMILY 3 1780000000 123456 2 6 10\n", header));
+    CHECK(!family::parse_header("FAMILY 3 1780000000 123456 2 6\n", header));
+    CHECK(!family::parse_header("FAMILY 3 1780000000 123456 2 6 5 x\n", header));
+    family::Action action;
+    CHECK(family::parse_action("17 1780000060 9\n", action) && action.n == 17 && action.care == Care::game_won);
+    CHECK(!family::parse_action("17 1780000060 17\n", action));
+    CHECK(!family::parse_action("0 1780000060 1\n", action));
+}
+
+static void shop_and_coins() {
+    using namespace shop;
+    Wallet w = new_wallet();
+    CHECK(valid(w) && w.coins == start_coins && w.worn == nothing_worn);
+    CHECK(buy(w, Item::ring) == Buy::too_poor && w.coins == start_coins);
+    CHECK(buy(w, Item::steak) == Buy::done && w.coins == start_coins - 12 && has(w, Item::steak));
+    CHECK(take(w, Item::steak) && !take(w, Item::steak));
+    earn(w, 500);
+    CHECK(buy(w, Item::bow) == Buy::done && buy(w, Item::bow) == Buy::have_it);
+    CHECK(wear(w, Item::bow) && w.worn == static_cast<uint8_t>(Item::bow));
+    CHECK(wear(w, Item::bow) && w.worn == nothing_worn);
+    CHECK(!wear(w, Item::crown));
+    CHECK(buy(w, Item::ring) == Buy::done && buy(w, Item::ring) == Buy::have_it);
+    for (int i = 0; i < 9; ++i) buy(w, Item::ice_cream);
+    CHECK(buy(w, Item::ice_cream) == Buy::bag_full);
+    CHECK(valid(w));
+    CHECK(take_daily_gift(w, 20000) == daily_gift && take_daily_gift(w, 20000) == 0);
+    CHECK(take_daily_gift(w, 20001) == daily_gift);
+    CHECK(guess_coins(4, true) == 13 && catch_coins(11, true) == 10 && catch_coins(3, false) == 1);
+    earn(w, 20000);
+    CHECK(w.coins == most_coins && valid(w));
+    w.worn = static_cast<uint8_t>(Item::crown);  // not bought
+    CHECK(!valid(w));
+    for (int i = 0; i < item_count; ++i) CHECK(info(static_cast<Item>(i)).price > 0);
+    CHECK(info(Item::cake).care == Care::cake);
+}
+
 int main() {
     egg_hatches_as_a_baby();
     grows_through_stages();
@@ -232,6 +404,11 @@ int main() {
     one_jump_equals_many_small_steps();
     petting_is_throttled();
     loaded_states_are_checked();
-    std::printf(failures ? "%d check(s) failed\n" : "all pet rule tests passed\n", failures);
+    shop_food();
+    shared_puppy_inherits_its_parents();
+    both_keychains_show_the_same_shared_puppy();
+    server_lines_are_parsed();
+    shop_and_coins();
+    std::printf(failures ? "%d check(s) failed\n" : "all pet, shop and family tests passed\n", failures);
     return failures ? 1 : 0;
 }
