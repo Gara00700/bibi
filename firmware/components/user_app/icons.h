@@ -13,10 +13,15 @@ enum class Icon : uint8_t {
     coin, steak, cake, ice_cream, vitamins, bow, party_hat, glasses, crown, ring, bag, house,
     // Faces of the species, in genes::Species order.
     face_dog, face_cat, face_fox, face_bunny, face_panda,
+    // Rooms (the home uses house) and furniture.
+    forest, park, beach, snow, space, cafe, bed, rug, plant, floor_lamp, picture, toys, fir_tree,
 };
 constexpr Icon species_icon(int species) { return static_cast<Icon>(static_cast<int>(Icon::face_dog) + species); }
 // The icon of a shop::Item (as int).
-constexpr Icon item_icon(int item) { return static_cast<Icon>(static_cast<int>(Icon::steak) + item); }
+constexpr Icon item_icon(int item) {
+    return item < 9 ? static_cast<Icon>(static_cast<int>(Icon::steak) + item) :
+           item == 9 ? Icon::house : static_cast<Icon>(static_cast<int>(Icon::forest) + item - 10);
+}
 
 // Colours of the four needs (food, fun, energy, clean) and health.
 constexpr uint32_t food_color = 0xFFB45B;

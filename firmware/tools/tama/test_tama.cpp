@@ -460,7 +460,25 @@ static void shop_and_coins() {
     CHECK(w.coins == most_coins && valid(w));
     w.worn = static_cast<uint8_t>(Item::crown);  // not bought
     CHECK(!valid(w));
-    for (int i = 0; i < item_count; ++i) CHECK(info(static_cast<Item>(i)).price > 0);
+    for (int i = 0; i < item_count; ++i)
+        CHECK(info(static_cast<Item>(i)).price > 0 || static_cast<Item>(i) == Item::room_home);
+    // Rooms and furniture.
+    Wallet r = new_wallet();
+    CHECK(has(r, Item::room_home) && !has(r, Item::room_space) && r.room == 0);
+    CHECK(!choose_room(r, Item::room_space) && !place(r, Item::rug));
+    earn(r, 500);
+    CHECK(buy(r, Item::room_space) == Buy::done && buy(r, Item::room_space) == Buy::have_it);
+    CHECK(choose_room(r, Item::room_space) && r.room == 5);
+    CHECK(buy(r, Item::rug) == Buy::done && place(r, Item::rug) && placed(r, Item::rug));
+    CHECK(place(r, Item::rug) && !placed(r, Item::rug) && valid(r));
+    CHECK(!take(r, Item::rug));
+    // An old wallet keeps its coins and clothes.
+    struct { uint16_t version, coins; uint8_t stock[9]; uint16_t owned; uint8_t worn; int32_t gift_day;
+             uint32_t earned; } old = {1, 321, {2, 0, 0, 0, 0, 0, 0, 0, 1}, 1u << 6, 6, 20000, 900};
+    Wallet moved;
+    CHECK(from_version_1(&old, sizeof(old), moved) && moved.coins == 321 && moved.stock[0] == 2 &&
+          moved.stock[8] == 1 && has(moved, Item::glasses) && moved.worn == 6 && has(moved, Item::room_home) &&
+          valid(moved));
     CHECK(info(Item::cake).care == Care::cake);
 }
 

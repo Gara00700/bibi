@@ -21,6 +21,7 @@
 | Обновление по воздуху | `firmware/components/user_app/bibi_ota.cpp`, `vps-api/publish_firmware.py` |
 | Питомец: настроения, мимика, физика, раскраска по генам | `firmware/components/user_app/pet.cpp`; части видов (серые, с областями цвета) — `firmware/tools/pet/make_pet_art.py` → `pet_art.c`; гены, окрасы, редкость и породы — `genes.cpp` (номера и упаковку генов хранит сервер: новые значения добавляй в конец) |
 | Уход за питомцем: стадии, формы, потребности, какашки, капризы, болезнь, смерть, поколения | правила — `tama.cpp` (тесты `firmware/tools/tama/run_tests.py`), экраны ухода и статуса — `ui.cpp`, «Ловля» — `catch_game.cpp`, связка и «Угадайка» — `user_app.cpp`; меняя `tama::State`, повышай `state_version` |
+| Комнаты, небо и погода за питомцем | `room.cpp` (рисование), выбор погоды и времени — `update_room()` в `user_app.cpp` |
 | Монеты и магазин | `shop.cpp` (кошелёк и товары), экран — `ui.cpp`, покупки и одежда — `user_app.cpp`, иконки — `icons.cpp`; меняя `shop::Wallet`, повышай `wallet_version` |
 | В гости, свадьба, общий щенок | сервер — `vps-api/pets.py`; на брелоке обмен — `pet_link.cpp`, общий щенок из списка действий — `family.cpp`, экраны и сцены — `user_app.cpp`, портрет второго щенка — `pet.cpp`. Номера `tama::Care` хранятся на сервере: не меняй их, новые добавляй в конец |
 | Предпросмотр экрана на компьютере | `firmware/tools/sim/build.py` (PNG и GIF в `firmware/tools/sim/out/`) |

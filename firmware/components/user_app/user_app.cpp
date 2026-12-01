@@ -24,6 +24,7 @@
 #include "shop.h"
 #include "family.h"
 #include "album.h"
+#include "room.h"
 #include "pet_link.h"
 #include "icons.h"
 #include "esp_timer.h"
@@ -212,10 +213,24 @@ static void compute_shared() {
 }
 
 static void load_tama() {
-    if (!load_blob("wallet", &wallet, sizeof(wallet)) || !shop::valid(wallet)) {
-        wallet = shop::new_wallet();
-        save_wallet();
+    // The wallet of the first version is converted, so no coins are lost.
+    uint8_t raw[sizeof(shop::Wallet) + 16];
+    size_t size = sizeof(raw);
+    nvs_handle_t handle;
+    bool have_wallet = false;
+    if (nvs_open("tama", NVS_READONLY, &handle) == ESP_OK) {
+        if (nvs_get_blob(handle, "wallet", raw, &size) == ESP_OK) {
+            if (size == sizeof(wallet)) {
+                std::memcpy(&wallet, raw, sizeof(wallet));
+                have_wallet = shop::valid(wallet);
+            } else {
+                have_wallet = shop::from_version_1(raw, static_cast<unsigned>(size), wallet);
+            }
+        }
+        nvs_close(handle);
     }
+    if (!have_wallet) wallet = shop::new_wallet();
+    save_wallet();
     if (!load_blob("album", &pet_album, sizeof(pet_album)) || !album::valid(pet_album)) pet_album = album::empty();
     married = load_blob("family", &couple_family, sizeof(couple_family)) && family::valid(couple_family);
     if (!load_blob("name", own_name, sizeof(own_name))) own_name[0] = '\0';
@@ -1187,8 +1202,11 @@ static void refresh_shop() {
     const auto item = static_cast<Item>(shop_page);
     const shop::Info &info = shop::info(item);
     static char note[40];
-    ui::ShopView view = {shop_page, shop_page + 1, shop::item_count, wallet.coins, note, true,
-                         wallet.coins >= info.price, nullptr};
+    int first = shop_page, count = 0;
+    while (first > 0 && shop::info(static_cast<Item>(first - 1)).kind == info.kind) --first;
+    while (first + count < shop::item_count && shop::info(static_cast<Item>(first + count)).kind == info.kind) ++count;
+    ui::ShopView view = {shop_page, shop::category_name(info.kind), shop_page - first + 1, count, wallet.coins, note,
+                         true, wallet.coins >= info.price, nullptr};
     note[0] = '\0';
     switch (info.kind) {
         case Kind::food: {
@@ -1217,6 +1235,22 @@ static void refresh_shop() {
                 if (!married) view.use = "Предложение";
             }
             break;
+        case Kind::room:
+            if (shop::has(wallet, item)) {
+                const bool here = !wallet.dark && wallet.room == shop_page - shop::first_room;
+                std::snprintf(note, sizeof(note), here ? "Сейчас здесь" : "Куплено");
+                view.show_buy = false;
+                view.use = here ? nullptr : "Выбрать";
+            }
+            break;
+        case Kind::furniture:
+            if (shop::has(wallet, item)) {
+                const bool standing = shop::placed(wallet, item);
+                std::snprintf(note, sizeof(note), standing ? "Стоит в комнате" : "Куплено");
+                view.show_buy = false;
+                view.use = standing ? "Убрать" : "Поставить";
+            }
+            break;
     }
     if (view.show_buy && wallet.coins < info.price && (!note[0] || info.kind == Kind::ring))
         std::snprintf(note, sizeof(note), "Нужно %d монет", info.price);
@@ -1228,11 +1262,23 @@ static void open_shop() {
     show_pet_panel(ui::shop_panel);
 }
 
+// Turns pages within the section.
 static void shop_turn(int step) {
-    shop_page = (shop_page + step + shop::item_count) % shop::item_count;
+    const shop::Kind kind = shop::info(static_cast<shop::Item>(shop_page)).kind;
+    do shop_page = (shop_page + step + shop::item_count) % shop::item_count;
+    while (shop::info(static_cast<shop::Item>(shop_page)).kind != kind);
     start_bibi_sound(SOUND_TOUCH);
     refresh_shop();
 }
+
+static void shop_next_section() {
+    const shop::Kind kind = shop::info(static_cast<shop::Item>(shop_page)).kind;
+    while (shop::info(static_cast<shop::Item>(shop_page)).kind == kind) shop_page = (shop_page + 1) % shop::item_count;
+    start_bibi_sound(SOUND_TOUCH);
+    refresh_shop();
+}
+
+static void update_room();
 
 static void shop_buy() {
     const auto item = static_cast<shop::Item>(shop_page);
@@ -1270,6 +1316,15 @@ static void shop_use() {
     }
     if (info.kind == Kind::ring) {
         propose();
+        return;
+    }
+    if (info.kind == Kind::room || info.kind == Kind::furniture) {
+        if (info.kind == Kind::room) shop::choose_room(wallet, item);
+        else shop::place(wallet, item);
+        save_wallet();
+        update_room();
+        start_bibi_sound(SOUND_HAPPY);
+        refresh_shop();
         return;
     }
     if (!shop::has(wallet, item)) return;
@@ -1326,6 +1381,7 @@ static void show_guest(uint32_t genes, const char *text) {
 // Hops of the guest, and of both puppies at the wedding.
 static void guest_tick(lv_timer_t *) {
     const uint32_t now = lv_tick_get();
+    if (!screen_asleep && !pet_panel_open()) room::tick(now);
     const float t = (now - guest_started) / 1000.0f;
     if (guest_shown) {
         if (static_cast<int32_t>(now - guest_until) >= 0 || pet_panel_open() || guess.active) hide_guest();
@@ -1772,6 +1828,48 @@ static void open_passport() {
     show_pet_panel(ui::passport_panel);
 }
 
+// ------------------------------------------------------------------- room
+// The background of the home screen: the chosen room with the sky of the
+// time of day and some weather, or black. A sleeping pet in the dark and the
+// battery setting turn it off.
+
+static int moscow_hour() {
+    const time_t now = time(nullptr);
+    return now > 1700000000 ? static_cast<int>((now + 3 * 3600) / 3600 % 24) : 13;
+}
+
+static int moscow_month() {
+    const time_t now = time(nullptr) + 3 * 3600;
+    tm date;
+    gmtime_r(&now, &date);
+    return time(nullptr) > 1700000000 ? date.tm_mon + 1 : 6;
+}
+
+static void update_room() {
+    const bool dark = wallet.dark || (pet_sleeping() && !tama_state.light_on) || tama_state.phase == tama::Phase::dead;
+    if (dark) {
+        room::hide();
+        return;
+    }
+    const auto place = static_cast<room::Place>(wallet.room);
+    const room::Daytime daytime = room::daytime_at(moscow_hour());
+    room::show(place, daytime, wallet.placed);
+    const int month = moscow_month();
+    const bool winter = month == 12 || month <= 2;
+    room::Weather weather = room::Weather::none;
+    if (place == room::Place::space) weather = room::Weather::stars;
+    else if (place == room::Place::snow || (winter && room::outdoor(place) && place != room::Place::beach))
+        weather = room::Weather::snow;
+    else if (room::outdoor(place) && environment_ok && ambient_humidity >= 70) weather = room::Weather::rain;
+    else if ((place == room::Place::forest || place == room::Place::park) && daytime == room::Daytime::night)
+        weather = room::Weather::fireflies;
+    else if (room::outdoor(place) && daytime == room::Daytime::night) weather = room::Weather::stars;
+    else if ((place == room::Place::park || place == room::Place::forest) && daytime == room::Daytime::day &&
+             (!environment_ok || ambient_temperature >= 20))
+        weather = room::Weather::butterflies;
+    room::set_weather(weather);
+}
+
 // ------------------------------------------------------------------ album
 
 static void discover(uint32_t genes) {
@@ -1996,6 +2094,7 @@ static void tama_tick(lv_timer_t *) {
     }
     if (!pet_alive()) stage = tama_state.stage;
     tama_refresh();
+    update_room();
     // The shared puppy's checkpoint only changes with actions, saved then.
     if (!married && now - last_tama_save >= 10 * 60 * 1000) save_tama();
 }
@@ -2293,6 +2392,7 @@ static void refresh_settings_values() {
     lv_label_set_text_fmt(ui::volume_value, "%d%%", volume);
     static const char *const levels[] = {"Выкл", "Слабо", "Средне", "Сильно"};
     lv_label_set_text(ui::vibration_value, haptics_available() ? levels[haptics_level()] : "Нет вибромотора");
+    lv_label_set_text(ui::background_value, wallet.dark ? "Тёмный, бережёт батарею" : "Комната");
 }
 
 static void show_activation_screen() {
@@ -2433,6 +2533,15 @@ void ui::action(ui::Action id) {
             break;
         case ui::Action::shop_use:
             shop_use();
+            break;
+        case ui::Action::shop_category:
+            shop_next_section();
+            break;
+        case ui::Action::background:
+            wallet.dark = !wallet.dark;
+            save_wallet();
+            update_room();
+            refresh_settings_values();
             break;
         case ui::Action::shop_close:
             refresh_care_panel();
@@ -2656,6 +2765,7 @@ void user_ui_init(void) {
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
 
     pet_init(screen);
+    room::init(screen);
     ui::build_home(screen);
     couple_notice_timer = lv_timer_create([](lv_timer_t *timer) {
         ui::hide_notice();

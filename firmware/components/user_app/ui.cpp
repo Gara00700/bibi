@@ -12,7 +12,7 @@ namespace ui {
 
 lv_obj_t *clock_label, *battery_ring, *couple_pill, *couple_label, *couple_icon;
 lv_obj_t *notice, *notice_title, *notice_icon, *needs_layer, *care_hint;
-lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value;
+lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value, *background_value;
 lv_obj_t *care_panel, *care_name, *care_age, *care_status;
 lv_obj_t *memorial_panel, *memorial_title, *memorial_text;
 lv_obj_t *species_panel, *name_panel, *name_label, *name_gender, *letters_panel, *letters_name, *letters_letter,
@@ -479,7 +479,7 @@ void draw_needs(lv_event_t *event) {
 
 // -------------------------------------------------------------------- shop
 
-ShopView shop_view = {0, 1, shop::item_count, 0, "", true, false, nullptr};
+ShopView shop_view = {0, "", 1, 1, 0, "", true, false, nullptr};
 lv_obj_t *shop_coins, *shop_page, *shop_icon, *shop_name, *shop_about, *shop_note, *shop_buy, *shop_buy_label,
     *shop_use, *shop_use_label;
 
@@ -488,7 +488,7 @@ void draw_icon_disk(lv_event_t *event) {
     lv_area_t area;
     lv_obj_get_coords(object, &area);
     icons::draw(lv_event_get_layer(event), icons::item_icon(shop_view.item), (area.x1 + area.x2 + 1) / 2.0f,
-                (area.y1 + area.y2 + 1) / 2.0f, 104, surface_high);
+                (area.y1 + area.y2 + 1) / 2.0f, 96, surface_high);
 }
 
 void draw_coin(lv_event_t *event) {
@@ -515,12 +515,15 @@ void build_shop(lv_obj_t *screen) {
     lv_obj_add_event_cb(shop_coins, draw_coin, LV_EVENT_DRAW_POST, nullptr);
     lv_obj_set_ext_draw_size(shop_coins, 34);
     lv_obj_set_style_translate_x(shop_coins, 14, 0);
-    shop_page = label(shop_panel, "", &bibi_font_16, 0x6E625A, -144);
-    shop_icon = disk(shop_panel, 150, surface_high);
-    lv_obj_align(shop_icon, LV_ALIGN_CENTER, 0, -44);
+    lv_obj_t *section = pill_button(shop_panel, "", 0, -136, 190, surface_high, text, Action::shop_category);
+    lv_obj_set_height(section, 40);
+    shop_page = lv_obj_get_child(section, 0);
+    lv_obj_set_style_text_font(shop_page, &bibi_font_16, 0);
+    shop_icon = disk(shop_panel, 136, surface_high);
+    lv_obj_align(shop_icon, LV_ALIGN_CENTER, 0, -36);
     lv_obj_add_event_cb(shop_icon, draw_icon_disk, LV_EVENT_DRAW_POST, nullptr);
-    arrow_button(shop_panel, LV_SYMBOL_LEFT, -158, -44, Action::shop_prev);
-    arrow_button(shop_panel, LV_SYMBOL_RIGHT, 158, -44, Action::shop_next);
+    arrow_button(shop_panel, LV_SYMBOL_LEFT, -158, -36, Action::shop_prev);
+    arrow_button(shop_panel, LV_SYMBOL_RIGHT, 158, -36, Action::shop_next);
     shop_name = label(shop_panel, "", &bibi_font_26, text, 52);
     shop_about = label(shop_panel, "", &bibi_font_16, muted, 84);
     shop_note = label(shop_panel, "", &bibi_font_16, good, 110);
@@ -833,6 +836,7 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     lv_obj_set_style_pad_row(settings_list, 6, 0);
     settings_row(settings_list, LV_SYMBOL_VOLUME_MAX, "Громкость", &volume_value, Action::volume);
     settings_row(settings_list, LV_SYMBOL_BELL, "Вибрация", &vibration_value, Action::vibration);
+    settings_row(settings_list, LV_SYMBOL_IMAGE, "Фон", &background_value, Action::background);
     settings_row(settings_list, LV_SYMBOL_AUDIO, "Проверить звук", nullptr, Action::sound_test);
     settings_row(settings_list, LV_SYMBOL_WIFI, "Wi-Fi", nullptr, Action::wifi_setup);
     settings_row(settings_list, LV_SYMBOL_HOME, "Мой Биби", nullptr, Action::my_bibi);
@@ -1033,7 +1037,7 @@ void set_shop(const ShopView &view) {
     shop_view = view;
     const shop::Info &item = shop::info(static_cast<shop::Item>(view.item));
     lv_label_set_text_fmt(shop_coins, "%d", view.coins);
-    lv_label_set_text_fmt(shop_page, "%d из %d", view.page, view.pages);
+    lv_label_set_text_fmt(shop_page, "%s, %d из %d", view.category, view.page, view.pages);
     lv_label_set_text(shop_name, item.name);
     lv_label_set_text(shop_about, item.about);
     lv_label_set_text(shop_note, view.note ? view.note : "");

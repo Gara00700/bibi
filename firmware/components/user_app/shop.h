@@ -11,11 +11,23 @@
 
 namespace shop {
 
-enum class Item : uint8_t { steak, cake, ice_cream, vitamins, bow, party_hat, glasses, crown, ring };
-constexpr int item_count = 9;
+// Never renumber: the bag is stored by these numbers.
+enum class Item : uint8_t {
+    steak, cake, ice_cream, vitamins, bow, party_hat, glasses, crown, ring,
+    // Rooms, in room::Place order.
+    room_home, room_forest, room_park, room_beach, room_snow, room_space, room_cafe,
+    // Furniture, in room::Furniture order.
+    bed, rug, plant, floor_lamp, picture, toys, fir_tree,
+};
+constexpr int item_count = 23;
 constexpr uint8_t nothing_worn = 0xFF;
+constexpr int first_room = static_cast<int>(Item::room_home), room_count = 7;
+constexpr int first_furniture = static_cast<int>(Item::bed), furniture_count = 7;
 
-enum class Kind : uint8_t { food, wear, ring };
+enum class Kind : uint8_t { food, wear, ring, room, furniture };
+// The shop's sections, in this order.
+constexpr int category_count = 5;
+const char *category_name(Kind kind);
 
 struct Info {
     const char *name;
@@ -30,14 +42,17 @@ const Info &info(Item item);
 struct Wallet {
     uint16_t version;
     uint16_t coins;
-    uint8_t stock[item_count];  // food and rings in the bag
-    uint16_t owned;             // clothes bought, one bit per Item
+    uint8_t stock[32];          // food and rings in the bag, by Item
+    uint32_t owned;             // clothes, rooms and furniture bought, one bit per Item
     uint8_t worn;               // Item, or nothing_worn
+    uint8_t room;               // the room shown: 0..room_count-1
+    bool dark;                  // a black background instead of the room (saves battery)
+    uint8_t placed;             // furniture standing in the room, one bit each
     int32_t gift_day;           // day number of the last daily gift
     uint32_t earned;            // all coins ever earned
 };
 
-constexpr uint16_t wallet_version = 1;
+constexpr uint16_t wallet_version = 2;
 constexpr uint16_t most_coins = 9999;
 constexpr uint8_t most_food = 9;
 constexpr int start_coins = 20;
@@ -47,17 +62,27 @@ constexpr int visit_reward = 3;
 
 Wallet new_wallet();
 bool valid(const Wallet &wallet);
+// A wallet saved by the first version (only food, clothes and the ring).
+bool from_version_1(const void *blob, unsigned size, Wallet &wallet);
 
 enum class Buy : uint8_t { done, too_poor, have_it, bag_full };
 Buy buy(Wallet &wallet, Item item);
 // Takes one food or ring out of the bag. False when there is none.
 bool take(Wallet &wallet, Item item);
 inline bool has(const Wallet &wallet, Item item) {
-    return info(item).kind == Kind::wear ? (wallet.owned >> static_cast<int>(item)) & 1
-                                         : wallet.stock[static_cast<int>(item)] > 0;
+    const Kind kind = info(item).kind;
+    return kind == Kind::food || kind == Kind::ring ? wallet.stock[static_cast<int>(item)] > 0
+                                                     : (wallet.owned >> static_cast<int>(item)) & 1;
 }
 // Puts on a bought piece of clothing, or takes it off when it is worn.
 bool wear(Wallet &wallet, Item item);
+// Shows a bought room.
+bool choose_room(Wallet &wallet, Item item);
+// Puts bought furniture into the room, or takes it out.
+bool place(Wallet &wallet, Item item);
+inline bool placed(const Wallet &wallet, Item item) {
+    return (wallet.placed >> (static_cast<int>(item) - first_furniture)) & 1;
+}
 void earn(Wallet &wallet, int coins);
 
 // Coins for a finished game.

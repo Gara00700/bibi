@@ -326,6 +326,94 @@ void face(const Brush &b, int species) {
     b.oval(0, 0.15f, 0.09f, 0.06f, species == 1 || species == 3 ? pink : 0x34242C);
 }
 
+
+void scene(const Brush &b, int which) {
+    switch (which) {
+        case 0:  // forest: two firs
+            for (int i = -1; i <= 1; i += 2) {
+                const float x = i * 0.16f, k = i < 0 ? 1.0f : 0.8f;
+                b.triangle(x - 0.22f * k, 0.18f, x + 0.22f * k, 0.18f, x, -0.36f * k, 0x4FA36A);
+                b.triangle(x - 0.17f * k, -0.04f, x + 0.17f * k, -0.04f, x, -0.42f * k, 0x6CC386);
+                b.oval(x, 0.26f, 0.06f, 0.16f, 0x9A6440);
+            }
+            break;
+        case 1:  // park: a round tree and a bench
+            b.oval(-0.14f, -0.12f, 0.46f, 0.42f, 0x6CC386);
+            b.oval(-0.14f, 0.18f, 0.07f, 0.3f, 0x9A6440);
+            b.oval(0.2f, 0.16f, 0.36f, 0.07f, 0xC9935E, LV_OPA_COVER, 0.02f);
+            b.line(0.06f, 0.22f, 0.06f, 0.32f, 0.04f, 0x7A4C33);
+            b.line(0.34f, 0.22f, 0.34f, 0.32f, 0.04f, 0x7A4C33);
+            break;
+        case 2:  // beach: sun over a wave
+            b.oval(0.14f, -0.16f, 0.3f, 0.3f, 0xFFD95A);
+            b.oval(0, 0.18f, 0.8f, 0.24f, 0x5FB6E8, LV_OPA_COVER, 0.1f);
+            b.ring(-0.18f, 0.12f, 0.1f, 0.04f, 0xFFFFFF, 180, 360);
+            b.ring(0.08f, 0.12f, 0.1f, 0.04f, 0xFFFFFF, 180, 360);
+            break;
+        case 3:  // snow: a snowflake
+            for (int i = 0; i < 3; ++i) {
+                const float a = i * 1.0472f;
+                b.line(std::cos(a) * -0.34f, std::sin(a) * -0.34f, std::cos(a) * 0.34f, std::sin(a) * 0.34f, 0.06f,
+                       0xCFE8FF);
+            }
+            b.oval(0, 0, 0.14f, 0.14f, 0xFFFFFF);
+            break;
+        case 4:  // space: a planet with a ring
+            b.oval(0, 0, 0.44f, 0.44f, 0xC3A6EF);
+            b.ring(0, 0, 0.32f, 0.04f, 0xFFD95A, 160, 380);
+            b.oval(-0.3f, -0.3f, 0.06f, 0.06f, 0xFFFFFF);
+            b.oval(0.32f, -0.22f, 0.04f, 0.04f, 0xFFFFFF);
+            break;
+        case 5:  // cafe: a cup
+            b.oval(-0.04f, 0.08f, 0.46f, 0.4f, 0xFFF4EA, LV_OPA_COVER, 0.12f);
+            b.ring(0.22f, 0.06f, 0.1f, 0.05f, 0xFFF4EA, 270, 90);
+            b.oval(-0.04f, -0.08f, 0.38f, 0.08f, 0x8B5634);
+            b.line(-0.1f, -0.22f, -0.06f, -0.38f, 0.04f, 0xD0C4BC);
+            b.line(0.04f, -0.22f, 0.08f, -0.38f, 0.04f, 0xD0C4BC);
+            break;
+        case 6:  // bed
+            b.oval(0, 0.1f, 0.78f, 0.36f, 0xC98AB0, LV_OPA_COVER, 0.18f);
+            b.oval(0, 0.04f, 0.56f, 0.18f, 0xF4D7E6, LV_OPA_COVER, 0.09f);
+            break;
+        case 7:  // rug
+            b.oval(0, 0.08f, 0.82f, 0.36f, 0xE07A5A);
+            b.oval(0, 0.08f, 0.6f, 0.22f, 0xF3C969);
+            b.oval(0, 0.08f, 0.32f, 0.1f, 0xE07A5A);
+            break;
+        case 8:  // plant
+            b.oval(-0.12f, -0.12f, 0.24f, 0.4f, 0x6CC386);
+            b.oval(0.12f, -0.1f, 0.24f, 0.38f, 0x4FA36A);
+            b.oval(0, -0.2f, 0.2f, 0.36f, 0x7FD497);
+            b.oval(0, 0.26f, 0.36f, 0.26f, 0xD9774E, LV_OPA_COVER, 0.06f);
+            break;
+        case 9:  // floor lamp
+            b.triangle(-0.18f, -0.1f, 0.18f, -0.1f, 0, -0.42f, 0xFFE07A);
+            b.line(0, -0.1f, 0, 0.32f, 0.05f, 0xB8B0A8);
+            b.oval(0, 0.34f, 0.28f, 0.07f, 0x8A827A);
+            break;
+        case 10:  // picture
+            b.oval(0, 0, 0.7f, 0.56f, 0xC9935E, LV_OPA_COVER, 0.04f);
+            b.oval(0, 0, 0.58f, 0.44f, 0x9AC6F3, LV_OPA_COVER, 0.02f);
+            b.triangle(-0.26f, 0.2f, 0.02f, -0.1f, 0.22f, 0.2f, 0x6CC386);
+            b.oval(0.16f, -0.1f, 0.1f, 0.1f, 0xFFD95A);
+            break;
+        case 11:  // toys
+            b.oval(0, 0.16f, 0.66f, 0.38f, 0x8FB8FF, LV_OPA_COVER, 0.06f);
+            b.oval(-0.16f, -0.06f, 0.22f, 0.22f, 0xFF8A8A);
+            b.oval(0.12f, -0.1f, 0.2f, 0.2f, 0xB9E35A);
+            break;
+        default:  // fir tree with lights
+            b.triangle(-0.3f, 0.24f, 0.3f, 0.24f, 0, -0.16f, 0x3E8F5A);
+            b.triangle(-0.22f, 0.04f, 0.22f, 0.04f, 0, -0.38f, 0x4FA36A);
+            b.oval(0, 0.32f, 0.08f, 0.14f, 0x9A6440);
+            b.oval(-0.1f, 0.12f, 0.07f, 0.07f, 0xFF5E87);
+            b.oval(0.12f, 0.02f, 0.07f, 0.07f, 0xFFD95A);
+            b.oval(-0.02f, -0.12f, 0.07f, 0.07f, 0x8FB8FF);
+            b.oval(0, -0.42f, 0.1f, 0.1f, 0xFFD95A);
+            break;
+    }
+}
+
 }  // namespace
 
 void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t behind, lv_opa_t opa) {
@@ -362,6 +450,9 @@ void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t
         case Icon::face_fox:
         case Icon::face_bunny:
         case Icon::face_panda: face(b, static_cast<int>(icon) - static_cast<int>(Icon::face_dog)); break;
+        default:
+            if (icon >= Icon::forest) scene(b, static_cast<int>(icon) - static_cast<int>(Icon::forest));
+            break;
     }
 }
 

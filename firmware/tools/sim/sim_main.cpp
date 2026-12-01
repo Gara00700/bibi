@@ -15,6 +15,7 @@
 #include "catch_game.h"
 #include "icons.h"
 #include "genes.h"
+#include "room.h"
 #include "lvgl.h"
 #include "pet.h"
 #include "photo_reactions.h"
@@ -112,6 +113,7 @@ int main(int argc, char **argv) {
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(screen, false);
     pet_init(screen);
+    room::init(screen);
     ui::build_home(screen);
     ui::build_panels(screen, "https://bibi.example/");
     catch_game_init(screen);
@@ -236,14 +238,18 @@ int main(int argc, char **argv) {
             panel_scene("status-family", ui::status_panel, 10);
         }},
         {"shop", [] {
-            ui::set_shop({1, 2, 9, 146, "В сумке: 2", true, true, "Дать"});
+            ui::set_shop({1, "Еда", 2, 4, 146, "В сумке: 2", true, true, "Дать"});
             panel_scene("shop", ui::shop_panel, 10);
-            ui::set_shop({7, 8, 9, 46, "Нужно 150 монет", true, false, nullptr});
+            ui::set_shop({7, "Одежда", 4, 4, 46, "Нужно 150 монет", true, false, nullptr});
             panel_scene("shop-crown", ui::shop_panel, 10);
-            ui::set_shop({6, 7, 9, 146, "Надето", false, false, "Снять"});
+            ui::set_shop({6, "Одежда", 3, 4, 146, "Надето", false, false, "Снять"});
             panel_scene("shop-glasses", ui::shop_panel, 10);
-            ui::set_shop({8, 9, 9, 46, "Симпатия 4 из 4", false, false, "Предложение"});
+            ui::set_shop({8, "Особое", 1, 1, 46, "Симпатия 4 из 4", false, false, "Предложение"});
             panel_scene("shop-ring", ui::shop_panel, 10);
+            ui::set_shop({14, "Комнаты", 6, 7, 146, "Нужно 120 монет", true, true, nullptr});
+            panel_scene("shop-room", ui::shop_panel, 10);
+            ui::set_shop({22, "Мебель", 7, 7, 146, "Стоит в комнате", false, false, "Убрать"});
+            panel_scene("shop-furniture", ui::shop_panel, 10);
         }},
         {"wear", [] {
             static const char *const names[] = {"wear-bow", "wear-hat", "wear-glasses", "wear-crown"};
@@ -403,6 +409,30 @@ int main(int argc, char **argv) {
             lv_label_set_text(ui::letters_name, "Ко");
             lv_label_set_text(ui::letters_letter, "т");
             panel_scene("name-letters", ui::letters_panel, 8);
+        }},
+        {"rooms", [] {
+            static const char *const names[] = {"room-home", "room-forest", "room-park", "room-beach",
+                                                "room-snow", "room-space", "room-cafe"};
+            static const room::Weather weather[] = {room::Weather::none, room::Weather::butterflies,
+                                                    room::Weather::butterflies, room::Weather::none,
+                                                    room::Weather::snow, room::Weather::stars, room::Weather::none};
+            for (int i = 0; i < room::place_count; ++i) {
+                room::show(static_cast<room::Place>(i), room::Daytime::day, i == 0 ? 0x7F : 0x0A);
+                room::set_weather(weather[i]);
+                pet_set_look(look(static_cast<genes::Species>(i % genes::species_count), 1));
+                run(names[i], 12, [](int) { room::tick(sim_ms); });
+            }
+            room::show(room::Place::home, room::Daytime::night, 0x5B);
+            room::set_weather(room::Weather::none);
+            run("room-home-night", 8, [](int) {});
+            room::show(room::Place::forest, room::Daytime::night, 0);
+            room::set_weather(room::Weather::fireflies);
+            run("room-forest-night", 12, [](int) { room::tick(sim_ms); });
+            room::show(room::Place::park, room::Daytime::evening, 0x02);
+            room::set_weather(room::Weather::rain);
+            run("room-park-rain", 12, [](int) { room::tick(sim_ms); });
+            room::hide();
+            pet_set_look(look(genes::Species::dog, 1));
         }},
         {"album", [] {
             ui::set_album({1, 4, "Окрасы", "Открыто 23 из 49", 0x0C0F5Bu | 1u << genes::rainbow, nullptr});
