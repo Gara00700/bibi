@@ -16,6 +16,7 @@
 #include "icons.h"
 #include "genes.h"
 #include "room.h"
+#include "minigames.h"
 #include "lvgl.h"
 #include "pet.h"
 #include "photo_reactions.h"
@@ -117,6 +118,7 @@ int main(int argc, char **argv) {
     ui::build_home(screen);
     ui::build_panels(screen, "https://bibi.example/");
     catch_game_init(screen);
+    minigames_init(screen);
     lv_obj_set_hidden(ui::battery_ring, true);  // shown only in the home scenes
     static const int healthy[5] = {82, 64, 71, 90, 100};
     ui::set_needs(healthy);
@@ -444,6 +446,16 @@ int main(int argc, char **argv) {
             pet_portrait_show(2, ui::tree_panel, {look(genes::Species::cat, 5).genes, 700, 0}, 233, 352, 0.5f, false);
             panel_scene("tree", ui::tree_panel, 6);
             for (int i = 0; i < 3; ++i) pet_portrait_hide(i);
+        }},
+        {"minigames", [] {
+            static const char *const names[] = {"game-train", "game-bubbles", "game-jump", "game-hide", "game-memory"};
+            for (int i = 0; i < 5; ++i) {
+                panel_scene(names[i], nullptr, 1);
+                minigame_start(static_cast<MiniGame>(i), look(genes::Species::fox, 1), i == 0 ? "Учим: сидеть" : "",
+                               nullptr, nullptr);
+                run(names[i], i == 1 ? 60 : 24, [](int) {});
+                minigame_stop();
+            }
         }},
         {"album", [] {
             ui::set_album({1, 4, "Окрасы", "Открыто 23 из 49", 0x0C0F5Bu | 1u << genes::rainbow, nullptr});

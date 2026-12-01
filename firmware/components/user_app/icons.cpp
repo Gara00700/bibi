@@ -457,6 +457,24 @@ void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t
             b.ring(-0.1f, -0.26f, 0.09f, 0.05f, 0xFFD95A);
             b.ring(0.1f, -0.26f, 0.09f, 0.05f, 0xFFD95A);
             break;
+        case Icon::paw:
+            b.oval(0, 0.12f, 0.36f, 0.3f, 0xFFB45B);
+            for (int i = 0; i < 4; ++i) {
+                static const float spots[4][2] = {{-0.26f, -0.06f}, {-0.1f, -0.24f}, {0.1f, -0.24f}, {0.26f, -0.06f}};
+                b.oval(spots[i][0], spots[i][1], 0.16f, 0.18f, 0xFFB45B);
+            }
+            break;
+        case Icon::jump:
+            b.oval(0.14f, 0.24f, 0.4f, 0.18f, 0x9A6440, LV_OPA_COVER, 0.06f);
+            b.ring(-0.12f, 0.1f, 0.26f, 0.05f, 0xFFD95A, 200, 340);
+            b.oval(-0.34f, 0.2f, 0.12f, 0.12f, 0xFFB45B);
+            break;
+        case Icon::memory:
+            b.oval(-0.16f, -0.16f, 0.26f, 0.26f, 0xFF6B6B, LV_OPA_COVER, 0.06f);
+            b.oval(0.16f, -0.16f, 0.26f, 0.26f, 0xFFD95A, LV_OPA_COVER, 0.06f);
+            b.oval(-0.16f, 0.16f, 0.26f, 0.26f, 0x8FB8FF, LV_OPA_COVER, 0.06f);
+            b.oval(0.16f, 0.16f, 0.26f, 0.26f, 0x7DDBA3, LV_OPA_COVER, 0.06f);
+            break;
         case Icon::tree:  // family tree: three linked hearts
             b.line(0, -0.18f, -0.22f, 0.16f, 0.05f, 0xC9935E);
             b.line(0, -0.18f, 0.22f, 0.16f, 0.05f, 0xC9935E);

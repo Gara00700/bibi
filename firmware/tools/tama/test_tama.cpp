@@ -8,6 +8,7 @@
 
 #include "album.h"
 #include "family.h"
+#include "goals.h"
 #include "shop.h"
 #include "tama.h"
 
@@ -499,6 +500,29 @@ static void album_collects_finds_and_history() {
     CHECK(std::string(a.history[0].name) == "Мурка" && album::valid(a));
 }
 
+static void goals_walks_and_holidays() {
+    goals::Progress p = goals::fresh();
+    CHECK(goals::valid(p));
+    goals::Facts f = {};
+    CHECK(goals::check(p, f) == 0);
+    f.hatched = f.adult = true;
+    const uint32_t first = goals::check(p, f);
+    CHECK(first == 3u && goals::check(p, f) == 0);  // first egg and grown up, once
+    int coins = 0;
+    CHECK(goals::add_steps(p, 250, 100, coins) == 0 && coins == 0);
+    CHECK(goals::add_steps(p, 400, 100, coins) == 2 && coins == 2 && p.steps_today == 650);
+    goals::add_steps(p, 30000, 100, coins);
+    CHECK(p.step_coins_today == goals::walk_coins_a_day);  // the coin limit of a day
+    goals::add_steps(p, 300, 101, coins);
+    CHECK(coins == 1 && p.steps_today == 300 && p.steps_total == 30950);
+    CHECK(goals::check(p, f) == 1u << static_cast<int>(goals::Goal::walker));
+    CHECK(goals::holiday(12, 31) == goals::Holiday::new_year && goals::holiday(1, 5) == goals::Holiday::new_year);
+    CHECK(goals::holiday(2, 14) == goals::Holiday::valentine && goals::holiday(7, 1) == goals::Holiday::none);
+    CHECK(goals::celebrate(p, goals::Holiday::valentine, 2027) && !goals::celebrate(p, goals::Holiday::valentine, 2027));
+    CHECK(goals::celebrate(p, goals::Holiday::valentine, 2028));
+    for (int i = 0; i < goals::goal_count; ++i) CHECK(goals::reward(static_cast<goals::Goal>(i)) > 0);
+}
+
 int main() {
     egg_hatches_as_a_baby();
     grows_through_stages();
@@ -522,6 +546,7 @@ int main() {
     server_lines_are_parsed();
     shop_and_coins();
     album_collects_finds_and_history();
+    goals_walks_and_holidays();
     std::printf(failures ? "%d check(s) failed\n" : "all pet, shop and family tests passed\n", failures);
     return failures ? 1 : 0;
 }

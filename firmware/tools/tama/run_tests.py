@@ -20,6 +20,6 @@ CXX = shlex.split(os.environ.get("CXX", f"{sys.executable} -m ziglang c++"))
 with tempfile.TemporaryDirectory() as folder:
     binary = Path(folder) / "test_tama"
     subprocess.run([*CXX, "-std=c++17", "-O1", "-Wall", "-Wextra", f"-I{APP}",
-                    str(HERE / "test_tama.cpp"), *(str(APP / name) for name in ("tama.cpp", "genes.cpp", "shop.cpp", "family.cpp", "album.cpp")),
+                    str(HERE / "test_tama.cpp"), *(str(APP / name) for name in ("tama.cpp", "genes.cpp", "shop.cpp", "family.cpp", "album.cpp", "goals.cpp")),
                     "-o", str(binary)], check=True)
     sys.exit(subprocess.run([str(binary)]).returncode)

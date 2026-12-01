@@ -407,31 +407,41 @@ void build_status(lv_obj_t *screen) {
 // ------------------------------------------------------------------- games
 
 void build_games(lv_obj_t *screen) {
+    // Eight games on a ring, like the care screen; tap the middle to go back.
     games_panel = panel(screen);
-    action_on(games_panel, LV_EVENT_CLICKED, Action::games_close);
-    label(games_panel, "Во что играем?", &bibi_font_26, text, -128);
-    label(games_panel, "Игры приносят монеты", &bibi_font_16, icons::coin_color, -94);
-    struct Game { const char *name, *hint; icons::Icon icon; int x; Action id; };
-    const Game games[] = {{"Угадайка", "Куда он повернётся?", icons::Icon::ball, -126, Action::game_guess},
-                          {"Ловля", "Лови косточки наклоном", icons::Icon::bone, 0, Action::game_catch},
-                          {"В гости", "К щенку партнёра", icons::Icon::house, 126, Action::game_visit}};
-    for (const Game &game : games) {
-        lv_obj_t *button = round_button(games_panel, 104, game.x, -8, game.id);
-        lv_obj_set_user_data(button, reinterpret_cast<void *>(static_cast<intptr_t>(game.icon)));
+    action_on(games_panel, LV_EVENT_GESTURE_DOWN, Action::games_close);
+    struct Game { const char *name; icons::Icon icon; Action id; };
+    static const Game games[] = {
+        {"Угадайка", icons::Icon::ball, Action::game_guess}, {"Ловля", icons::Icon::bone, Action::game_catch},
+        {"Пузыри", icons::Icon::bubbles, Action::game_bubbles}, {"Прыжки", icons::Icon::jump, Action::game_jump},
+        {"Прятки", icons::Icon::plant, Action::game_hide}, {"Память", icons::Icon::memory, Action::game_memory},
+        {"Трюки", icons::Icon::paw, Action::game_train}, {"В гости", icons::Icon::house, Action::game_visit},
+    };
+    for (int i = 0; i < 8; ++i) {
+        const float angle = (-90 + 45 * i) * 0.0174533f;
+        const int x = static_cast<int>(std::lround(std::cos(angle) * care_radius));
+        const int y = static_cast<int>(std::lround(std::sin(angle) * care_radius));
+        lv_obj_t *button = round_button(games_panel, care_size, x, y - 8, games[i].id);
+        lv_obj_set_user_data(button, reinterpret_cast<void *>(static_cast<intptr_t>(games[i].icon)));
         lv_obj_add_event_cb(button, [](lv_event_t *event) {
             lv_obj_t *target = lv_event_get_current_target_obj(event);
             lv_area_t area;
             lv_obj_get_coords(target, &area);
             icons::draw(lv_event_get_layer(event),
                         static_cast<icons::Icon>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(target))),
-                        (area.x1 + area.x2 + 1) / 2.0f, (area.y1 + area.y2 + 1) / 2.0f, 62, surface_high);
+                        (area.x1 + area.x2 + 1) / 2.0f, (area.y1 + area.y2 + 1) / 2.0f, 44, surface_high);
         }, LV_EVENT_DRAW_POST, nullptr);
-        label(games_panel, game.name, &bibi_font_20, text, 0);
-        lv_obj_align(lv_obj_get_child(games_panel, -1), LV_ALIGN_CENTER, game.x, 66);
-        lv_obj_t *hint = label(games_panel, game.hint, &bibi_font_16, muted, 0);
-        lv_obj_set_width(hint, 116);
-        lv_obj_align(hint, LV_ALIGN_CENTER, game.x, 106);
+        lv_obj_t *caption = label(games_panel, games[i].name, &bibi_font_16, muted, 0);
+        lv_obj_align(caption, LV_ALIGN_CENTER, x, y + care_size / 2 + 4);
     }
+    lv_obj_t *middle = lv_button_create(games_panel);
+    lv_obj_remove_style_all(middle);
+    lv_obj_set_size(middle, 170, 130);
+    lv_obj_align(middle, LV_ALIGN_CENTER, 0, -4);
+    action_on(middle, LV_EVENT_CLICKED, Action::games_close);
+    label(middle, "Во что", &bibi_font_26, text, -26);
+    label(middle, "играем?", &bibi_font_26, text, 6);
+    label(middle, "Игры дают монеты", &bibi_font_16, icons::coin_color, 40);
 }
 
 // The needs ring on the home screen: two short arcs on each side.

@@ -81,6 +81,11 @@ enum class Action : intptr_t {
     games_close,
     new_egg,         // on the memorial screen
     game_visit,      // the games screen: visit the partner's puppy
+    game_train,      // teach a trick
+    game_bubbles,
+    game_jump,
+    game_hide,
+    game_memory,
     shop_prev,       // the shop: swipe or arrows
     shop_next,
     shop_buy,
