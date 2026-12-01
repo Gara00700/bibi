@@ -20,6 +20,7 @@
 | Адрес сервера, код брелока, номер сборки, сертификаты | `firmware/components/user_app/bibi_server.h`, `bibi_server.cpp` |
 | Обновление по воздуху | `firmware/components/user_app/bibi_ota.cpp`, `vps-api/publish_firmware.py` |
 | Питомец: настроения, мимика, физика | `firmware/components/user_app/pet.cpp`; слои меха — `firmware/tools/pet/make_pet_art.py` → `pet_art.c` |
+| Уход за питомцем: стадии, формы, потребности, какашки, капризы, болезнь, смерть, поколения | правила — `tama.cpp` (тесты `firmware/tools/tama/run_tests.py`), экраны ухода и статуса — `ui.cpp`, «Ловля» — `catch_game.cpp`, связка и «Угадайка» — `user_app.cpp`; меняя `tama::State`, повышай `state_version` |
 | Предпросмотр экрана на компьютере | `firmware/tools/sim/build.py` (PNG и GIF в `firmware/tools/sim/out/`) |
 | Веб-интерфейс | `web/dist/index.html`, `web/dist/styles.css`, `web/dist/app.js` |
 | Сервер и тесты | `vps-api/` |
@@ -39,3 +40,4 @@
 - Прошивка — `pio run -d firmware -e bibi`. Версия платформы закреплена в `platformio.ini`; более новая перепишет `sdkconfig.bibi` и `dependencies.lock`.
 - Веб-интерфейс — `node --check web/dist/app.js`. Дополнительно проверь изменённый экран на ширине телефона.
 - API — `python3 -m unittest discover -s vps-api -p 'test_*.py'` из корня репозитория.
+- Правила питомца — `python3 firmware/tools/tama/run_tests.py` (нужен `ziglang` или свой `CXX`).

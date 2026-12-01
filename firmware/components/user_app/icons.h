@@ -1,0 +1,24 @@
+#pragma once
+// Care icons drawn with LVGL primitives: the care menu, the needs ring on the
+// home screen and the puppy's thought bubbles share them.
+
+#include <cstdint>
+#include "lvgl.h"
+
+namespace icons {
+
+enum class Icon : uint8_t { bowl, bone, ball, bubbles, moon, sun, medicine, egg, heart, poop, broom, lamp, exclaim, games };
+
+// Colours of the four needs (food, fun, energy, clean) and health.
+constexpr uint32_t food_color = 0xFFB45B;
+constexpr uint32_t fun_color = 0xFFD95B;
+constexpr uint32_t energy_color = 0x9DB8FF;
+constexpr uint32_t clean_color = 0x6FDCCB;
+constexpr uint32_t health_color = 0xFF6F86;
+
+// size is the side of the square the icon fills; behind is the colour under
+// it (the moon cuts its crescent with it). opa fades the whole icon.
+void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t behind,
+          lv_opa_t opa = LV_OPA_COVER);
+
+}  // namespace icons
