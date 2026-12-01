@@ -5,6 +5,7 @@
 
 #include "bibi_fonts.h"
 #include "icons.h"
+#include "genes.h"
 #include "shop.h"
 
 namespace ui {
@@ -15,7 +16,7 @@ lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value;
 lv_obj_t *care_panel, *care_name, *care_age, *care_status;
 lv_obj_t *memorial_panel, *memorial_title, *memorial_text;
 lv_obj_t *species_panel, *name_panel, *name_label, *name_gender, *letters_panel, *letters_name, *letters_letter,
-    *passport_panel;
+    *passport_panel, *album_panel;
 lv_obj_t *shop_panel, *proposal_panel, *proposal_text, *wedding_panel, *wedding_title, *wedding_text;
 lv_obj_t *status_panel, *games_panel, *game_label, *game_arrows;
 lv_obj_t *reset_panel, *reset_hint;
@@ -632,7 +633,7 @@ void build_passport(lv_obj_t *screen) {
     passport_title = label(passport_panel, "", &bibi_font_26, text, -170);
     passport_rarity = label(passport_panel, "", &bibi_font_16, good, -138);
     for (int i = 0; i < 10; ++i) {
-        const int y = -104 + i * 28;
+        const int y = -110 + i * 27;
         passport_keys[i] = label(passport_panel, "", &bibi_font_16, muted, y);
         lv_obj_set_width(passport_keys[i], 150);
         lv_obj_set_style_text_align(passport_keys[i], LV_TEXT_ALIGN_RIGHT, 0);
@@ -643,7 +644,68 @@ void build_passport(lv_obj_t *screen) {
         lv_label_set_long_mode(passport_values[i], LV_LABEL_LONG_MODE_DOTS);
         lv_obj_align(passport_values[i], LV_ALIGN_CENTER, 96, y);
     }
-    label(passport_panel, "Коснись — назад", &bibi_font_16, 0x6E625A, 190);
+    pill_button(passport_panel, "Альбом", 0, 184, 160, surface_high, text, Action::album_open);
+}
+
+// ------------------------------------------------------------------ album
+
+uint32_t album_colors;
+lv_obj_t *album_title, *album_progress, *album_page, *album_swatches, *album_text;
+
+void draw_swatches(lv_event_t *event) {
+    lv_area_t area;
+    lv_obj_get_coords(album_swatches, &area);
+    auto *layer = lv_event_get_layer(event);
+    constexpr int columns = 7, step = 44;
+    for (int i = 0; i < genes::color_count; ++i) {
+        const int cx = (area.x1 + area.x2) / 2 + (i % columns - 3) * step, cy = area.y1 + 26 + i / columns * step;
+        const bool found = album_colors >> i & 1;
+        lv_draw_rect_dsc_t dot;
+        lv_draw_rect_dsc_init(&dot);
+        dot.radius = LV_RADIUS_CIRCLE;
+        dot.bg_color = lv_color_hex(found ? genes::color_rgb(i) : surface_high);
+        if (found && i == genes::rainbow) {
+            dot.bg_grad.dir = LV_GRAD_DIR_VER;
+            dot.bg_grad.stops_count = 2;
+            dot.bg_grad.stops[0].color = lv_color_hex(0xFF8A8A);
+            dot.bg_grad.stops[0].opa = LV_OPA_COVER;
+            dot.bg_grad.stops[1].color = lv_color_hex(0x8FB8FF);
+            dot.bg_grad.stops[1].opa = LV_OPA_COVER;
+            dot.bg_grad.stops[1].frac = 255;
+        }
+        if (found && i == genes::ghost) dot.bg_opa = LV_OPA_60;
+        const lv_area_t box = {cx - 16, cy - 16, cx + 15, cy + 15};
+        lv_draw_rect(layer, &dot, &box);
+        if (!found) {
+            lv_draw_label_dsc_t mark;
+            lv_draw_label_dsc_init(&mark);
+            mark.text = "?";
+            mark.font = &bibi_font_16;
+            mark.color = lv_color_hex(muted);
+            mark.align = LV_TEXT_ALIGN_CENTER;
+            const lv_area_t place = {cx - 16, cy - 9, cx + 15, cy + 10};
+            lv_draw_label(layer, &mark, &place);
+        }
+    }
+}
+
+void build_album(lv_obj_t *screen) {
+    album_panel = panel(screen);
+    action_on(album_panel, LV_EVENT_GESTURE_LEFT, Action::album_next);
+    action_on(album_panel, LV_EVENT_GESTURE_RIGHT, Action::album_prev);
+    action_on(album_panel, LV_EVENT_GESTURE_DOWN, Action::album_close);
+    album_title = label(album_panel, "", &bibi_font_26, text, -168);
+    album_progress = label(album_panel, "", &bibi_font_16, icons::coin_color, -136);
+    album_page = label(album_panel, "", &bibi_font_16, 0x6E625A, 176);
+    album_swatches = box(album_panel);
+    lv_obj_set_size(album_swatches, 320, 150);
+    lv_obj_align(album_swatches, LV_ALIGN_CENTER, 0, -20);
+    lv_obj_add_event_cb(album_swatches, draw_swatches, LV_EVENT_DRAW_MAIN, nullptr);
+    album_text = label(album_panel, "", &bibi_font_16, text, 0);
+    lv_obj_set_style_max_width(album_text, 330, 0);
+    lv_obj_set_style_text_line_space(album_text, 4, 0);
+    arrow_button(album_panel, LV_SYMBOL_LEFT, -186, 0, Action::album_prev);
+    arrow_button(album_panel, LV_SYMBOL_RIGHT, 186, 0, Action::album_next);
 }
 
 void build_memorial(lv_obj_t *screen) {
@@ -786,6 +848,7 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     build_species(screen);
     build_name(screen);
     build_passport(screen);
+    build_album(screen);
     build_memorial(screen);
 
     // Unpairing.
@@ -996,6 +1059,20 @@ void set_passport(const PassportView &view) {
         lv_label_set_text(passport_keys[i], shown ? view.rows[i][0] : "");
         lv_label_set_text(passport_values[i], shown ? view.rows[i][1] : "");
     }
+}
+
+void set_album(const AlbumView &view) {
+    lv_label_set_text(album_title, view.title);
+    lv_label_set_text(album_progress, view.progress);
+    lv_label_set_text_fmt(album_page, "%d из %d, свайп вниз — назад", view.page, view.pages);
+    album_colors = view.colors;
+    lv_obj_set_hidden(album_swatches, view.text != nullptr);
+    lv_obj_set_hidden(album_text, view.text == nullptr);
+    if (view.text) {
+        lv_label_set_text(album_text, view.text);
+        lv_obj_align(album_text, LV_ALIGN_CENTER, 0, 14);
+    }
+    lv_obj_invalidate(album_swatches);
 }
 
 void refresh_settings_rows() {

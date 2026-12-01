@@ -72,7 +72,8 @@ void panel_scene(const char *name, lv_obj_t *panel, int frames = 20) {
     for (lv_obj_t *other : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
                             ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
                             ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel,
-                            ui::species_panel, ui::name_panel, ui::letters_panel, ui::passport_panel})
+                            ui::species_panel, ui::name_panel, ui::letters_panel, ui::passport_panel,
+                            ui::album_panel})
         lv_obj_set_hidden(other, other != panel);
     if (panel) lv_obj_move_foreground(panel);
     run(name, frames, [](int) {});
@@ -403,6 +404,17 @@ int main(int argc, char **argv) {
             lv_label_set_text(ui::letters_letter, "т");
             panel_scene("name-letters", ui::letters_panel, 8);
         }},
+        {"album", [] {
+            ui::set_album({1, 4, "Окрасы", "Открыто 23 из 49", 0x0C0F5Bu | 1u << genes::rainbow, nullptr});
+            panel_scene("album-colors", ui::album_panel, 8);
+            ui::set_album({3, 4, "Виды и породы", "Открыто 23 из 49", 0,
+                           "Щенок   Котёнок   ???\n???   Панда\n\nСиба-ину   Корги   ???\nЛайка   ???   ???\n"
+                           "Спаниель   ???   ???\n???   Гибрид   "});
+            panel_scene("album-breeds", ui::album_panel, 8);
+            ui::set_album({4, 4, "Наши питомцы", "Открыто 23 из 49", 0,
+                           "Бублик, Корги, 19 дней\nИриска, Котёнок, 17 дней\nТофу, Панда, 3 дня"});
+            panel_scene("album-history", ui::album_panel, 8);
+        }},
         {"passport", [] {
             ui::PassportView view = {"Бублик", "Редкость: Редкий", 0x8FB8FF, 10,
                                      {{"Порода", "Корги"}, {"Пол", "Мальчик"}, {"Окрас", "Мятный"},
@@ -447,7 +459,8 @@ int main(int argc, char **argv) {
         for (lv_obj_t *panel : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
                                 ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
                                 ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel,
-                            ui::species_panel, ui::name_panel, ui::letters_panel, ui::passport_panel})
+                            ui::species_panel, ui::name_panel, ui::letters_panel, ui::passport_panel,
+                            ui::album_panel})
             lv_obj_set_hidden(panel, true);
         for (int i = 2; i < argc; ++i) wanted |= std::strcmp(argv[i], scene.name) == 0;
         if (!wanted) continue;

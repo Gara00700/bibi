@@ -23,6 +23,7 @@
 #include "tama.h"
 #include "shop.h"
 #include "family.h"
+#include "album.h"
 #include "pet_link.h"
 #include "icons.h"
 #include "esp_timer.h"
@@ -126,6 +127,9 @@ static int shop_page;
 static bool species_open;   // picking who hatches from an egg of its own
 static bool naming_open;    // the name screen or the letter screen
 static bool passport_open;
+static bool album_open;
+static int album_page;
+static album::Album pet_album;
 // The name of this keychain's own pet, and the names of the couple's family.
 static char own_name[32];
 static FamilyNames family_names;
@@ -150,7 +154,7 @@ static GuessGame guess;
 // Any pet screen or game that covers the puppy.
 static bool pet_panel_open() {
     return care_open || status_open || games_open || shop_open || proposal_open || wedding_open || species_open ||
-           naming_open || passport_open || catch_game_running();
+           naming_open || passport_open || album_open || catch_game_running();
 }
 static lv_timer_t *couple_notice_timer;
 static void tama_refresh();
@@ -197,6 +201,7 @@ static void save_tama() {
 }
 
 static void save_wallet() { save_blob("wallet", &wallet, sizeof(wallet)); }
+static void save_album() { save_blob("album", &pet_album, sizeof(pet_album)); }
 
 // The shared puppy as the screen shows it: the family's checkpoint with the
 // actions still on their way to the server, moved to now.
@@ -211,6 +216,7 @@ static void load_tama() {
         wallet = shop::new_wallet();
         save_wallet();
     }
+    if (!load_blob("album", &pet_album, sizeof(pet_album)) || !album::valid(pet_album)) pet_album = album::empty();
     married = load_blob("family", &couple_family, sizeof(couple_family)) && family::valid(couple_family);
     if (!load_blob("name", own_name, sizeof(own_name))) own_name[0] = '\0';
     own_name[sizeof(own_name) - 1] = '\0';
@@ -425,6 +431,7 @@ void start_speaker_test();
 static void open_care();
 static void open_species();
 static const char *pet_line(const char *both);
+static void remember_pet();
 static void hatch_egg();
 static void guess_tap(int x);
 static void end_guess(bool counted);
@@ -1004,7 +1011,7 @@ static void refresh_status_panel() {
 static void show_pet_panel(lv_obj_t *panel) {
     for (lv_obj_t *other : {ui::care_panel, ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel,
                             ui::wedding_panel, ui::species_panel, ui::name_panel, ui::letters_panel,
-                            ui::passport_panel})
+                            ui::passport_panel, ui::album_panel})
         lv_obj_set_hidden(other, other != panel);
     care_open = panel == ui::care_panel;
     status_open = panel == ui::status_panel;
@@ -1015,6 +1022,7 @@ static void show_pet_panel(lv_obj_t *panel) {
     species_open = panel == ui::species_panel;
     naming_open = panel == ui::name_panel || panel == ui::letters_panel;
     passport_open = panel == ui::passport_panel;
+    album_open = panel == ui::album_panel;
     if (panel) lv_obj_move_foreground(panel);
     last_activity = lv_tick_get();
     tracking_touch = false;
@@ -1033,7 +1041,7 @@ static void open_care() {
 // Closes the care, status, games and shop screens (not a running catch game,
 // not the proposal or the wedding).
 static void close_care() {
-    if (!care_open && !status_open && !games_open && !shop_open && !passport_open) return;
+    if (!care_open && !status_open && !games_open && !shop_open && !passport_open && !album_open) return;
     show_pet_panel(nullptr);
     start_awake_cycle(last_activity);
 }
@@ -1500,7 +1508,10 @@ void bibi_pet_reply(PetRequest request, const char *reply) {
 void bibi_pet_actions(const family::Header &header, const FamilyNames &names, const family::Action *actions,
                       int count) {
     if (!married || couple_family.header.id != header.id) {
-        if (!married) save_blob("state", &tama_state, sizeof(tama_state));  // the own puppy, as it was
+        if (!married) {
+            save_blob("state", &tama_state, sizeof(tama_state));  // the own pet, as it was
+            remember_pet();
+        }
         couple_family = family::start(header);
         family_names = {};
         married = true;
@@ -1761,10 +1772,108 @@ static void open_passport() {
     show_pet_panel(ui::passport_panel);
 }
 
+// ------------------------------------------------------------------ album
+
+static void discover(uint32_t genes) {
+    const int found = album::discover(pet_album, genes);
+    save_album();
+    if (found) {
+        char text[48];
+        std::snprintf(text, sizeof(text), "Новое в альбоме: +%d", found);
+        say(text);
+    }
+}
+
+// The pet joins the album's history: when it dies, or moves into the family.
+static void remember_pet() {
+    if (tama_state.phase == tama::Phase::egg) return;
+    album::Past pet = {};
+    pet.genes = tama_state.genes;
+    std::snprintf(pet.name, sizeof(pet.name), "%s", pet_name());
+    pet.generation = tama_state.generation;
+    pet.days = static_cast<uint8_t>(LV_MIN(255, tama::age_days(tama_state, wall_now())));
+    pet.title = static_cast<uint8_t>(tama_state.form);
+    pet.shared = married;
+    album::remember(pet_album, pet);
+    save_album();
+}
+
+static void show_album() {
+    static const char *const titles[] = {"Окрасы", "Узоры и глаза", "Виды и породы", "Наши питомцы"};
+    static char progress[40], text[420];
+    const album::Progress done = album::progress(pet_album);
+    std::snprintf(progress, sizeof(progress), "Открыто %d из %d", done.found, done.total);
+    text[0] = '\0';
+    auto line = [&](const char *value) {
+        std::strncat(text, value, sizeof(text) - std::strlen(text) - 1);
+        std::strncat(text, "\n", sizeof(text) - std::strlen(text) - 1);
+    };
+    auto found = [](uint32_t bits, int i, const char *name) { return bits >> i & 1 ? name : "???"; };
+    switch (album_page) {
+        case 1: {
+            char row[64];
+            for (int i = 0; i < genes::pattern_count; i += 2) {
+                std::snprintf(row, sizeof(row), "%s   %s", found(pet_album.patterns, i,
+                              genes::pattern_name(static_cast<genes::Pattern>(i))),
+                              i + 1 < genes::pattern_count ? found(pet_album.patterns, i + 1,
+                              genes::pattern_name(static_cast<genes::Pattern>(i + 1))) : "");
+                line(row);
+            }
+            line("");
+            for (int i = 0; i < genes::eyes_count; i += 3) {
+                std::snprintf(row, sizeof(row), "%s   %s   %s",
+                              found(pet_album.eyes, i, genes::eyes_name(static_cast<genes::Eyes>(i))),
+                              i + 1 < genes::eyes_count ? found(pet_album.eyes, i + 1, genes::eyes_name(static_cast<genes::Eyes>(i + 1))) : "",
+                              i + 2 < genes::eyes_count ? found(pet_album.eyes, i + 2, genes::eyes_name(static_cast<genes::Eyes>(i + 2))) : "");
+                line(row);
+            }
+            break;
+        }
+        case 2: {
+            char row[64];
+            std::snprintf(row, sizeof(row), "%s   %s   %s", found(pet_album.species, 0, "Щенок"),
+                          found(pet_album.species, 1, "Котёнок"), found(pet_album.species, 2, "Лисёнок"));
+            line(row);
+            std::snprintf(row, sizeof(row), "%s   %s", found(pet_album.species, 3, "Зайчик"),
+                          found(pet_album.species, 4, "Панда"));
+            line(row);
+            line("");
+            for (int i = 0; i < album::breed_count; i += 3) {
+                std::snprintf(row, sizeof(row), "%s   %s   %s", found(pet_album.breeds, i, album::breed(i)),
+                              i + 1 < album::breed_count ? found(pet_album.breeds, i + 1, album::breed(i + 1)) : "",
+                              i + 2 < album::breed_count ? found(pet_album.breeds, i + 2, album::breed(i + 2)) : "");
+                line(row);
+            }
+            break;
+        }
+        case 3:
+            if (!pet_album.count) line("Здесь появятся питомцы,\nкоторых ты вырастишь");
+            for (int i = 0; i < pet_album.count && i < 7; ++i) {
+                const album::Past &pet = pet_album.history[i];
+                char row[96];
+                std::snprintf(row, sizeof(row), "%s, %s, %d %s", pet.name, genes::breed_name(genes::unpack(pet.genes)),
+                              pet.days, days_word(pet.days));
+                line(row);
+            }
+            break;
+        default:
+            break;
+    }
+    ui::set_album({album_page + 1, 4, titles[album_page], progress, pet_album.colors, album_page ? text : nullptr});
+}
+
+static void open_album() {
+    album_page = 0;
+    show_album();
+    show_pet_panel(ui::album_panel);
+}
+
 static void hatch_egg() {
     egg_taps = 0;
     if (apply_care(tama::Care::hatch) != tama::Result::done) return;
     save_tama();
+    album::discover(pet_album, tama_state.genes);
+    save_album();
     for (bool &alarm : alarmed) alarm = false;
     tama_refresh();
     force_emotion(PetMood::excited, 3000, SOUND_SECRET);
@@ -1824,6 +1933,7 @@ static void tama_tick(lv_timer_t *) {
     }
     if (was_alive && tama_state.phase == tama::Phase::dead) {
         save_tama();
+        remember_pet();
         end_guess(false);
         catch_game_stop();
         close_care();
@@ -1839,6 +1949,7 @@ static void tama_tick(lv_timer_t *) {
             stage = tama_state.stage;
             save_tama();
             if (grew) earn(shop::grow_reward);
+            if (tama_state.stage == tama::Stage::adult) discover(tama_state.genes);
             char text[64];
             if (tama_state.stage == tama::Stage::adult)
                 std::snprintf(text, sizeof(text), "%s: %s! +%d монет", pet_line("{n} вырос|{n} выросла"),
@@ -1847,6 +1958,8 @@ static void tama_tick(lv_timer_t *) {
                 std::snprintf(text, sizeof(text), "%s", pet_line("{n} стал старичком|{n} стала старушкой"));
             else
                 std::snprintf(text, sizeof(text), "%s! +%d монет", pet_line("{n} подрос|{n} подросла"), shop::grow_reward);
+            if (tama_state.stage == tama::Stage::adult && tama_state.glowed)
+                std::snprintf(text, sizeof(text), "%s", pet_line("{n}: шёрстка заиграла новыми красками!"));
             tama_refresh();
             if (!quiet) {
                 call_attention(text, SOUND_SECRET);
@@ -2099,7 +2212,7 @@ static void settings_tick(lv_timer_t *) {
         if (toggle && wedding_open) close_wedding();
         return;
     }
-    if (care_open || status_open || games_open || shop_open || passport_open) {
+    if (care_open || status_open || games_open || shop_open || passport_open || album_open) {
         // PWR or a quiet while closes the pet screens.
         if (toggle) close_care();
         else if (now - last_activity >= idle_timeout_ms) {
@@ -2266,6 +2379,18 @@ void ui::action(ui::Action id) {
             show_pet_panel(ui::status_panel);
             break;
         case ui::Action::status_close:
+            open_passport();
+            break;
+        case ui::Action::album_open:
+            open_album();
+            break;
+        case ui::Action::album_prev:
+        case ui::Action::album_next:
+            album_page = (album_page + (id == ui::Action::album_next ? 1 : 3)) % 4;
+            start_bibi_sound(SOUND_TOUCH);
+            show_album();
+            break;
+        case ui::Action::album_close:
             open_passport();
             break;
         case ui::Action::passport_close:

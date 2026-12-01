@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <string>
 
+#include "album.h"
 #include "family.h"
 #include "shop.h"
 #include "tama.h"
@@ -463,6 +464,23 @@ static void shop_and_coins() {
     CHECK(info(Item::cake).care == Care::cake);
 }
 
+static void album_collects_finds_and_history() {
+    album::Album a = album::empty();
+    CHECK(album::valid(a) && album::progress(a).found == 0 && album::progress(a).total == 49);
+    CHECK(album::discover(a, mom) >= 4);   // a striped grey cat with green eyes
+    CHECK(album::discover(a, mom) == 0);   // nothing new the second time
+    const int before = album::progress(a).found;
+    CHECK(album::discover(a, dad) > 0 && album::progress(a).found > before);
+    CHECK(album::breed_index(genes::unpack(dad)) == 4);  // floppy ears and a short tail: a beagle
+    CHECK(album::breed_index(genes::unpack(mom)) == -1);
+    for (int i = 0; i < 14; ++i) {
+        album::Past pet = {mom, "Мурка", static_cast<uint8_t>(i + 1), 18, 4, 0};
+        album::remember(a, pet);
+    }
+    CHECK(a.count == album::history_size && a.history[0].generation == 14 && a.history[9].generation == 5);
+    CHECK(std::string(a.history[0].name) == "Мурка" && album::valid(a));
+}
+
 int main() {
     egg_hatches_as_a_baby();
     grows_through_stages();
@@ -485,6 +503,7 @@ int main() {
     both_keychains_show_the_same_shared_puppy();
     server_lines_are_parsed();
     shop_and_coins();
+    album_collects_finds_and_history();
     std::printf(failures ? "%d check(s) failed\n" : "all pet, shop and family tests passed\n", failures);
     return failures ? 1 : 0;
 }

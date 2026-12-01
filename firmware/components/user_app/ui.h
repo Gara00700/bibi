@@ -96,6 +96,10 @@ enum class Action : intptr_t {
     letter_erase,
     letter_add,
     passport_close,
+    album_open,      // the button on the passport
+    album_prev,
+    album_next,
+    album_close,
     care_first,      // care_first + CareButton: a care button
 };
 
@@ -110,6 +114,15 @@ struct PassportView {
     uint32_t rarity_color;
     int count;
     const char *rows[10][2];
+};
+
+// One page of the album: colour swatches (text nullptr) or lines of text.
+struct AlbumView {
+    int page, pages;
+    const char *title;      // "Окрасы"
+    const char *progress;   // "Открыто 23 из 49"
+    uint32_t colors;        // found colours, one bit per genes colour
+    const char *text;
 };
 
 constexpr Action care_action(CareButton button) {
@@ -155,6 +168,7 @@ extern lv_obj_t *letters_panel;
 extern lv_obj_t *letters_name;
 extern lv_obj_t *letters_letter;
 extern lv_obj_t *passport_panel;
+extern lv_obj_t *album_panel;
 extern lv_obj_t *memorial_panel;
 extern lv_obj_t *memorial_title;
 extern lv_obj_t *memorial_text;
@@ -209,6 +223,7 @@ void set_care(const CareView &view);
 void set_status(const StatusView &view);
 void set_shop(const ShopView &view);
 void set_passport(const PassportView &view);
+void set_album(const AlbumView &view);
 // Restyles the settings rows after the list scrolled: the row in the middle
 // is bright, the others fade towards the edge of the round screen.
 void refresh_settings_rows();
