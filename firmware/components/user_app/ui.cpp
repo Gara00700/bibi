@@ -16,7 +16,7 @@ lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value, *back
 lv_obj_t *care_panel, *care_name, *care_age, *care_status;
 lv_obj_t *memorial_panel, *memorial_title, *memorial_text;
 lv_obj_t *species_panel, *name_panel, *name_label, *name_gender, *letters_panel, *letters_name, *letters_letter,
-    *passport_panel, *album_panel;
+    *passport_panel, *album_panel, *tree_panel, *tree_names[3], *tree_text;
 lv_obj_t *shop_panel, *proposal_panel, *proposal_text, *wedding_panel, *wedding_title, *wedding_text;
 lv_obj_t *status_panel, *games_panel, *game_label, *game_arrows;
 lv_obj_t *reset_panel, *reset_hint;
@@ -479,9 +479,9 @@ void draw_needs(lv_event_t *event) {
 
 // -------------------------------------------------------------------- shop
 
-ShopView shop_view = {0, "", 1, 1, 0, "", true, false, nullptr};
+ShopView shop_view = {0, "", 1, 1, 0, "", true, false, nullptr, false};
 lv_obj_t *shop_coins, *shop_page, *shop_icon, *shop_name, *shop_about, *shop_note, *shop_buy, *shop_buy_label,
-    *shop_use, *shop_use_label;
+    *shop_use, *shop_use_label, *shop_gift;
 
 void draw_icon_disk(lv_event_t *event) {
     lv_obj_t *object = lv_event_get_current_target_obj(event);
@@ -531,6 +531,14 @@ void build_shop(lv_obj_t *screen) {
     shop_buy_label = lv_obj_get_child(shop_buy, 0);
     shop_use = pill_button(shop_panel, "", 70, 156, 132, surface_high, text, Action::shop_use);
     shop_use_label = lv_obj_get_child(shop_use, 0);
+    shop_gift = round_button(shop_panel, 50, 92, -96, Action::shop_gift);
+    lv_obj_set_style_bg_color(shop_gift, lv_color_hex(accent_soft), 0);
+    lv_obj_add_event_cb(shop_gift, [](lv_event_t *event) {
+        lv_area_t area;
+        lv_obj_get_coords(lv_event_get_current_target_obj(event), &area);
+        icons::draw(lv_event_get_layer(event), icons::Icon::gift, (area.x1 + area.x2 + 1) / 2.0f,
+                    (area.y1 + area.y2 + 1) / 2.0f, 34, accent_soft);
+    }, LV_EVENT_DRAW_POST, nullptr);
 }
 
 // ------------------------------------------------------- proposal, wedding
@@ -647,7 +655,40 @@ void build_passport(lv_obj_t *screen) {
         lv_label_set_long_mode(passport_values[i], LV_LABEL_LONG_MODE_DOTS);
         lv_obj_align(passport_values[i], LV_ALIGN_CENTER, 96, y);
     }
-    pill_button(passport_panel, "Альбом", 0, 184, 160, surface_high, text, Action::album_open);
+    pill_button(passport_panel, "Альбом", -68, 184, 128, surface_high, text, Action::album_open);
+    pill_button(passport_panel, "Семья", 68, 184, 128, surface_high, text, Action::tree_open);
+}
+
+// The family tree: the parents above, the pet below; the app places portraits.
+void build_tree(lv_obj_t *screen) {
+    tree_panel = panel(screen);
+    action_on(tree_panel, LV_EVENT_CLICKED, Action::tree_close);
+    label(tree_panel, "Семья", &bibi_font_26, text, -186);
+    const int places[3][2] = {{-90, -30}, {90, -30}, {0, 140}};
+    for (int i = 0; i < 3; ++i) {
+        tree_names[i] = label(tree_panel, "", &bibi_font_16, i == 2 ? text : muted, 0);
+        lv_obj_set_width(tree_names[i], 150);
+        lv_label_set_long_mode(tree_names[i], LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_align(tree_names[i], LV_ALIGN_CENTER, places[i][0], places[i][1]);
+    }
+    // Branches from the parents to the pet.
+    lv_obj_t *lines = box(tree_panel);
+    lv_obj_set_size(lines, 466, 466);
+    lv_obj_center(lines);
+    lv_obj_add_event_cb(lines, [](lv_event_t *event) {
+        lv_draw_line_dsc_t dsc;
+        lv_draw_line_dsc_init(&dsc);
+        dsc.color = lv_color_hex(0x5A4238);
+        dsc.width = 3;
+        dsc.round_start = dsc.round_end = 1;
+        for (int side = -1; side <= 1; side += 2) {
+            dsc.p1 = {static_cast<lv_value_precise_t>(233 + side * 90), 218};
+            dsc.p2 = {233, 248};
+            lv_draw_line(lv_event_get_layer(event), &dsc);
+        }
+    }, LV_EVENT_DRAW_MAIN, nullptr);
+    lv_obj_move_background(lines);
+    tree_text = label(tree_panel, "", &bibi_font_16, 0x6E625A, 176);
 }
 
 // ------------------------------------------------------------------ album
@@ -853,6 +894,7 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     build_name(screen);
     build_passport(screen);
     build_album(screen);
+    build_tree(screen);
     build_memorial(screen);
 
     // Unpairing.
@@ -1051,6 +1093,7 @@ void set_shop(const ShopView &view) {
     lv_obj_align(shop_buy, LV_ALIGN_CENTER, view.use ? -70 : 0, 156);
     lv_obj_align(shop_use, LV_ALIGN_CENTER, view.show_buy ? 70 : 0, 156);
     lv_obj_set_width(shop_use, view.show_buy ? 132 : 200);
+    lv_obj_set_hidden(shop_gift, !view.can_gift);
     lv_obj_invalidate(shop_icon);
 }
 

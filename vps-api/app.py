@@ -466,6 +466,12 @@ class Handler(BaseHTTPRequestHandler):
                 if reply is None:
                     self.error(409, "no_family")
                     return
+            elif name == "gift" and len(args) == 1 and numbers[0] < pets.GIFT_KINDS:
+                reply = pets.gift(db, couple_id, code, numbers[0])
+            elif name == "wave" and not args:
+                reply = pets.wave(db, couple_id, code)
+            elif name == "score" and len(args) == 1 and numbers[0] <= 999:
+                reply = pets.score(db, couple_id, code, numbers[0], today())
             elif name == "seen" and len(args) == 1:
                 pets.seen(db, code, numbers[0])
                 reply = "OK\n"

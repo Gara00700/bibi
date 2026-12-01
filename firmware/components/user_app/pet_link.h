@@ -19,7 +19,7 @@ struct PetStatus {
     uint32_t family;                                 // the couple's family, 0 before the wedding
     uint32_t actions;                                // how many care actions the server has for it
     uint32_t event;                                  // a notification for this keychain, 0 none
-    char kind[12];                                   // visit, proposal, wedding, declined
+    char kind[12];                                   // visit, proposal, wedding, declined, gift, wave, team
     uint32_t arg;                                    // the visitor's or proposer's genes, the family
 };
 
@@ -28,12 +28,13 @@ struct FamilyNames {
     char pet[32], mother[32], father[32];
 };
 
-enum class PetRequest : uint8_t { none, visit, propose, answer_yes, answer_no };
+enum class PetRequest : uint8_t { none, visit, propose, answer_yes, answer_no, gift, wave, score };
 
 // --- for the application, with the LVGL lock held
 // The pet of this keychain; sent when it changes.
 void pet_link_report(int phase, int stage, int form, int generation, uint32_t genes, const char *name);
-// One request at a time; false while another one waits. arg: the pet's genes.
+// One request at a time; false while another one waits. arg: the pet's genes,
+// the shop::Item of a gift or the bones caught in "Ловля".
 bool pet_link_request(PetRequest request, uint32_t arg);
 // Names the couple's pet (sent with the next poll).
 void pet_link_name_family(const char *name);

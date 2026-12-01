@@ -74,7 +74,7 @@ void panel_scene(const char *name, lv_obj_t *panel, int frames = 20) {
                             ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
                             ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel,
                             ui::species_panel, ui::name_panel, ui::letters_panel, ui::passport_panel,
-                            ui::album_panel})
+                            ui::album_panel, ui::tree_panel})
         lv_obj_set_hidden(other, other != panel);
     if (panel) lv_obj_move_foreground(panel);
     run(name, frames, [](int) {});
@@ -238,7 +238,7 @@ int main(int argc, char **argv) {
             panel_scene("status-family", ui::status_panel, 10);
         }},
         {"shop", [] {
-            ui::set_shop({1, "Еда", 2, 4, 146, "В сумке: 2", true, true, "Дать"});
+            ui::set_shop({1, "Еда", 2, 4, 146, "В сумке: 2", true, true, "Дать", true});
             panel_scene("shop", ui::shop_panel, 10);
             ui::set_shop({7, "Одежда", 4, 4, 46, "Нужно 150 монет", true, false, nullptr});
             panel_scene("shop-crown", ui::shop_panel, 10);
@@ -434,6 +434,17 @@ int main(int argc, char **argv) {
             room::hide();
             pet_set_look(look(genes::Species::dog, 1));
         }},
+        {"tree", [] {
+            lv_label_set_text(ui::tree_names[0], "Ириска");
+            lv_label_set_text(ui::tree_names[1], "Бублик");
+            lv_label_set_text(ui::tree_names[2], "Пончик");
+            lv_label_set_text(ui::tree_text, "Поколение 3. Раньше: Бублик, Ириска");
+            pet_portrait_show(0, ui::tree_panel, look(genes::Species::cat, 2), 143, 190, 0.4f, false);
+            pet_portrait_show(1, ui::tree_panel, look(genes::Species::dog, 1), 323, 190, 0.4f, false);
+            pet_portrait_show(2, ui::tree_panel, {look(genes::Species::cat, 5).genes, 700, 0}, 233, 352, 0.5f, false);
+            panel_scene("tree", ui::tree_panel, 6);
+            for (int i = 0; i < 3; ++i) pet_portrait_hide(i);
+        }},
         {"album", [] {
             ui::set_album({1, 4, "Окрасы", "Открыто 23 из 49", 0x0C0F5Bu | 1u << genes::rainbow, nullptr});
             panel_scene("album-colors", ui::album_panel, 8);
@@ -490,7 +501,7 @@ int main(int argc, char **argv) {
                                 ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
                                 ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel,
                             ui::species_panel, ui::name_panel, ui::letters_panel, ui::passport_panel,
-                            ui::album_panel})
+                            ui::album_panel, ui::tree_panel})
             lv_obj_set_hidden(panel, true);
         for (int i = 2; i < argc; ++i) wanted |= std::strcmp(argv[i], scene.name) == 0;
         if (!wanted) continue;

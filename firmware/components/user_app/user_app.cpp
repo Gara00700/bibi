@@ -129,6 +129,9 @@ static bool species_open;   // picking who hatches from an egg of its own
 static bool naming_open;    // the name screen or the letter screen
 static bool passport_open;
 static bool album_open;
+static bool tree_open;
+static int gift_item = -1;     // waiting for the server to take the gift
+static uint32_t last_wave;
 static int album_page;
 static album::Album pet_album;
 // The name of this keychain's own pet, and the names of the couple's family.
@@ -155,7 +158,7 @@ static GuessGame guess;
 // Any pet screen or game that covers the puppy.
 static bool pet_panel_open() {
     return care_open || status_open || games_open || shop_open || proposal_open || wedding_open || species_open ||
-           naming_open || passport_open || album_open || catch_game_running();
+           naming_open || passport_open || album_open || tree_open || catch_game_running();
 }
 static lv_timer_t *couple_notice_timer;
 static void tama_refresh();
@@ -533,6 +536,8 @@ static void bibi_touch(lv_event_t *event) {
         } else if (now - last_tap_at < 430) {
             force_emotion(PetMood::excited, 1700, SOUND_HAPPY);
             last_tap_at = 0;
+            // A double tap also tells the partner's pet "I miss you".
+            if (partner_genes && now - last_wave > 120000 && pet_link_request(PetRequest::wave, 0)) last_wave = now;
         } else {
             last_tap_at = now;
             if (pet_is_nose(point.x, point.y)) pet_show(PetMood::boop, 900);
@@ -1026,7 +1031,7 @@ static void refresh_status_panel() {
 static void show_pet_panel(lv_obj_t *panel) {
     for (lv_obj_t *other : {ui::care_panel, ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel,
                             ui::wedding_panel, ui::species_panel, ui::name_panel, ui::letters_panel,
-                            ui::passport_panel, ui::album_panel})
+                            ui::passport_panel, ui::album_panel, ui::tree_panel})
         lv_obj_set_hidden(other, other != panel);
     care_open = panel == ui::care_panel;
     status_open = panel == ui::status_panel;
@@ -1038,6 +1043,12 @@ static void show_pet_panel(lv_obj_t *panel) {
     naming_open = panel == ui::name_panel || panel == ui::letters_panel;
     passport_open = panel == ui::passport_panel;
     album_open = panel == ui::album_panel;
+    tree_open = panel == ui::tree_panel;
+    if (!tree_open) {
+        pet_portrait_hide(0);
+        pet_portrait_hide(1);
+        pet_portrait_hide(2);
+    }
     if (panel) lv_obj_move_foreground(panel);
     last_activity = lv_tick_get();
     tracking_touch = false;
@@ -1056,7 +1067,7 @@ static void open_care() {
 // Closes the care, status, games and shop screens (not a running catch game,
 // not the proposal or the wedding).
 static void close_care() {
-    if (!care_open && !status_open && !games_open && !shop_open && !passport_open && !album_open) return;
+    if (!care_open && !status_open && !games_open && !shop_open && !passport_open && !album_open && !tree_open) return;
     show_pet_panel(nullptr);
     start_awake_cycle(last_activity);
 }
@@ -1178,6 +1189,7 @@ static void start_catch() {
         const int coins = shop::catch_coins(caught, won);
         std::snprintf(text, sizeof(text), won ? "Поймал %d! +%d монет" : "Поймал %d, +%d монет", caught, coins);
         game_result(won, coins, text);
+        if (partner_genes) pet_link_request(PetRequest::score, static_cast<uint32_t>(caught));
     }, [] { start_bibi_sound(SOUND_TOUCH); });
     set_brightness(255);
 }
@@ -1252,6 +1264,9 @@ static void refresh_shop() {
             }
             break;
     }
+    view.can_gift = (partner_genes || partner_form >= 0) &&
+                    ((info.kind == Kind::food && wallet.stock[shop_page] > 0) ||
+                     (info.kind == Kind::wear && shop::has(wallet, item)));
     if (view.show_buy && wallet.coins < info.price && (!note[0] || info.kind == Kind::ring))
         std::snprintf(note, sizeof(note), "Нужно %d монет", info.price);
     ui::set_shop(view);
@@ -1279,6 +1294,14 @@ static void shop_next_section() {
 }
 
 static void update_room();
+
+static void shop_gift() {
+    if (gift_item >= 0) return;
+    if (pet_link_request(PetRequest::gift, static_cast<uint32_t>(shop_page))) {
+        gift_item = shop_page;
+        say("Отправляем подарок...");
+    }
+}
 
 static void shop_buy() {
     const auto item = static_cast<shop::Item>(shop_page);
@@ -1506,6 +1529,29 @@ void bibi_pet_status(const PetStatus &status) {
         show_guest(status.arg, text);
     } else if (std::strcmp(kind, "proposal") == 0) {
         open_proposal(status.arg);
+    } else if (std::strcmp(kind, "gift") == 0 && status.arg < static_cast<uint32_t>(shop::item_count)) {
+        const auto item = static_cast<shop::Item>(status.arg);
+        const shop::Info &info = shop::info(item);
+        if (info.kind == shop::Kind::food) {
+            if (wallet.stock[status.arg] < shop::most_food) ++wallet.stock[status.arg];
+        } else if (info.kind == shop::Kind::wear) {
+            wallet.owned |= 1u << status.arg;
+        }
+        save_wallet();
+        char text[64];
+        std::snprintf(text, sizeof(text), "Подарок от %s: %s", partner_pet_name(partner_genes), info.name);
+        call_attention(text, SOUND_SECRET);
+        force_emotion(PetMood::excited, 2600);
+    } else if (std::strcmp(kind, "wave") == 0) {
+        char text[64];
+        std::snprintf(text, sizeof(text), "%s скучает по тебе", partner_pet_name(partner_genes));
+        call_attention(text, SOUND_HAPPY);
+        force_emotion(PetMood::love, 3000);
+    } else if (std::strcmp(kind, "team") == 0) {
+        earn(10);
+        char text[64];
+        std::snprintf(text, sizeof(text), "Командная ловля: %u! +10 монет", static_cast<unsigned>(status.arg));
+        call_attention(text, SOUND_SECRET);
     } else if (std::strcmp(kind, "declined") == 0) {
         call_attention("Предложение отклонили", SOUND_SAD);
         force_emotion(PetMood::sad, 2500);
@@ -1515,6 +1561,8 @@ void bibi_pet_status(const PetStatus &status) {
 }
 
 void bibi_pet_reply(PetRequest request, const char *reply) {
+    if (request == PetRequest::gift && (!reply || std::strncmp(reply, "OK", 2) != 0)) gift_item = -1;
+    if (request == PetRequest::score || (request == PetRequest::wave && !reply)) return;  // quiet ones
     if (!reply) {
         say("Нет связи с сервером");
         return;
@@ -1550,6 +1598,25 @@ void bibi_pet_reply(PetRequest request, const char *reply) {
             }
             break;
         }
+        case PetRequest::gift:
+            if (gift_item >= 0 && std::strncmp(reply, "OK", 2) == 0) {
+                const auto item = static_cast<shop::Item>(gift_item);
+                if (shop::info(item).kind == shop::Kind::food) {
+                    shop::take(wallet, item);
+                } else {
+                    wallet.owned &= ~(1u << gift_item);
+                    if (wallet.worn == gift_item) wallet.worn = shop::nothing_worn;
+                }
+                save_wallet();
+                say("Подарок отправлен!");
+                if (shop_open) refresh_shop();
+                tama_refresh();
+            }
+            gift_item = -1;
+            break;
+        case PetRequest::wave:
+            if (std::strncmp(reply, "OK", 2) == 0) say("Твой питомец передал: скучаю!");
+            break;
         case PetRequest::propose:
             call_attention("Предложение отправлено!", SOUND_SECRET);
             force_emotion(PetMood::love, 3000);
@@ -1966,6 +2033,33 @@ static void open_album() {
     show_pet_panel(ui::album_panel);
 }
 
+static void open_tree() {
+    show_pet_panel(ui::tree_panel);
+    static char text[120];
+    if (married) {
+        lv_label_set_text(ui::tree_names[0], family_names.mother[0] ? family_names.mother : "Мама");
+        lv_label_set_text(ui::tree_names[1], family_names.father[0] ? family_names.father : "Папа");
+        pet_portrait_show(0, ui::tree_panel, grown_look(couple_family.header.mother), 143, 190, 0.4f, false);
+        pet_portrait_show(1, ui::tree_panel, grown_look(couple_family.header.father), 323, 190, 0.4f, false);
+    } else {
+        lv_label_set_text(ui::tree_names[0], "");
+        lv_label_set_text(ui::tree_names[1], "");
+    }
+    lv_label_set_text(ui::tree_names[2], pet_name());
+    PetLook look = look_of(tama_state);
+    if (tama_state.phase == tama::Phase::egg) look.scale_milli = 700;
+    pet_portrait_show(2, ui::tree_panel, look, 233, 352, 0.5f, false);
+    // Earlier generations from the album.
+    std::snprintf(text, sizeof(text), "Поколение %d", tama_state.generation);
+    if (!married && !pet_album.count) std::snprintf(text, sizeof(text), "Поженитесь, и у малыша будет семья");
+    for (int i = 0; i < pet_album.count && i < 3; ++i) {
+        char more[40];
+        std::snprintf(more, sizeof(more), "%s%s", i ? ", " : ". Раньше: ", pet_album.history[i].name);
+        std::strncat(text, more, sizeof(text) - std::strlen(text) - 1);
+    }
+    lv_label_set_text(ui::tree_text, text);
+}
+
 static void hatch_egg() {
     egg_taps = 0;
     if (apply_care(tama::Care::hatch) != tama::Result::done) return;
@@ -2311,7 +2405,7 @@ static void settings_tick(lv_timer_t *) {
         if (toggle && wedding_open) close_wedding();
         return;
     }
-    if (care_open || status_open || games_open || shop_open || passport_open || album_open) {
+    if (care_open || status_open || games_open || shop_open || passport_open || album_open || tree_open) {
         // PWR or a quiet while closes the pet screens.
         if (toggle) close_care();
         else if (now - last_activity >= idle_timeout_ms) {
@@ -2533,6 +2627,15 @@ void ui::action(ui::Action id) {
             break;
         case ui::Action::shop_use:
             shop_use();
+            break;
+        case ui::Action::shop_gift:
+            shop_gift();
+            break;
+        case ui::Action::tree_open:
+            open_tree();
+            break;
+        case ui::Action::tree_close:
+            open_passport();
             break;
         case ui::Action::shop_category:
             shop_next_section();

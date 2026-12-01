@@ -450,6 +450,20 @@ void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t
         case Icon::face_fox:
         case Icon::face_bunny:
         case Icon::face_panda: face(b, static_cast<int>(icon) - static_cast<int>(Icon::face_dog)); break;
+        case Icon::gift:
+            b.oval(0, 0.12f, 0.64f, 0.46f, 0xFF8A8A, LV_OPA_COVER, 0.06f);
+            b.oval(0, -0.14f, 0.72f, 0.14f, 0xFF5E87, LV_OPA_COVER, 0.04f);
+            b.oval(0, 0.06f, 0.1f, 0.58f, 0xFFD95A);
+            b.ring(-0.1f, -0.26f, 0.09f, 0.05f, 0xFFD95A);
+            b.ring(0.1f, -0.26f, 0.09f, 0.05f, 0xFFD95A);
+            break;
+        case Icon::tree:  // family tree: three linked hearts
+            b.line(0, -0.18f, -0.22f, 0.16f, 0.05f, 0xC9935E);
+            b.line(0, -0.18f, 0.22f, 0.16f, 0.05f, 0xC9935E);
+            heart(Brush{b.layer, b.cx, b.cy - 0.2f * b.s, b.s * 0.5f, b.opa});
+            heart(Brush{b.layer, b.cx - 0.24f * b.s, b.cy + 0.2f * b.s, b.s * 0.4f, b.opa});
+            heart(Brush{b.layer, b.cx + 0.24f * b.s, b.cy + 0.2f * b.s, b.s * 0.4f, b.opa});
+            break;
         default:
             if (icon >= Icon::forest) scene(b, static_cast<int>(icon) - static_cast<int>(Icon::forest));
             break;

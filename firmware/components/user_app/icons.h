@@ -15,6 +15,7 @@ enum class Icon : uint8_t {
     face_dog, face_cat, face_fox, face_bunny, face_panda,
     // Rooms (the home uses house) and furniture.
     forest, park, beach, snow, space, cafe, bed, rug, plant, floor_lamp, picture, toys, fir_tree,
+    gift, tree,
 };
 constexpr Icon species_icon(int species) { return static_cast<Icon>(static_cast<int>(Icon::face_dog) + species); }
 // The icon of a shop::Item (as int).
