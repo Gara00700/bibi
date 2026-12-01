@@ -53,12 +53,14 @@ struct StatusView {
 // One page of the shop: a shop::Item with what this keychain has of it.
 struct ShopView {
     int item;             // shop::Item
-    int page, pages;
+    const char *category; // the section, "Еда"
+    int page, pages;      // within the section
     int coins;
     const char *note;     // "В сумке: 2", "Надето", ...
     bool show_buy;        // false once a piece of clothing or the ring is owned
     bool can_buy;         // enough coins
     const char *use;      // "Дать", "Надеть", "Снять", "Предложение", or nullptr
+    bool can_gift;        // shows the gift button
 };
 
 enum class Action : intptr_t {
@@ -79,11 +81,21 @@ enum class Action : intptr_t {
     games_close,
     new_egg,         // on the memorial screen
     game_visit,      // the games screen: visit the partner's puppy
+    game_train,      // teach a trick
+    game_bubbles,
+    game_jump,
+    game_hide,
+    game_memory,
     shop_prev,       // the shop: swipe or arrows
     shop_next,
     shop_buy,
     shop_use,
     shop_close,
+    shop_category,   // tap on the section name: the next section
+    shop_gift,       // send the item to the partner's pet
+    tree_open,       // the passport's family button
+    tree_close,
+    background,      // settings: the room or a dark background
     proposal_yes,    // the partner's puppy proposes
     proposal_no,
     wedding_close,
@@ -146,6 +158,7 @@ extern lv_obj_t *settings_panel;
 extern lv_obj_t *settings_list;
 extern lv_obj_t *volume_value;
 extern lv_obj_t *vibration_value;
+extern lv_obj_t *background_value;
 extern lv_obj_t *care_panel;
 extern lv_obj_t *care_name;
 extern lv_obj_t *care_age;
@@ -169,6 +182,9 @@ extern lv_obj_t *letters_name;
 extern lv_obj_t *letters_letter;
 extern lv_obj_t *passport_panel;
 extern lv_obj_t *album_panel;
+extern lv_obj_t *tree_panel;
+extern lv_obj_t *tree_names[3];   // mother, father, the pet
+extern lv_obj_t *tree_text;
 extern lv_obj_t *memorial_panel;
 extern lv_obj_t *memorial_title;
 extern lv_obj_t *memorial_text;

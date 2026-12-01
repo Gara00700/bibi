@@ -12,11 +12,11 @@ namespace ui {
 
 lv_obj_t *clock_label, *battery_ring, *couple_pill, *couple_label, *couple_icon;
 lv_obj_t *notice, *notice_title, *notice_icon, *needs_layer, *care_hint;
-lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value;
+lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value, *background_value;
 lv_obj_t *care_panel, *care_name, *care_age, *care_status;
 lv_obj_t *memorial_panel, *memorial_title, *memorial_text;
 lv_obj_t *species_panel, *name_panel, *name_label, *name_gender, *letters_panel, *letters_name, *letters_letter,
-    *passport_panel, *album_panel;
+    *passport_panel, *album_panel, *tree_panel, *tree_names[3], *tree_text;
 lv_obj_t *shop_panel, *proposal_panel, *proposal_text, *wedding_panel, *wedding_title, *wedding_text;
 lv_obj_t *status_panel, *games_panel, *game_label, *game_arrows;
 lv_obj_t *reset_panel, *reset_hint;
@@ -407,31 +407,41 @@ void build_status(lv_obj_t *screen) {
 // ------------------------------------------------------------------- games
 
 void build_games(lv_obj_t *screen) {
+    // Eight games on a ring, like the care screen; tap the middle to go back.
     games_panel = panel(screen);
-    action_on(games_panel, LV_EVENT_CLICKED, Action::games_close);
-    label(games_panel, "Во что играем?", &bibi_font_26, text, -128);
-    label(games_panel, "Игры приносят монеты", &bibi_font_16, icons::coin_color, -94);
-    struct Game { const char *name, *hint; icons::Icon icon; int x; Action id; };
-    const Game games[] = {{"Угадайка", "Куда он повернётся?", icons::Icon::ball, -126, Action::game_guess},
-                          {"Ловля", "Лови косточки наклоном", icons::Icon::bone, 0, Action::game_catch},
-                          {"В гости", "К щенку партнёра", icons::Icon::house, 126, Action::game_visit}};
-    for (const Game &game : games) {
-        lv_obj_t *button = round_button(games_panel, 104, game.x, -8, game.id);
-        lv_obj_set_user_data(button, reinterpret_cast<void *>(static_cast<intptr_t>(game.icon)));
+    action_on(games_panel, LV_EVENT_GESTURE_DOWN, Action::games_close);
+    struct Game { const char *name; icons::Icon icon; Action id; };
+    static const Game games[] = {
+        {"Угадайка", icons::Icon::ball, Action::game_guess}, {"Ловля", icons::Icon::bone, Action::game_catch},
+        {"Пузыри", icons::Icon::bubbles, Action::game_bubbles}, {"Прыжки", icons::Icon::jump, Action::game_jump},
+        {"Прятки", icons::Icon::plant, Action::game_hide}, {"Память", icons::Icon::memory, Action::game_memory},
+        {"Трюки", icons::Icon::paw, Action::game_train}, {"В гости", icons::Icon::house, Action::game_visit},
+    };
+    for (int i = 0; i < 8; ++i) {
+        const float angle = (-90 + 45 * i) * 0.0174533f;
+        const int x = static_cast<int>(std::lround(std::cos(angle) * care_radius));
+        const int y = static_cast<int>(std::lround(std::sin(angle) * care_radius));
+        lv_obj_t *button = round_button(games_panel, care_size, x, y - 8, games[i].id);
+        lv_obj_set_user_data(button, reinterpret_cast<void *>(static_cast<intptr_t>(games[i].icon)));
         lv_obj_add_event_cb(button, [](lv_event_t *event) {
             lv_obj_t *target = lv_event_get_current_target_obj(event);
             lv_area_t area;
             lv_obj_get_coords(target, &area);
             icons::draw(lv_event_get_layer(event),
                         static_cast<icons::Icon>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(target))),
-                        (area.x1 + area.x2 + 1) / 2.0f, (area.y1 + area.y2 + 1) / 2.0f, 62, surface_high);
+                        (area.x1 + area.x2 + 1) / 2.0f, (area.y1 + area.y2 + 1) / 2.0f, 44, surface_high);
         }, LV_EVENT_DRAW_POST, nullptr);
-        label(games_panel, game.name, &bibi_font_20, text, 0);
-        lv_obj_align(lv_obj_get_child(games_panel, -1), LV_ALIGN_CENTER, game.x, 66);
-        lv_obj_t *hint = label(games_panel, game.hint, &bibi_font_16, muted, 0);
-        lv_obj_set_width(hint, 116);
-        lv_obj_align(hint, LV_ALIGN_CENTER, game.x, 106);
+        lv_obj_t *caption = label(games_panel, games[i].name, &bibi_font_16, muted, 0);
+        lv_obj_align(caption, LV_ALIGN_CENTER, x, y + care_size / 2 + 4);
     }
+    lv_obj_t *middle = lv_button_create(games_panel);
+    lv_obj_remove_style_all(middle);
+    lv_obj_set_size(middle, 170, 130);
+    lv_obj_align(middle, LV_ALIGN_CENTER, 0, -4);
+    action_on(middle, LV_EVENT_CLICKED, Action::games_close);
+    label(middle, "Во что", &bibi_font_26, text, -26);
+    label(middle, "играем?", &bibi_font_26, text, 6);
+    label(middle, "Игры дают монеты", &bibi_font_16, icons::coin_color, 40);
 }
 
 // The needs ring on the home screen: two short arcs on each side.
@@ -479,16 +489,16 @@ void draw_needs(lv_event_t *event) {
 
 // -------------------------------------------------------------------- shop
 
-ShopView shop_view = {0, 1, shop::item_count, 0, "", true, false, nullptr};
+ShopView shop_view = {0, "", 1, 1, 0, "", true, false, nullptr, false};
 lv_obj_t *shop_coins, *shop_page, *shop_icon, *shop_name, *shop_about, *shop_note, *shop_buy, *shop_buy_label,
-    *shop_use, *shop_use_label;
+    *shop_use, *shop_use_label, *shop_gift;
 
 void draw_icon_disk(lv_event_t *event) {
     lv_obj_t *object = lv_event_get_current_target_obj(event);
     lv_area_t area;
     lv_obj_get_coords(object, &area);
     icons::draw(lv_event_get_layer(event), icons::item_icon(shop_view.item), (area.x1 + area.x2 + 1) / 2.0f,
-                (area.y1 + area.y2 + 1) / 2.0f, 104, surface_high);
+                (area.y1 + area.y2 + 1) / 2.0f, 96, surface_high);
 }
 
 void draw_coin(lv_event_t *event) {
@@ -515,12 +525,15 @@ void build_shop(lv_obj_t *screen) {
     lv_obj_add_event_cb(shop_coins, draw_coin, LV_EVENT_DRAW_POST, nullptr);
     lv_obj_set_ext_draw_size(shop_coins, 34);
     lv_obj_set_style_translate_x(shop_coins, 14, 0);
-    shop_page = label(shop_panel, "", &bibi_font_16, 0x6E625A, -144);
-    shop_icon = disk(shop_panel, 150, surface_high);
-    lv_obj_align(shop_icon, LV_ALIGN_CENTER, 0, -44);
+    lv_obj_t *section = pill_button(shop_panel, "", 0, -136, 190, surface_high, text, Action::shop_category);
+    lv_obj_set_height(section, 40);
+    shop_page = lv_obj_get_child(section, 0);
+    lv_obj_set_style_text_font(shop_page, &bibi_font_16, 0);
+    shop_icon = disk(shop_panel, 136, surface_high);
+    lv_obj_align(shop_icon, LV_ALIGN_CENTER, 0, -36);
     lv_obj_add_event_cb(shop_icon, draw_icon_disk, LV_EVENT_DRAW_POST, nullptr);
-    arrow_button(shop_panel, LV_SYMBOL_LEFT, -158, -44, Action::shop_prev);
-    arrow_button(shop_panel, LV_SYMBOL_RIGHT, 158, -44, Action::shop_next);
+    arrow_button(shop_panel, LV_SYMBOL_LEFT, -158, -36, Action::shop_prev);
+    arrow_button(shop_panel, LV_SYMBOL_RIGHT, 158, -36, Action::shop_next);
     shop_name = label(shop_panel, "", &bibi_font_26, text, 52);
     shop_about = label(shop_panel, "", &bibi_font_16, muted, 84);
     shop_note = label(shop_panel, "", &bibi_font_16, good, 110);
@@ -528,6 +541,14 @@ void build_shop(lv_obj_t *screen) {
     shop_buy_label = lv_obj_get_child(shop_buy, 0);
     shop_use = pill_button(shop_panel, "", 70, 156, 132, surface_high, text, Action::shop_use);
     shop_use_label = lv_obj_get_child(shop_use, 0);
+    shop_gift = round_button(shop_panel, 50, 92, -96, Action::shop_gift);
+    lv_obj_set_style_bg_color(shop_gift, lv_color_hex(accent_soft), 0);
+    lv_obj_add_event_cb(shop_gift, [](lv_event_t *event) {
+        lv_area_t area;
+        lv_obj_get_coords(lv_event_get_current_target_obj(event), &area);
+        icons::draw(lv_event_get_layer(event), icons::Icon::gift, (area.x1 + area.x2 + 1) / 2.0f,
+                    (area.y1 + area.y2 + 1) / 2.0f, 34, accent_soft);
+    }, LV_EVENT_DRAW_POST, nullptr);
 }
 
 // ------------------------------------------------------- proposal, wedding
@@ -644,7 +665,40 @@ void build_passport(lv_obj_t *screen) {
         lv_label_set_long_mode(passport_values[i], LV_LABEL_LONG_MODE_DOTS);
         lv_obj_align(passport_values[i], LV_ALIGN_CENTER, 96, y);
     }
-    pill_button(passport_panel, "Альбом", 0, 184, 160, surface_high, text, Action::album_open);
+    pill_button(passport_panel, "Альбом", -68, 184, 128, surface_high, text, Action::album_open);
+    pill_button(passport_panel, "Семья", 68, 184, 128, surface_high, text, Action::tree_open);
+}
+
+// The family tree: the parents above, the pet below; the app places portraits.
+void build_tree(lv_obj_t *screen) {
+    tree_panel = panel(screen);
+    action_on(tree_panel, LV_EVENT_CLICKED, Action::tree_close);
+    label(tree_panel, "Семья", &bibi_font_26, text, -186);
+    const int places[3][2] = {{-90, -30}, {90, -30}, {0, 140}};
+    for (int i = 0; i < 3; ++i) {
+        tree_names[i] = label(tree_panel, "", &bibi_font_16, i == 2 ? text : muted, 0);
+        lv_obj_set_width(tree_names[i], 150);
+        lv_label_set_long_mode(tree_names[i], LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_align(tree_names[i], LV_ALIGN_CENTER, places[i][0], places[i][1]);
+    }
+    // Branches from the parents to the pet.
+    lv_obj_t *lines = box(tree_panel);
+    lv_obj_set_size(lines, 466, 466);
+    lv_obj_center(lines);
+    lv_obj_add_event_cb(lines, [](lv_event_t *event) {
+        lv_draw_line_dsc_t dsc;
+        lv_draw_line_dsc_init(&dsc);
+        dsc.color = lv_color_hex(0x5A4238);
+        dsc.width = 3;
+        dsc.round_start = dsc.round_end = 1;
+        for (int side = -1; side <= 1; side += 2) {
+            dsc.p1 = {static_cast<lv_value_precise_t>(233 + side * 90), 218};
+            dsc.p2 = {233, 248};
+            lv_draw_line(lv_event_get_layer(event), &dsc);
+        }
+    }, LV_EVENT_DRAW_MAIN, nullptr);
+    lv_obj_move_background(lines);
+    tree_text = label(tree_panel, "", &bibi_font_16, 0x6E625A, 176);
 }
 
 // ------------------------------------------------------------------ album
@@ -833,6 +887,7 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     lv_obj_set_style_pad_row(settings_list, 6, 0);
     settings_row(settings_list, LV_SYMBOL_VOLUME_MAX, "Громкость", &volume_value, Action::volume);
     settings_row(settings_list, LV_SYMBOL_BELL, "Вибрация", &vibration_value, Action::vibration);
+    settings_row(settings_list, LV_SYMBOL_IMAGE, "Фон", &background_value, Action::background);
     settings_row(settings_list, LV_SYMBOL_AUDIO, "Проверить звук", nullptr, Action::sound_test);
     settings_row(settings_list, LV_SYMBOL_WIFI, "Wi-Fi", nullptr, Action::wifi_setup);
     settings_row(settings_list, LV_SYMBOL_HOME, "Мой Биби", nullptr, Action::my_bibi);
@@ -849,6 +904,7 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     build_name(screen);
     build_passport(screen);
     build_album(screen);
+    build_tree(screen);
     build_memorial(screen);
 
     // Unpairing.
@@ -1033,7 +1089,7 @@ void set_shop(const ShopView &view) {
     shop_view = view;
     const shop::Info &item = shop::info(static_cast<shop::Item>(view.item));
     lv_label_set_text_fmt(shop_coins, "%d", view.coins);
-    lv_label_set_text_fmt(shop_page, "%d из %d", view.page, view.pages);
+    lv_label_set_text_fmt(shop_page, "%s, %d из %d", view.category, view.page, view.pages);
     lv_label_set_text(shop_name, item.name);
     lv_label_set_text(shop_about, item.about);
     lv_label_set_text(shop_note, view.note ? view.note : "");
@@ -1047,6 +1103,7 @@ void set_shop(const ShopView &view) {
     lv_obj_align(shop_buy, LV_ALIGN_CENTER, view.use ? -70 : 0, 156);
     lv_obj_align(shop_use, LV_ALIGN_CENTER, view.show_buy ? 70 : 0, 156);
     lv_obj_set_width(shop_use, view.show_buy ? 132 : 200);
+    lv_obj_set_hidden(shop_gift, !view.can_gift);
     lv_obj_invalidate(shop_icon);
 }
 

@@ -17,6 +17,9 @@ PROPOSAL_TTL = 24 * 3600
 CARE_KINDS = 22             # tama::Care values 0..21
 GENES_LIMIT = 1 << 27       # genes::pack fits in 27 bits
 NAME_BYTES = 24             # UTF-8 bytes of a pet name
+GIFT_KINDS = 23             # shop::Item values
+WAVE_EVERY = 120            # seconds between two "I miss you" waves of one keychain
+TEAM_BONUS = 10             # coins when both played "Ловля" the same day
 ADULT = 3                   # tama::Stage::adult
 ALIVE = 1                   # tama::Phase::alive
 FORMS = 10                  # tama::form_count
@@ -49,6 +52,13 @@ def initialize(db):
             arg INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS pet_events_by_device ON pet_events(device, id);
+        CREATE TABLE IF NOT EXISTS pet_waves (device TEXT PRIMARY KEY, at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS pet_scores (
+            couple_id INTEGER NOT NULL, day TEXT NOT NULL, device TEXT NOT NULL, best INTEGER NOT NULL,
+            PRIMARY KEY(couple_id, day, device)
+        );
+        CREATE TABLE IF NOT EXISTS pet_team_days (couple_id INTEGER NOT NULL, day TEXT NOT NULL,
+                                                  PRIMARY KEY(couple_id, day));
     """)
     # Added with genes and names.
     for table, column, kind in (("pet_profiles", "genes", "INTEGER NOT NULL DEFAULT 0"),
@@ -226,3 +236,40 @@ def family_lines(db, couple_id, after):
                              (f["id"], after, ACTIONS_PER_PAGE)):
         lines.append(f"{action['n']} {action['at']} {action['care']}\n")
     return "".join(lines)
+
+
+def gift(db, couple_id, code, item):
+    """Sends a shop item from this keychain's bag to the partner's."""
+    partners = _partners(db, couple_id, code)
+    if not partners:
+        return "NO no_partner\n"
+    _notify(db, partners, "gift", item)
+    return "OK\n"
+
+
+def wave(db, couple_id, code):
+    """"I miss you" from the pet of this keychain to the partner's."""
+    partners = _partners(db, couple_id, code)
+    if not partners:
+        return "NO no_partner\n"
+    now = int(time.time())
+    last = db.execute("SELECT at FROM pet_waves WHERE device=?", (code,)).fetchone()
+    if last and now - last[0] < WAVE_EVERY:
+        return f"WAIT {WAVE_EVERY - (now - last[0])}\n"
+    db.execute("INSERT OR REPLACE INTO pet_waves VALUES (?,?)", (code, now))
+    _notify(db, partners, "wave")
+    return "OK\n"
+
+
+def score(db, couple_id, code, caught, day):
+    """A "Ловля" result. When both keychains played today, both get the team
+    bonus once. Replies TEAM <best here> <best of the partner, -1 if none>."""
+    db.execute("""INSERT INTO pet_scores VALUES (?,?,?,?)
+                  ON CONFLICT(couple_id, day, device) DO UPDATE SET best=MAX(best, excluded.best)""",
+               (couple_id, day, code, caught))
+    rows = dict(db.execute("SELECT device, best FROM pet_scores WHERE couple_id=? AND day=?", (couple_id, day)))
+    partners = _partners(db, couple_id, code)
+    theirs = max((rows[p] for p in partners if p in rows), default=-1)
+    if theirs >= 0 and db.execute("INSERT OR IGNORE INTO pet_team_days VALUES (?,?)", (couple_id, day)).rowcount:
+        _notify(db, [code, *partners], "team", rows[code] + theirs)
+    return f"TEAM {rows[code]} {theirs}\n"

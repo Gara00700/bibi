@@ -8,6 +8,7 @@
 
 #include "album.h"
 #include "family.h"
+#include "goals.h"
 #include "shop.h"
 #include "tama.h"
 
@@ -460,7 +461,25 @@ static void shop_and_coins() {
     CHECK(w.coins == most_coins && valid(w));
     w.worn = static_cast<uint8_t>(Item::crown);  // not bought
     CHECK(!valid(w));
-    for (int i = 0; i < item_count; ++i) CHECK(info(static_cast<Item>(i)).price > 0);
+    for (int i = 0; i < item_count; ++i)
+        CHECK(info(static_cast<Item>(i)).price > 0 || static_cast<Item>(i) == Item::room_home);
+    // Rooms and furniture.
+    Wallet r = new_wallet();
+    CHECK(has(r, Item::room_home) && !has(r, Item::room_space) && r.room == 0);
+    CHECK(!choose_room(r, Item::room_space) && !place(r, Item::rug));
+    earn(r, 500);
+    CHECK(buy(r, Item::room_space) == Buy::done && buy(r, Item::room_space) == Buy::have_it);
+    CHECK(choose_room(r, Item::room_space) && r.room == 5);
+    CHECK(buy(r, Item::rug) == Buy::done && place(r, Item::rug) && placed(r, Item::rug));
+    CHECK(place(r, Item::rug) && !placed(r, Item::rug) && valid(r));
+    CHECK(!take(r, Item::rug));
+    // An old wallet keeps its coins and clothes.
+    struct { uint16_t version, coins; uint8_t stock[9]; uint16_t owned; uint8_t worn; int32_t gift_day;
+             uint32_t earned; } old = {1, 321, {2, 0, 0, 0, 0, 0, 0, 0, 1}, 1u << 6, 6, 20000, 900};
+    Wallet moved;
+    CHECK(from_version_1(&old, sizeof(old), moved) && moved.coins == 321 && moved.stock[0] == 2 &&
+          moved.stock[8] == 1 && has(moved, Item::glasses) && moved.worn == 6 && has(moved, Item::room_home) &&
+          valid(moved));
     CHECK(info(Item::cake).care == Care::cake);
 }
 
@@ -479,6 +498,29 @@ static void album_collects_finds_and_history() {
     }
     CHECK(a.count == album::history_size && a.history[0].generation == 14 && a.history[9].generation == 5);
     CHECK(std::string(a.history[0].name) == "Мурка" && album::valid(a));
+}
+
+static void goals_walks_and_holidays() {
+    goals::Progress p = goals::fresh();
+    CHECK(goals::valid(p));
+    goals::Facts f = {};
+    CHECK(goals::check(p, f) == 0);
+    f.hatched = f.adult = true;
+    const uint32_t first = goals::check(p, f);
+    CHECK(first == 3u && goals::check(p, f) == 0);  // first egg and grown up, once
+    int coins = 0;
+    CHECK(goals::add_steps(p, 250, 100, coins) == 0 && coins == 0);
+    CHECK(goals::add_steps(p, 400, 100, coins) == 2 && coins == 2 && p.steps_today == 650);
+    goals::add_steps(p, 30000, 100, coins);
+    CHECK(p.step_coins_today == goals::walk_coins_a_day);  // the coin limit of a day
+    goals::add_steps(p, 300, 101, coins);
+    CHECK(coins == 1 && p.steps_today == 300 && p.steps_total == 30950);
+    CHECK(goals::check(p, f) == 1u << static_cast<int>(goals::Goal::walker));
+    CHECK(goals::holiday(12, 31) == goals::Holiday::new_year && goals::holiday(1, 5) == goals::Holiday::new_year);
+    CHECK(goals::holiday(2, 14) == goals::Holiday::valentine && goals::holiday(7, 1) == goals::Holiday::none);
+    CHECK(goals::celebrate(p, goals::Holiday::valentine, 2027) && !goals::celebrate(p, goals::Holiday::valentine, 2027));
+    CHECK(goals::celebrate(p, goals::Holiday::valentine, 2028));
+    for (int i = 0; i < goals::goal_count; ++i) CHECK(goals::reward(static_cast<goals::Goal>(i)) > 0);
 }
 
 int main() {
@@ -504,6 +546,7 @@ int main() {
     server_lines_are_parsed();
     shop_and_coins();
     album_collects_finds_and_history();
+    goals_walks_and_holidays();
     std::printf(failures ? "%d check(s) failed\n" : "all pet, shop and family tests passed\n", failures);
     return failures ? 1 : 0;
 }

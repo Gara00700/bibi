@@ -138,7 +138,7 @@ void catch_game_init(lv_obj_t *screen) {
     lv_obj_set_clickable(time_ring, false);
 
     score_label = ui::label(panel_obj, "0", &bibi_font_26, ui::text, -170);
-    ui::label(panel_obj, "Наклоняй Биби", &bibi_font_16, ui::muted, -140);
+    ui::label(panel_obj, "Наклоняй брелок", &bibi_font_16, ui::muted, -140);
     for (Bone &bone : bones) {
         bone.object = sprite(icons::Icon::bone, bone_size, bone_size);
         lv_obj_set_hidden(bone.object, true);

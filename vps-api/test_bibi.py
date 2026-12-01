@@ -451,6 +451,21 @@ class PetTests(CoupleTests):
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/name/{('я' * 13).encode().hex()}",
                                    device=KEY_A)[0], 400)
 
+    def test_gifts_waves_and_the_team_bonus(self):
+        self.assertEqual(self.pet(CODE_A, KEY_A, "gift/5"), "OK\n")
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["gift", "5"])
+        self.assertEqual(self.pet(CODE_A, KEY_A, "wave"), "OK\n")
+        self.assertTrue(self.pet(CODE_A, KEY_A, "wave").startswith("WAIT "))
+        self.assertEqual(self.pet(CODE_A, KEY_A, "score/12"), "TEAM 12 -1\n")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "score/9"), "TEAM 12 -1\n")   # the best counts
+        self.assertEqual(self.pet(CODE_B, KEY_B, "score/7"), "TEAM 7 12\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "score/8"), "TEAM 8 12\n")
+        with app.ACCOUNTS.connect() as db:
+            team = [tuple(r) for r in db.execute("SELECT device, arg FROM pet_events WHERE kind='team' ORDER BY device")]
+        self.assertEqual(team, [(CODE_A, 19), (CODE_B, 19)])   # once a day, for both
+        for bad in ("gift/23", "score/1000", "wave/1"):
+            self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
+
     def test_actions_need_a_family_and_valid_numbers(self):
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/act/0/1", device=KEY_A)[0], 409)
         self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/pet/family", device=KEY_A)[0], 404)

@@ -15,6 +15,8 @@
 #include "catch_game.h"
 #include "icons.h"
 #include "genes.h"
+#include "room.h"
+#include "minigames.h"
 #include "lvgl.h"
 #include "pet.h"
 #include "photo_reactions.h"
@@ -73,7 +75,7 @@ void panel_scene(const char *name, lv_obj_t *panel, int frames = 20) {
                             ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
                             ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel,
                             ui::species_panel, ui::name_panel, ui::letters_panel, ui::passport_panel,
-                            ui::album_panel})
+                            ui::album_panel, ui::tree_panel})
         lv_obj_set_hidden(other, other != panel);
     if (panel) lv_obj_move_foreground(panel);
     run(name, frames, [](int) {});
@@ -112,9 +114,11 @@ int main(int argc, char **argv) {
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(screen, false);
     pet_init(screen);
+    room::init(screen);
     ui::build_home(screen);
     ui::build_panels(screen, "https://bibi.example/");
     catch_game_init(screen);
+    minigames_init(screen);
     lv_obj_set_hidden(ui::battery_ring, true);  // shown only in the home scenes
     static const int healthy[5] = {82, 64, 71, 90, 100};
     ui::set_needs(healthy);
@@ -236,14 +240,18 @@ int main(int argc, char **argv) {
             panel_scene("status-family", ui::status_panel, 10);
         }},
         {"shop", [] {
-            ui::set_shop({1, 2, 9, 146, "В сумке: 2", true, true, "Дать"});
+            ui::set_shop({1, "Еда", 2, 4, 146, "В сумке: 2", true, true, "Дать", true});
             panel_scene("shop", ui::shop_panel, 10);
-            ui::set_shop({7, 8, 9, 46, "Нужно 150 монет", true, false, nullptr});
+            ui::set_shop({7, "Одежда", 4, 4, 46, "Нужно 150 монет", true, false, nullptr});
             panel_scene("shop-crown", ui::shop_panel, 10);
-            ui::set_shop({6, 7, 9, 146, "Надето", false, false, "Снять"});
+            ui::set_shop({6, "Одежда", 3, 4, 146, "Надето", false, false, "Снять"});
             panel_scene("shop-glasses", ui::shop_panel, 10);
-            ui::set_shop({8, 9, 9, 46, "Симпатия 4 из 4", false, false, "Предложение"});
+            ui::set_shop({8, "Особое", 1, 1, 46, "Симпатия 4 из 4", false, false, "Предложение"});
             panel_scene("shop-ring", ui::shop_panel, 10);
+            ui::set_shop({14, "Комнаты", 6, 7, 146, "Нужно 120 монет", true, true, nullptr});
+            panel_scene("shop-room", ui::shop_panel, 10);
+            ui::set_shop({22, "Мебель", 7, 7, 146, "Стоит в комнате", false, false, "Убрать"});
+            panel_scene("shop-furniture", ui::shop_panel, 10);
         }},
         {"wear", [] {
             static const char *const names[] = {"wear-bow", "wear-hat", "wear-glasses", "wear-crown"};
@@ -404,6 +412,51 @@ int main(int argc, char **argv) {
             lv_label_set_text(ui::letters_letter, "т");
             panel_scene("name-letters", ui::letters_panel, 8);
         }},
+        {"rooms", [] {
+            static const char *const names[] = {"room-home", "room-forest", "room-park", "room-beach",
+                                                "room-snow", "room-space", "room-cafe"};
+            static const room::Weather weather[] = {room::Weather::none, room::Weather::butterflies,
+                                                    room::Weather::butterflies, room::Weather::none,
+                                                    room::Weather::snow, room::Weather::stars, room::Weather::none};
+            for (int i = 0; i < room::place_count; ++i) {
+                room::show(static_cast<room::Place>(i), room::Daytime::day, i == 0 ? 0x7F : 0x0A);
+                room::set_weather(weather[i]);
+                pet_set_look(look(static_cast<genes::Species>(i % genes::species_count), 1));
+                run(names[i], 12, [](int) { room::tick(sim_ms); });
+            }
+            room::show(room::Place::home, room::Daytime::night, 0x5B);
+            room::set_weather(room::Weather::none);
+            run("room-home-night", 8, [](int) {});
+            room::show(room::Place::forest, room::Daytime::night, 0);
+            room::set_weather(room::Weather::fireflies);
+            run("room-forest-night", 12, [](int) { room::tick(sim_ms); });
+            room::show(room::Place::park, room::Daytime::evening, 0x02);
+            room::set_weather(room::Weather::rain);
+            run("room-park-rain", 12, [](int) { room::tick(sim_ms); });
+            room::hide();
+            pet_set_look(look(genes::Species::dog, 1));
+        }},
+        {"tree", [] {
+            lv_label_set_text(ui::tree_names[0], "Ириска");
+            lv_label_set_text(ui::tree_names[1], "Бублик");
+            lv_label_set_text(ui::tree_names[2], "Пончик");
+            lv_label_set_text(ui::tree_text, "Поколение 3. Раньше: Бублик, Ириска");
+            pet_portrait_show(0, ui::tree_panel, look(genes::Species::cat, 2), 143, 190, 0.4f, false);
+            pet_portrait_show(1, ui::tree_panel, look(genes::Species::dog, 1), 323, 190, 0.4f, false);
+            pet_portrait_show(2, ui::tree_panel, {look(genes::Species::cat, 5).genes, 700, 0}, 233, 352, 0.5f, false);
+            panel_scene("tree", ui::tree_panel, 6);
+            for (int i = 0; i < 3; ++i) pet_portrait_hide(i);
+        }},
+        {"minigames", [] {
+            static const char *const names[] = {"game-train", "game-bubbles", "game-jump", "game-hide", "game-memory"};
+            for (int i = 0; i < 5; ++i) {
+                panel_scene(names[i], nullptr, 1);
+                minigame_start(static_cast<MiniGame>(i), look(genes::Species::fox, 1), i == 0 ? "Учим: сидеть" : "",
+                               nullptr, nullptr);
+                run(names[i], i == 1 ? 60 : 24, [](int) {});
+                minigame_stop();
+            }
+        }},
         {"album", [] {
             ui::set_album({1, 4, "Окрасы", "Открыто 23 из 49", 0x0C0F5Bu | 1u << genes::rainbow, nullptr});
             panel_scene("album-colors", ui::album_panel, 8);
@@ -460,7 +513,7 @@ int main(int argc, char **argv) {
                                 ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
                                 ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel,
                             ui::species_panel, ui::name_panel, ui::letters_panel, ui::passport_panel,
-                            ui::album_panel})
+                            ui::album_panel, ui::tree_panel})
             lv_obj_set_hidden(panel, true);
         for (int i = 2; i < argc; ++i) wanted |= std::strcmp(argv[i], scene.name) == 0;
         if (!wanted) continue;

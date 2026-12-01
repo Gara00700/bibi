@@ -260,6 +260,9 @@ void pet_link_run(const PetStatus &status) {
             case PetRequest::answer_yes:
                 std::snprintf(path, sizeof(path), "pet/answer/yes/%" PRIu32, ask_arg);
                 break;
+            case PetRequest::gift: std::snprintf(path, sizeof(path), "pet/gift/%" PRIu32, ask_arg); break;
+            case PetRequest::wave: std::snprintf(path, sizeof(path), "pet/wave"); break;
+            case PetRequest::score: std::snprintf(path, sizeof(path), "pet/score/%" PRIu32, ask_arg); break;
             default: std::snprintf(path, sizeof(path), "pet/answer/no"); break;
         }
         const bool ok = call(path, true, reply, sizeof(reply));
