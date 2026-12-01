@@ -26,7 +26,8 @@
 | Монеты и магазин | `shop.cpp` (кошелёк и товары), экран — `ui.cpp`, покупки и одежда — `user_app.cpp`, иконки — `icons.cpp`; меняя `shop::Wallet`, повышай `wallet_version` |
 | В гости, свадьба, общий щенок | сервер — `vps-api/pets.py`; на брелоке обмен — `pet_link.cpp`, общий щенок из списка действий — `family.cpp`, экраны и сцены — `user_app.cpp`, портрет второго щенка — `pet.cpp`. Номера `tama::Care` хранятся на сервере: не меняй их, новые добавляй в конец |
 | Предпросмотр экрана на компьютере | `firmware/tools/sim/build.py` (PNG и GIF в `firmware/tools/sim/out/`) |
-| Веб-интерфейс | `web/dist/index.html`, `web/dist/styles.css`, `web/dist/app.js` |
+| Веб-интерфейс | `web/dist/index.html`, `web/dist/styles.css`, `web/dist/app.js`; питомец на сайте — `web/dist/pet.js` (повторяет раскраску `pet.cpp` и гены `genes.cpp`: меняя их, меняй и его), детали — `pet-art.bin`/`pet-art.json` из `make_pet_art.py` |
+| Звуки брелока | мелодии — `speaker_test.cpp` (номера в `BibiSound` в `user_app.cpp`), звуки мини-игр — `GameSound` в `minigames.h` |
 | Сервер и тесты | `vps-api/` |
 
 ## Что учитывать

@@ -14,7 +14,7 @@ namespace room {
 
 enum class Place : uint8_t { home, forest, park, beach, snow, space, cafe };
 constexpr int place_count = 7;
-enum class Furniture : uint8_t { bed, rug, plant, floor_lamp, picture, toys, fir_tree };
+enum class Furniture : uint8_t { bed, rug, plant, floor_lamp, picture, toys, fir_tree, bowl };
 enum class Daytime : uint8_t { morning, day, evening, night };
 enum class Weather : uint8_t { none, rain, snow, butterflies, fireflies, stars };
 

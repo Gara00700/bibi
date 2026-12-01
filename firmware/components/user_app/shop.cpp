@@ -29,6 +29,10 @@ constexpr Info items[item_count] = {
     {"Картина", "Красиво на стене", 30, Kind::furniture, Care::meal},
     {"Игрушки", "Коробка с мячиками", 30, Kind::furniture, Care::meal},
     {"Ёлка", "Новогодняя, с огоньками", 50, Kind::furniture, Care::meal},
+    {"Миска", "Своя миска у лежанки", 15, Kind::furniture, Care::meal},
+    {"Шапка", "Новогодняя, с помпоном", 60, Kind::wear, Care::meal},
+    {"Редкое яйцо", "Яйцо станет редким питомцем", 150, Kind::egg, Care::meal},
+    {"Сердечное яйцо", "Малыш с сердечком", 220, Kind::egg, Care::meal},
 };
 
 // The first version of the wallet, for loading old saves.
@@ -47,7 +51,7 @@ struct WalletV1 {
 const Info &info(Item item) { return items[static_cast<int>(item)]; }
 
 const char *category_name(Kind kind) {
-    static const char *const names[] = {"Еда", "Одежда", "Особое", "Комнаты", "Мебель"};
+    static const char *const names[] = {"Еда", "Одежда", "Особое", "Комнаты", "Мебель", "Яйца"};
     return names[static_cast<int>(kind)];
 }
 
@@ -95,17 +99,17 @@ Buy buy(Wallet &wallet, Item item) {
     if ((about.kind == Kind::wear || about.kind == Kind::room || about.kind == Kind::furniture) && has(wallet, item))
         return Buy::have_it;
     if (about.kind == Kind::ring && wallet.stock[index] >= 1) return Buy::have_it;
-    if (about.kind == Kind::food && wallet.stock[index] >= most_food) return Buy::bag_full;
+    if ((about.kind == Kind::food || about.kind == Kind::egg) && wallet.stock[index] >= most_food) return Buy::bag_full;
     if (wallet.coins < about.price) return Buy::too_poor;
     wallet.coins -= about.price;
-    if (about.kind == Kind::food || about.kind == Kind::ring) ++wallet.stock[index];
+    if (counted(about.kind)) ++wallet.stock[index];
     else wallet.owned |= 1u << index;
     return Buy::done;
 }
 
 bool take(Wallet &wallet, Item item) {
     uint8_t &count = wallet.stock[static_cast<int>(item)];
-    if ((info(item).kind != Kind::food && info(item).kind != Kind::ring) || !count) return false;
+    if (!counted(info(item).kind) || !count) return false;
     --count;
     return true;
 }
@@ -128,6 +132,12 @@ bool place(Wallet &wallet, Item item) {
     if (info(item).kind != Kind::furniture || !has(wallet, item)) return false;
     wallet.placed ^= static_cast<uint8_t>(1u << (static_cast<int>(item) - first_furniture));
     return true;
+}
+
+Item first_of(Kind kind) {
+    for (int i = 0; i < item_count; ++i)
+        if (items[i].kind == kind) return static_cast<Item>(i);
+    return Item::steak;
 }
 
 void earn(Wallet &wallet, int coins) {

@@ -17,16 +17,18 @@ enum class Item : uint8_t {
     // Rooms, in room::Place order.
     room_home, room_forest, room_park, room_beach, room_snow, room_space, room_cafe,
     // Furniture, in room::Furniture order.
-    bed, rug, plant, floor_lamp, picture, toys, fir_tree,
+    bed, rug, plant, floor_lamp, picture, toys, fir_tree, bowl,
+    // Added later; numbers are kept, so sections are not in one run.
+    santa_hat, rare_egg, heart_egg,
 };
-constexpr int item_count = 23;
+constexpr int item_count = 27;
 constexpr uint8_t nothing_worn = 0xFF;
 constexpr int first_room = static_cast<int>(Item::room_home), room_count = 7;
-constexpr int first_furniture = static_cast<int>(Item::bed), furniture_count = 7;
+constexpr int first_furniture = static_cast<int>(Item::bed), furniture_count = 8;
 
-enum class Kind : uint8_t { food, wear, ring, room, furniture };
+enum class Kind : uint8_t { food, wear, ring, room, furniture, egg };
 // The shop's sections, in this order.
-constexpr int category_count = 5;
+constexpr int category_count = 6;
 const char *category_name(Kind kind);
 
 struct Info {
@@ -42,7 +44,7 @@ const Info &info(Item item);
 struct Wallet {
     uint16_t version;
     uint16_t coins;
-    uint8_t stock[32];          // food and rings in the bag, by Item
+    uint8_t stock[32];          // food, rings and eggs in the bag, by Item
     uint32_t owned;             // clothes, rooms and furniture bought, one bit per Item
     uint8_t worn;               // Item, or nothing_worn
     uint8_t room;               // the room shown: 0..room_count-1
@@ -67,11 +69,13 @@ bool from_version_1(const void *blob, unsigned size, Wallet &wallet);
 
 enum class Buy : uint8_t { done, too_poor, have_it, bag_full };
 Buy buy(Wallet &wallet, Item item);
-// Takes one food or ring out of the bag. False when there is none.
+// Kept in the bag and counted, like food.
+inline bool counted(Kind kind) { return kind == Kind::food || kind == Kind::ring || kind == Kind::egg; }
+// Takes one food, ring or egg out of the bag. False when there is none.
 bool take(Wallet &wallet, Item item);
 inline bool has(const Wallet &wallet, Item item) {
     const Kind kind = info(item).kind;
-    return kind == Kind::food || kind == Kind::ring ? wallet.stock[static_cast<int>(item)] > 0
+    return counted(kind) ? wallet.stock[static_cast<int>(item)] > 0
                                                      : (wallet.owned >> static_cast<int>(item)) & 1;
 }
 // Puts on a bought piece of clothing, or takes it off when it is worn.
@@ -85,6 +89,8 @@ inline bool placed(const Wallet &wallet, Item item) {
 }
 void earn(Wallet &wallet, int coins);
 
+// The first item of a shop section.
+Item first_of(Kind kind);
 // Coins for a finished game.
 int guess_coins(int wins, bool won);
 int catch_coins(int caught, bool won);

@@ -41,7 +41,7 @@ uint8_t sequence[32];
 int sequence_length, shown, entered;
 bool playing_back;
 
-void sound(int kind) {
+void sound(GameSound kind) {
     if (on_sound) on_sound(kind);
 }
 
@@ -100,8 +100,14 @@ void finish(bool counted) {
     on_done(game, score, won);
 }
 
+uint32_t last_second;
+
+// Also ticks once a second through the last three seconds.
 void time_left(uint32_t elapsed, uint32_t length) {
     lv_arc_set_value(time_ring, static_cast<int32_t>(100 - LV_MIN(elapsed, length) * 100 / length));
+    const uint32_t left = elapsed < length ? (length - elapsed + 999) / 1000 : 0;
+    if (left >= 1 && left <= 3 && left != last_second) sound(GameSound::tick);
+    last_second = left;
 }
 
 // ---------------------------------------------------------- the games
@@ -154,7 +160,7 @@ void tick(lv_timer_t *) {
                 waiting = false;
                 ++tries;
                 phase_at = now;
-                sound(2);
+                sound(GameSound::miss);
                 lv_label_set_text(hint_label, "Мимо! Жми, когда круги совпадут");
                 break;
             }
@@ -208,10 +214,10 @@ void tick(lv_timer_t *) {
                 if (before >= 140 && log_x[i] < 140) {
                     ++score;
                     show_score();
-                    sound(1);
+                    sound(GameSound::point);
                 }
                 if (std::fabs(log_x[i] - 140) < 34 && runner_y > -44) {
-                    sound(2);
+                    sound(GameSound::crash);
                     finish(true);  // bumped into a log
                     return;
                 }
@@ -239,7 +245,7 @@ void tick(lv_timer_t *) {
                 const int pad = sequence[shown / 2];
                 const bool on = shown % 2 == 0;
                 pad_lit(pad, on);
-                if (on) sound(10 + pad);
+                if (on) sound(static_cast<GameSound>(static_cast<int>(GameSound::pad0) + pad));
                 phase_at = now + (on ? 450 : 200);
                 ++shown;
             } else {
@@ -266,7 +272,7 @@ void pressed(lv_event_t *) {
             const bool hit = std::abs(size - lv_obj_get_width(target_ring)) <= 28;
             if (hit) ++score;
             show_score();
-            sound(hit ? 1 : 2);
+            sound(hit ? GameSound::point : GameSound::miss);
             lv_label_set_text(hint_label, hit ? "Умница!" : "Чуть-чуть не так");
             break;
         }
@@ -277,7 +283,7 @@ void pressed(lv_event_t *) {
                     lv_obj_set_hidden(bubbles[i], true);
                     ++score;
                     show_score();
-                    sound(0);
+                    sound(GameSound::pop);
                     break;
                 }
             }
@@ -285,7 +291,7 @@ void pressed(lv_event_t *) {
         case MiniGame::jump:
             if (runner_y >= 0) {
                 runner_v = -640;
-                sound(0);
+                sound(GameSound::jump);
             }
             break;
         case MiniGame::hide: {
@@ -296,7 +302,7 @@ void pressed(lv_event_t *) {
             const bool found = chosen == hidden_at;
             if (found) ++score;
             show_score();
-            sound(found ? 1 : 2);
+            sound(found ? GameSound::found : GameSound::miss);
             lv_label_set_text(hint_label, found ? "Нашёлся!" : "Не тут!");
             pet_portrait_show(portrait_slot, panel_obj, game_look, 103 + hidden_at * 130, 270, 0.32f, found);
             break;
@@ -310,11 +316,11 @@ void pressed(lv_event_t *) {
             const int pad = dx >= 0 ? (dy < 0 ? 0 : 1) : (dy >= 0 ? 2 : 3);
             pad_lit(pad, true);
             if (pad != sequence[entered]) {
-                sound(2);
+                sound(GameSound::crash);
                 finish(true);
                 return;
             }
-            sound(10 + pad);
+            sound(static_cast<GameSound>(static_cast<int>(GameSound::pad0) + pad));
             if (++entered >= sequence_length) {
                 score = sequence_length;
                 show_score();
@@ -421,6 +427,7 @@ void minigame_start(MiniGame which, const PetLook &look, const char *subtitle, m
     on_done = done;
     on_sound = sound_cb;
     score = tries = round_number = 0;
+    last_second = 0;
     waiting = playing_back = false;
     started = last_tick = phase_at = lv_tick_get();
     static const char *const titles[] = {"Дрессировка", "Пузыри", "Прыжки", "Прятки", "Память"};

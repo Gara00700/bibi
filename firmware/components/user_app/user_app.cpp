@@ -97,6 +97,22 @@ enum BibiSound {
     SOUND_REFUSE,
     SOUND_SAD,
     SOUND_SPLASH,
+    SOUND_POP,
+    SOUND_JUMP,
+    SOUND_POINT,
+    SOUND_MISS,
+    SOUND_WIN,
+    SOUND_LOSE,
+    SOUND_PAD0,  // .. SOUND_PAD3: the four notes of "Память"
+    SOUND_PAD1,
+    SOUND_PAD2,
+    SOUND_PAD3,
+    SOUND_TICK,
+    SOUND_FOUND,
+    SOUND_COIN,
+    SOUND_GIFT,
+    SOUND_WAVE,
+    SOUND_TRICK,
 };
 
 void start_bibi_sound(int sound);
@@ -1139,7 +1155,7 @@ static void game_result(bool won, int coins, const char *text) {
     earn(coins);
     last_activity = lv_tick_get();
     start_awake_cycle(last_activity);
-    force_emotion(won ? PetMood::excited : PetMood::sad, 2200, won ? SOUND_SECRET : SOUND_REFUSE);
+    force_emotion(won ? PetMood::excited : PetMood::sad, 2200, won ? SOUND_WIN : SOUND_LOSE);
     say(text);
     tama_refresh();
 }
@@ -1194,7 +1210,7 @@ static void guess_tap(int x) {
     const bool right = chosen == looked;
     if (right) ++guess.wins;
     ++guess.round;
-    force_emotion(right ? PetMood::happy : PetMood::sad, 1100, right ? SOUND_HAPPY : SOUND_REFUSE);
+    force_emotion(right ? PetMood::happy : PetMood::sad, 1100, right ? SOUND_POINT : SOUND_MISS);
     lv_label_set_text_fmt(ui::game_label, "%d : %d", guess.wins, guess.round - guess.wins);
     guess.next_at = lv_tick_get() + 1400;
 }
@@ -1220,7 +1236,7 @@ static void start_catch() {
         std::snprintf(text, sizeof(text), won ? "Поймал %d! +%d монет" : "Поймал %d, +%d монет", caught, coins);
         game_result(won, coins, text);
         if (partner_genes) pet_link_request(PetRequest::score, static_cast<uint32_t>(caught));
-    }, [] { start_bibi_sound(SOUND_TOUCH); });
+    }, [] { start_bibi_sound(SOUND_POINT); });
     set_brightness(255);
 }
 
@@ -1244,10 +1260,14 @@ static void refresh_shop() {
     const auto item = static_cast<Item>(shop_page);
     const shop::Info &info = shop::info(item);
     static char note[40];
-    int first = shop_page, count = 0;
-    while (first > 0 && shop::info(static_cast<Item>(first - 1)).kind == info.kind) --first;
-    while (first + count < shop::item_count && shop::info(static_cast<Item>(first + count)).kind == info.kind) ++count;
-    ui::ShopView view = {shop_page, shop::category_name(info.kind), shop_page - first + 1, count, wallet.coins, note,
+    // A section's goods need not be in one run: later ones were added at the end.
+    int position = 0, count = 0;
+    for (int i = 0; i < shop::item_count; ++i)
+        if (shop::info(static_cast<Item>(i)).kind == info.kind) {
+            ++count;
+            if (i <= shop_page) ++position;
+        }
+    ui::ShopView view = {shop_page, shop::category_name(info.kind), position, count, wallet.coins, note,
                          true, wallet.coins >= info.price, nullptr, false};
     note[0] = '\0';
     switch (info.kind) {
@@ -1293,9 +1313,20 @@ static void refresh_shop() {
                 view.use = standing ? "Убрать" : "Поставить";
             }
             break;
+        case Kind::egg: {
+            const int count = wallet.stock[shop_page];
+            if (count) {
+                std::snprintf(note, sizeof(note), "В сумке: %d", count);
+                // Only an egg of its own that has not hatched yet can be swapped.
+                if (tama_state.phase == tama::Phase::egg && !tama_state.shared) view.use = "Подложить";
+                else std::snprintf(note, sizeof(note), "В сумке: %d, для нового яйца", count);
+            }
+            if (count >= shop::most_food) view.can_buy = false;
+            break;
+        }
     }
     view.can_gift = (partner_genes || partner_form >= 0) &&
-                    ((info.kind == Kind::food && wallet.stock[shop_page] > 0) ||
+                    (((info.kind == Kind::food || info.kind == Kind::egg) && wallet.stock[shop_page] > 0) ||
                      (info.kind == Kind::wear && shop::has(wallet, item)));
     if (view.show_buy && wallet.coins < info.price && (!note[0] || info.kind == Kind::ring))
         std::snprintf(note, sizeof(note), "Нужно %d монет", info.price);
@@ -1317,13 +1348,14 @@ static void shop_turn(int step) {
 }
 
 static void shop_next_section() {
-    const shop::Kind kind = shop::info(static_cast<shop::Item>(shop_page)).kind;
-    while (shop::info(static_cast<shop::Item>(shop_page)).kind == kind) shop_page = (shop_page + 1) % shop::item_count;
+    const int kind = static_cast<int>(shop::info(static_cast<shop::Item>(shop_page)).kind);
+    shop_page = static_cast<int>(shop::first_of(static_cast<shop::Kind>((kind + 1) % shop::category_count)));
     start_bibi_sound(SOUND_TOUCH);
     refresh_shop();
 }
 
 static void update_room();
+static void start_minigame(MiniGame game);
 
 static void shop_gift() {
     if (gift_item >= 0) return;
@@ -1369,6 +1401,21 @@ static void shop_use() {
     }
     if (info.kind == Kind::ring) {
         propose();
+        return;
+    }
+    if (info.kind == Kind::egg) {
+        if (!shop::has(wallet, item) ||
+            !tama::special_egg(tama_state, lv_rand(1, 0x7FFFFFFF), item == shop::Item::heart_egg)) {
+            start_bibi_sound(SOUND_REFUSE);
+            return;
+        }
+        shop::take(wallet, item);
+        save_wallet();
+        save_tama();
+        close_care();
+        tama_refresh();
+        force_emotion(PetMood::excited, 2400, SOUND_SECRET);
+        say("Яйцо засияло! Кто же вылупится?");
         return;
     }
     if (info.kind == Kind::room || info.kind == Kind::furniture) {
@@ -1562,7 +1609,7 @@ void bibi_pet_status(const PetStatus &status) {
     } else if (std::strcmp(kind, "gift") == 0 && status.arg < static_cast<uint32_t>(shop::item_count)) {
         const auto item = static_cast<shop::Item>(status.arg);
         const shop::Info &info = shop::info(item);
-        if (info.kind == shop::Kind::food) {
+        if (info.kind == shop::Kind::food || info.kind == shop::Kind::egg) {
             if (wallet.stock[status.arg] < shop::most_food) ++wallet.stock[status.arg];
         } else if (info.kind == shop::Kind::wear) {
             wallet.owned |= 1u << status.arg;
@@ -1570,18 +1617,18 @@ void bibi_pet_status(const PetStatus &status) {
         save_wallet();
         char text[64];
         std::snprintf(text, sizeof(text), "Подарок от %s: %s", partner_pet_name(partner_genes), info.name);
-        call_attention(text, SOUND_SECRET);
+        call_attention(text, SOUND_GIFT);
         force_emotion(PetMood::excited, 2600);
     } else if (std::strcmp(kind, "wave") == 0) {
         char text[64];
         std::snprintf(text, sizeof(text), "%s скучает по тебе", partner_pet_name(partner_genes));
-        call_attention(text, SOUND_HAPPY);
+        call_attention(text, SOUND_WAVE);
         force_emotion(PetMood::love, 3000);
     } else if (std::strcmp(kind, "team") == 0) {
         earn(10);
         char text[64];
         std::snprintf(text, sizeof(text), "Командная ловля: %u! +10 монет", static_cast<unsigned>(status.arg));
-        call_attention(text, SOUND_SECRET);
+        call_attention(text, SOUND_WIN);
     } else if (std::strcmp(kind, "declined") == 0) {
         call_attention("Предложение отклонили", SOUND_SAD);
         force_emotion(PetMood::sad, 2500);
@@ -1633,7 +1680,7 @@ void bibi_pet_reply(PetRequest request, const char *reply) {
         case PetRequest::gift:
             if (gift_item >= 0 && std::strncmp(reply, "OK", 2) == 0) {
                 const auto item = static_cast<shop::Item>(gift_item);
-                if (shop::info(item).kind == shop::Kind::food) {
+                if (shop::counted(shop::info(item).kind)) {
                     shop::take(wallet, item);
                 } else {
                     wallet.owned &= ~(1u << gift_item);
@@ -1733,6 +1780,15 @@ static void do_care(ui::CareButton button) {
                 break;
             case Care::wash:
                 force_emotion(PetMood::bath, 3200, SOUND_SPLASH);
+                // The bath leaves bubbles to pop: «Пузыри» starts after it.
+                if (result == Result::done) {
+                    say("Сколько пузырей! Лопай!");
+                    lv_timer_t *later = lv_timer_create([](lv_timer_t *) {
+                        if (!screen_asleep && !pet_panel_open() && pet_alive() && !tama_state.asleep)
+                            start_minigame(MiniGame::bubbles);
+                    }, 3300, nullptr);
+                    lv_timer_set_repeat_count(later, 1);
+                }
                 break;
             case Care::flush:
                 force_emotion(PetMood::happy, 1500, SOUND_SPLASH);
@@ -2119,8 +2175,7 @@ static const char *pet_voice() {
 // Shows a learned trick.
 static void show_trick(int trick) {
     static const PetMood moods[] = {PetMood::happy, PetMood::boop, PetMood::playing, PetMood::excited};
-    static const int sounds[] = {SOUND_HAPPY, SOUND_CURIOUS, SOUND_SECRET, SOUND_SURPRISE};
-    force_emotion(moods[trick], 2200, sounds[trick]);
+    force_emotion(moods[trick], 2200, SOUND_TRICK);
     char text[48];
     if (trick == 3) std::snprintf(text, sizeof(text), "%s %s", pet_name(), pet_voice());
     else if (trick == 1) std::snprintf(text, sizeof(text), "%s", pet_line("{n} даёт лапу"));
@@ -2129,9 +2184,10 @@ static void show_trick(int trick) {
     say(text);
 }
 
-static void minigame_sound(int kind) {
-    static const int pads[] = {SOUND_TOUCH, SOUND_HAPPY, SOUND_CURIOUS, SOUND_SURPRISE};
-    start_bibi_sound(kind >= 10 ? pads[(kind - 10) % 4] : kind == 1 ? SOUND_HAPPY : kind == 2 ? SOUND_REFUSE : SOUND_TOUCH);
+static void minigame_sound(GameSound kind) {
+    static const int sounds[] = {SOUND_POP,   SOUND_JUMP, SOUND_POINT, SOUND_MISS, SOUND_MISS, SOUND_FOUND,
+                                 SOUND_TICK,  SOUND_PAD0, SOUND_PAD1,  SOUND_PAD2, SOUND_PAD3};
+    start_bibi_sound(sounds[static_cast<int>(kind)]);
 }
 
 static int training_trick = -1;
@@ -2220,10 +2276,20 @@ static void life_tick() {
                 const int tree = static_cast<int>(shop::Item::fir_tree);
                 wallet.owned |= 1u << tree;
                 wallet.placed |= 1u << (tree - shop::first_furniture);
+                // And a hat with a pompom, put on at once.
+                const int hat = static_cast<int>(shop::Item::santa_hat);
+                wallet.owned |= 1u << hat;
+                wallet.worn = static_cast<uint8_t>(hat);
+                pet_set_wear(hat);
                 save_wallet();
-                text = "С Новым годом! Ёлка и +30 монет";
+                update_room();
+                text = "С Новым годом! Ёлка, шапка и +30 монет";
             } else if (holiday == goals::Holiday::valentine) {
-                text = "С днём влюблённых! +30 монет";
+                // A heart egg for the next egg of its own.
+                const int egg = static_cast<int>(shop::Item::heart_egg);
+                if (wallet.stock[egg] < shop::most_food) ++wallet.stock[egg];
+                save_wallet();
+                text = "С днём влюблённых! Сердечное яйцо и +30 монет";
             }
             call_attention(text, SOUND_SECRET);
             force_emotion(PetMood::love, 3000);
@@ -2255,15 +2321,27 @@ static void life_tick() {
     facts.album_found = album::progress(pet_album).found;
     facts.earned = wallet.earned;
     const uint32_t reached = goals::check(pet_goals, facts);
+    // Every goal reached pays; the screen names the first of them.
+    int announced = -1, coins = 0;
     for (int i = 0; i < goals::goal_count; ++i)
         if (reached >> i & 1) {
             const auto goal = static_cast<goals::Goal>(i);
-            earn(goals::reward(goal));
-            char text[64];
-            std::snprintf(text, sizeof(text), "Достижение: %s! +%d", goals::name(goal), goals::reward(goal));
-            call_attention(text, SOUND_SECRET);
-            break;  // one at a time; the next one next minute
+            coins += goals::reward(goal);
+            if (announced < 0) announced = i;
+            // The collector finds a rare egg.
+            if (goal == goals::Goal::collector) {
+                const int egg = static_cast<int>(shop::Item::rare_egg);
+                if (wallet.stock[egg] < shop::most_food) ++wallet.stock[egg];
+            }
         }
+    if (announced >= 0) {
+        earn(coins);
+        const auto goal = static_cast<goals::Goal>(announced);
+        char text[72];
+        std::snprintf(text, sizeof(text), goal == goals::Goal::collector ? "Достижение: %s! +%d и редкое яйцо" :
+                      "Достижение: %s! +%d", goals::name(goal), coins);
+        call_attention(text, SOUND_WIN);
+    }
     save_goals();
 }
 
@@ -2283,7 +2361,7 @@ static void walk_tick() {
             char text[64];
             std::snprintf(text, sizeof(text), "Прогулка! Шагов сегодня: %u", static_cast<unsigned>(pet_goals.steps_today));
             say(text);
-            force_emotion(PetMood::happy, 1800);
+            force_emotion(PetMood::happy, 1800, coins ? SOUND_COIN : SOUND_HAPPY);
         }
     }
 }
