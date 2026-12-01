@@ -368,6 +368,27 @@ static void species_personality_and_tricks() {
     CHECK(care(old, Care::hatch, t0 + day) == Result::done && looks(old).species == genes::Species::fox);
 }
 
+static void special_eggs() {
+    State s = new_egg(t0, 1, 99, genes::Species::bunny);
+    const genes::Rarity before = genes::rarity(looks(s));
+    CHECK(special_egg(s, 1234, true));
+    CHECK(looks(s).species == genes::Species::bunny && looks(s).pattern == genes::Pattern::heart);
+    CHECK(genes::rarity(looks(s)) >= before && genes::valid(s.genes) && looks(s).marking != looks(s).base);
+    // Every special egg is rare or better.
+    int rare = 0;
+    for (uint32_t seed = 1; seed <= 200; ++seed) {
+        State e = new_egg(t0, 1, seed, genes::Species::dog);
+        special_egg(e, seed * 7919, false);
+        rare += genes::rarity(looks(e)) >= genes::Rarity::rare;
+    }
+    CHECK(rare == 200);
+    // Not for a hatched pet or a shared egg.
+    CHECK(care(s, Care::hatch, t0) == Result::done);
+    CHECK(!special_egg(s, 5, false));
+    State shared = family_egg(t0, 2, 7, s.genes, s.genes);
+    CHECK(!special_egg(shared, 5, false));
+}
+
 // The care of two keepers over three days, as the server would list it.
 static int keeper_actions(family::Action *out, int capacity, int64_t started) {
     int count = 0;
@@ -473,6 +494,11 @@ static void shop_and_coins() {
     CHECK(buy(r, Item::rug) == Buy::done && place(r, Item::rug) && placed(r, Item::rug));
     CHECK(place(r, Item::rug) && !placed(r, Item::rug) && valid(r));
     CHECK(!take(r, Item::rug));
+    // Later goods: the bowl stands in the room, eggs are kept in the bag.
+    CHECK(buy(r, Item::bowl) == Buy::done && place(r, Item::bowl) && placed(r, Item::bowl) && valid(r));
+    CHECK(buy(r, Item::rare_egg) == Buy::done && has(r, Item::rare_egg) && take(r, Item::rare_egg));
+    CHECK(!has(r, Item::rare_egg) && first_of(Kind::egg) == Item::rare_egg && first_of(Kind::wear) == Item::bow);
+    CHECK(buy(r, Item::santa_hat) == Buy::done && wear(r, Item::santa_hat) && valid(r));
     // An old wallet keeps its coins and clothes.
     struct { uint16_t version, coins; uint8_t stock[9]; uint16_t owned; uint8_t worn; int32_t gift_day;
              uint32_t earned; } old = {1, 321, {2, 0, 0, 0, 0, 0, 0, 0, 1}, 1u << 6, 6, 20000, 900};
@@ -542,6 +568,7 @@ int main() {
     shared_pet_takes_after_its_parents();
     genes_and_rarity();
     species_personality_and_tricks();
+    special_eggs();
     both_keychains_show_the_same_shared_puppy();
     server_lines_are_parsed();
     shop_and_coins();

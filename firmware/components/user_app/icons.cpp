@@ -482,6 +482,26 @@ void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t
             heart(Brush{b.layer, b.cx - 0.24f * b.s, b.cy + 0.2f * b.s, b.s * 0.4f, b.opa});
             heart(Brush{b.layer, b.cx + 0.24f * b.s, b.cy + 0.2f * b.s, b.s * 0.4f, b.opa});
             break;
+        case Icon::santa_hat:
+            b.triangle(-0.3f, 0.22f, 0.3f, 0.22f, 0.2f, -0.34f, 0xE84A5F);
+            b.triangle(0.06f, -0.1f, 0.2f, -0.34f, 0.34f, -0.04f, 0xC7364C);
+            b.oval(0, 0.24f, 0.7f, 0.16f, 0xFFF6EE, LV_OPA_COVER, 0.08f);
+            b.oval(0.34f, -0.04f, 0.16f, 0.16f, 0xFFF6EE);
+            break;
+        case Icon::rare_egg:
+        case Icon::heart_egg: {
+            const bool heart_one = icon == Icon::heart_egg;
+            b.oval(0, 0.04f, 0.5f, 0.64f, heart_one ? 0xFFD3E0 : 0xD9C8FF);
+            b.oval(-0.08f, -0.12f, 0.12f, 0.16f, 0xFFFFFF, LV_OPA_60);
+            if (heart_one) {
+                heart(Brush{b.layer, b.cx, b.cy + 0.1f * b.s, b.s * 0.34f, b.opa});
+            } else {
+                b.oval(0.1f, 0.14f, 0.1f, 0.1f, 0xFFD95A);
+                b.oval(-0.1f, 0.22f, 0.07f, 0.07f, 0x8FE3B0);
+                b.oval(0.02f, -0.02f, 0.06f, 0.06f, 0xFF8A8A);
+            }
+            break;
+        }
         default:
             if (icon >= Icon::forest) scene(b, static_cast<int>(icon) - static_cast<int>(Icon::forest));
             break;

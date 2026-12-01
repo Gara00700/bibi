@@ -463,7 +463,7 @@ class PetTests(CoupleTests):
         with app.ACCOUNTS.connect() as db:
             team = [tuple(r) for r in db.execute("SELECT device, arg FROM pet_events WHERE kind='team' ORDER BY device")]
         self.assertEqual(team, [(CODE_A, 19), (CODE_B, 19)])   # once a day, for both
-        for bad in ("gift/23", "score/1000", "wave/1"):
+        for bad in ("gift/27", "score/1000", "wave/1"):
             self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
 
     def test_actions_need_a_family_and_valid_numbers(self):
@@ -472,6 +472,28 @@ class PetTests(CoupleTests):
         for bad in ("act/22/1", "me/1/3/10/1", "visit/x", "answer/maybe", "me/1/3"):
             self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/visit/6", device=KEY_B)[0], 401)
+
+    def test_web_app_sees_both_pets_and_can_wave(self):
+        name = "Бублик".encode().hex()
+        self.pet(CODE_A, KEY_A, f"me/1/3/6/1/123456/{name}")
+        summary = self.json("GET", "/app-api/couple/pets", cookie=self.me)
+        self.assertEqual([(p["who"], p["name"], p["genes"]) for p in summary["pets"]], [("me", "Бублик", 123456)])
+        self.assertEqual((summary["love"], summary["family"], summary["team"]["me"]), (0, None, -1))
+        self.pet(CODE_A, KEY_A, "score/12")
+        hers = self.json("GET", "/app-api/couple/pets", cookie=self.her)
+        self.assertEqual((hers["pets"][0]["who"], hers["team"]), ("partner", {"me": -1, "partner": 12, "bonus": False}))
+        # A wave from the app reaches the partner's keychain only, once in two minutes.
+        self.assertEqual(self.json("POST", "/app-api/couple/pets/wave", {}, self.me), {"ok": True})
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8], "wave")
+        self.assertEqual(self.pet_line(CODE_A, KEY_A)[8], "none")
+        self.assertFalse(self.json("POST", "/app-api/couple/pets/wave", {}, self.me)["ok"])
+        self.grow_up()
+        self.fill_love()
+        self.pet(CODE_A, KEY_A, "propose/123456")
+        self.pet(CODE_B, KEY_B, "answer/yes/654321")
+        family = self.json("GET", "/app-api/couple/pets", cookie=self.me)["family"]
+        self.assertEqual((family["mother"]["genes"], family["father"]["genes"]), (123456, 654321))
+        self.assertEqual(self.json("GET", "/app-api/couple/pets", cookie=self.me)["history"], [])
 
 if __name__ == "__main__":
     unittest.main()

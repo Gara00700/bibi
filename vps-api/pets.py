@@ -17,7 +17,7 @@ PROPOSAL_TTL = 24 * 3600
 CARE_KINDS = 22             # tama::Care values 0..21
 GENES_LIMIT = 1 << 27       # genes::pack fits in 27 bits
 NAME_BYTES = 24             # UTF-8 bytes of a pet name
-GIFT_KINDS = 23             # shop::Item values
+GIFT_KINDS = 27             # shop::Item values
 WAVE_EVERY = 120            # seconds between two "I miss you" waves of one keychain
 TEAM_BONUS = 10             # coins when both played "Ловля" the same day
 ADULT = 3                   # tama::Stage::adult
@@ -273,3 +273,51 @@ def score(db, couple_id, code, caught, day):
     if theirs >= 0 and db.execute("INSERT OR IGNORE INTO pet_team_days VALUES (?,?)", (couple_id, day)).rowcount:
         _notify(db, [code, *partners], "team", rows[code] + theirs)
     return f"TEAM {rows[code]} {theirs}\n"
+
+
+# ----------------------------------------------------------- the web app
+
+def web_summary(db, couple_id, user_id, day):
+    """The couple's pets for the web app: each keychain's pet by who carries it,
+    the love meter, the family of a married couple and today's "Ловля"."""
+    row = _couple(db, couple_id)
+    devices = db.execute("SELECT code, holder FROM devices WHERE couple_id=? ORDER BY code", (couple_id,)).fetchall()
+    scores = dict(db.execute("SELECT device, best FROM pet_scores WHERE couple_id=? AND day=?", (couple_id, day)))
+    result = {"love": row["love"], "loveFull": LOVE_FULL, "pets": [], "family": None,
+              "team": {"me": -1, "partner": -1,
+                       "bonus": db.execute("SELECT 1 FROM pet_team_days WHERE couple_id=? AND day=?",
+                                           (couple_id, day)).fetchone() is not None}}
+    for device in devices:
+        who = None if device["holder"] is None else "me" if device["holder"] == user_id else "partner"
+        if who and device["code"] in scores:
+            result["team"][who] = max(result["team"][who], scores[device["code"]])
+        profile = _profile(db, device["code"])
+        if profile is None:
+            continue
+        result["pets"].append({"who": who, "name": profile["name"], "genes": profile["genes"],
+                               "phase": profile["phase"], "stage": profile["stage"], "form": profile["form"],
+                               "generation": profile["generation"], "updated": profile["updated"]})
+    # Every wedding of the couple, newest first: the current family and the generations before it.
+    describe = lambda f: {"name": f["name"], "generation": f["generation"], "started": f["started"],
+                          "mother": {"genes": f["mother"], "name": f["mother_name"]},
+                          "father": {"genes": f["father"], "name": f["father_name"]}}
+    families = db.execute("SELECT * FROM pet_families WHERE couple_id=? ORDER BY id DESC", (couple_id,)).fetchall()
+    result["family"] = next((describe(f) for f in families if f["id"] == row["family"]), None)
+    result["history"] = [describe(f) for f in families if f["id"] != row["family"]]
+    return result
+
+
+def web_wave(db, couple_id, user_id):
+    """"I miss you" from the web app to the keychains of the partner.
+    Returns None when sent, else the reason: no_partner or the seconds to wait."""
+    devices = [code for code, holder in db.execute(
+        "SELECT code, holder FROM devices WHERE couple_id=? ORDER BY code", (couple_id,)) if holder != user_id]
+    if not devices:
+        return "no_partner"
+    key, now = f"user:{user_id}", int(time.time())
+    last = db.execute("SELECT at FROM pet_waves WHERE device=?", (key,)).fetchone()
+    if last and now - last[0] < WAVE_EVERY:
+        return WAVE_EVERY - (now - last[0])
+    db.execute("INSERT OR REPLACE INTO pet_waves VALUES (?,?)", (key, now))
+    _notify(db, devices, "wave")
+    return None

@@ -151,6 +151,10 @@ State new_egg(int64_t now, uint8_t generation = 1, uint32_t seed = 0,
 State family_egg(int64_t now, uint8_t generation, uint32_t seed, uint32_t mother, uint32_t father);
 // Picks the species of an egg of its own (new random genes of that species).
 void choose_species(State &state, genes::Species species);
+// A special egg from the shop or a holiday: rolls the genes of an own egg that
+// has not hatched yet again, much luckier; heart: with the heart pattern.
+// False for a shared egg (its genes come from the parents) or a hatched pet.
+bool special_egg(State &state, uint32_t seed, bool heart);
 inline genes::Genes looks(const State &state) { return genes::unpack(state.genes); }
 inline bool knows(const State &state, int trick) { return state.tricks[trick] >= lessons_per_trick; }
 // Moves time forward to now. Time that goes backwards is ignored.

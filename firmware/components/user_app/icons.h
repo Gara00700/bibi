@@ -16,12 +16,14 @@ enum class Icon : uint8_t {
     // Rooms (the home uses house) and furniture.
     forest, park, beach, snow, space, cafe, bed, rug, plant, floor_lamp, picture, toys, fir_tree,
     gift, tree, paw, jump, memory,
+    santa_hat, rare_egg, heart_egg,
 };
 constexpr Icon species_icon(int species) { return static_cast<Icon>(static_cast<int>(Icon::face_dog) + species); }
 // The icon of a shop::Item (as int).
 constexpr Icon item_icon(int item) {
     return item < 9 ? static_cast<Icon>(static_cast<int>(Icon::steak) + item) :
-           item == 9 ? Icon::house : static_cast<Icon>(static_cast<int>(Icon::forest) + item - 10);
+           item == 9 ? Icon::house : item <= 22 ? static_cast<Icon>(static_cast<int>(Icon::forest) + item - 10) :
+           item == 23 ? Icon::bowl : static_cast<Icon>(static_cast<int>(Icon::santa_hat) + item - 24);
 }
 
 // Colours of the four needs (food, fun, energy, clean) and health.

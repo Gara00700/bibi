@@ -19,7 +19,7 @@
     <main class="screens">
       <section class="screen active" data-screen="home" aria-label="Главная">
         <article class="hero">
-          <div class="disc"><img id="petImage" src="pet-idle.webp" alt="Пёс на экране Биби" width="360" height="360"></div>
+          <div class="disc"><img id="petImage" src="pet-idle.webp" alt="Пёс на экране Биби" width="360" height="360"><canvas id="petCanvas" width="360" height="360" hidden></canvas></div>
           <div class="counter" id="counter">
             <b id="togetherDays">—</b>
             <span id="togetherLabel">дней вместе</span>
@@ -46,6 +46,36 @@
         <div class="screen-head"><h1>Альбом</h1><button class="round" id="albumAdd" aria-label="Отправить фото">+</button></div>
         <p class="muted" id="albumStatus" role="status"></p>
         <div class="grid" id="albumGrid"></div>
+      </section>
+
+      <section class="screen" data-screen="pets" aria-label="Питомцы">
+        <div class="screen-head"><h1>Питомцы</h1></div>
+        <p class="muted" id="petsStatus" role="status"></p>
+        <div class="pets" id="petsList"></div>
+        <article class="card family" id="familyCard" hidden>
+          <h2>Семейное древо</h2>
+          <div class="tree">
+            <figure><canvas id="treeMother" width="240" height="200" aria-hidden="true"></canvas><figcaption id="treeMotherName"></figcaption></figure>
+            <figure><canvas id="treeFather" width="240" height="200" aria-hidden="true"></canvas><figcaption id="treeFatherName"></figcaption></figure>
+          </div>
+          <p class="muted small" id="familyMeta"></p>
+          <div class="history" id="familyHistory" hidden>
+            <h3>Прошлые поколения</h3>
+            <ol id="historyList"></ol>
+          </div>
+        </article>
+        <article class="card" id="loveCard" hidden>
+          <h2>Любовь</h2>
+          <div class="hearts" id="loveHearts" aria-hidden="true"></div>
+          <p class="muted small" id="loveText"></p>
+        </article>
+        <article class="card" id="teamCard">
+          <h2>«Ловля» сегодня</h2>
+          <div class="team"><span><b id="teamMe">—</b><small>ты</small></span><span><b id="teamPartner">—</b><small id="teamPartnerLabel">вторая половинка</small></span></div>
+          <p class="muted small" id="teamText">Если вы оба сыграете в «Ловлю» сегодня, питомцы получат командный бонус.</p>
+        </article>
+        <button class="primary wide miss" id="petWave"><span aria-hidden="true">👋</span> Скучаю</button>
+        <p class="muted small center">Питомец на брелоке второй половинки помашет лапой и пошлёт сердечко.</p>
       </section>
 
       <section class="screen" data-screen="dates" aria-label="Даты">
@@ -95,6 +125,7 @@
     <nav class="tabbar" aria-label="Разделы">
       <button class="active" data-tab="home"><svg viewBox="0 0 24 24"><path d="M12 21s-7.5-4.6-9.3-9.4C1.6 8.5 3.7 5 7.1 5c2 0 3.3 1.1 4.9 3 1.6-1.9 2.9-3 4.9-3 3.4 0 5.5 3.5 4.4 6.6C19.5 16.4 12 21 12 21z"/></svg><b>Главная</b></button>
       <button data-tab="album"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="9" cy="10" r="2"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg><b>Альбом</b></button>
+      <button data-tab="pets"><svg viewBox="0 0 24 24"><circle cx="6" cy="10" r="2"/><circle cx="10" cy="5.5" r="2"/><circle cx="14" cy="5.5" r="2"/><circle cx="18" cy="10" r="2"/><path d="M12 11c-3 0-6 4-6 7 0 2 2 2.5 3 2.5s2-.6 3-.6 2 .6 3 .6 3-.5 3-2.5c0-3-3-7-6-7z"/></svg><b>Питомцы</b></button>
       <button data-tab="dates"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="4"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><b>Даты</b></button>
       <button data-tab="devices"><svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="7"/><path d="M12 3v3"/><circle cx="12" cy="13" r="2"/></svg><b>Брелоки</b></button>
     </nav>
@@ -226,6 +257,7 @@
   </div>
 
   <div class="toast" id="toast" role="status"></div>
+  <script src="pet.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

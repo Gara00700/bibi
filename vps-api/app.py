@@ -280,6 +280,9 @@ class Handler(BaseHTTPRequestHandler):
                     "care": couple.care_summary(db, info["id"], day), "dates": couple.dates(db, info["id"]),
                     "togetherSince": info["together_since"],
                     "togetherDays": couple.together_days(info["together_since"], day)})
+        elif path == "pets":
+            with ACCOUNTS.connect() as db:
+                self.json_response(200, pets.web_summary(db, info["id"], user["id"], today()))
         elif path.startswith(("photo/", "thumb/")):
             kind, _, version = path.partition("/")
             if not self.photo_visible(info["id"], version):
@@ -592,6 +595,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response(200, {"ok": True, "photoDisplaySeconds": seconds})
             elif path == "together":
                 self.together(user, info, data)
+            elif path == "pets/wave":
+                with ACCOUNTS.connect() as db:
+                    refused = pets.web_wave(db, info["id"], user["id"])
+                if refused is None:
+                    self.json_response(200, {"ok": True})
+                elif refused == "no_partner":
+                    self.error(400, "no_partner")
+                else:
+                    self.json_response(200, {"ok": False, "wait": refused})
             elif path.startswith("devices/"):
                 code = path.removeprefix("devices/")
                 if data.get("remove") is True:

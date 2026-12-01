@@ -266,6 +266,14 @@ void paint_furniture(const Painter &p, Place place, Daytime time, uint8_t furnit
         p.rect(26, 310, 150, 356, 0xC98AB0, 22);
         p.rect(40, 304, 136, 334, 0xF4D7E6, 16);
     }
+    if (has(Furniture::bowl)) {
+        // In front of the bed, clear of the pet.
+        p.oval(104, 392, 70, 16, 0x5A3A2A);
+        p.rect(76, 370, 132, 390, 0x8FB8FF, 10);
+        p.oval(104, 370, 56, 12, 0xC98A5A);
+        p.oval(98, 367, 14, 7, 0x9A6440);
+        p.oval(112, 368, 12, 7, 0xB07848);
+    }
     if (has(Furniture::plant)) {
         p.oval(404, 272, 34, 62, 0x6CC386);
         p.oval(388, 290, 30, 50, 0x4FA36A);

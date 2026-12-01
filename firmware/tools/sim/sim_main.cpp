@@ -252,6 +252,10 @@ int main(int argc, char **argv) {
             panel_scene("shop-room", ui::shop_panel, 10);
             ui::set_shop({22, "Мебель", 7, 7, 146, "Стоит в комнате", false, false, "Убрать"});
             panel_scene("shop-furniture", ui::shop_panel, 10);
+            ui::set_shop({26, "Яйца", 2, 2, 246, "В сумке: 1", true, true, "Подложить", false});
+            panel_scene("shop-egg", ui::shop_panel, 10);
+            ui::set_shop({24, "Одежда", 5, 5, 146, "Надето", false, false, "Снять", false});
+            panel_scene("shop-hat", ui::shop_panel, 10);
         }},
         {"wear", [] {
             static const char *const names[] = {"wear-bow", "wear-hat", "wear-glasses", "wear-crown"};
@@ -424,9 +428,11 @@ int main(int argc, char **argv) {
                 pet_set_look(look(static_cast<genes::Species>(i % genes::species_count), 1));
                 run(names[i], 12, [](int) { room::tick(sim_ms); });
             }
-            room::show(room::Place::home, room::Daytime::night, 0x5B);
+            room::show(room::Place::home, room::Daytime::night, 0xDB);  // with the fir tree and the bowl
             room::set_weather(room::Weather::none);
+            pet_set_wear(24);  // the New Year hat
             run("room-home-night", 8, [](int) {});
+            pet_set_wear(-1);
             room::show(room::Place::forest, room::Daytime::night, 0);
             room::set_weather(room::Weather::fireflies);
             run("room-forest-night", 12, [](int) { room::tick(sim_ms); });

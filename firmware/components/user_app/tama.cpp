@@ -286,6 +286,24 @@ void choose_species(State &state, genes::Species species) {
     state.chosen = true;
 }
 
+bool special_egg(State &state, uint32_t seed, bool heart) {
+    if (state.phase != Phase::egg || state.shared) return false;
+    const genes::Genes before = looks(state);
+    uint32_t roll = seed ? seed : state.seed ^ 0x5EEDu;
+    // Rare or better, and never worse than the egg it replaces.
+    genes::Genes g = genes::random(before.species, roll, 220);
+    for (int tries = 0; tries < 40 && genes::rarity(g) < genes::Rarity::rare; ++tries)
+        g = genes::random(before.species, roll, 220);
+    if (genes::rarity(g) < genes::rarity(before)) g = before;
+    if (heart) {
+        g.pattern = genes::Pattern::heart;
+        if (g.marking == g.base || g.marking >= genes::rainbow) g.marking = g.base == 13 ? 16 : 13;  // pink or cherry
+    }
+    state.genes = genes::pack(g);
+    state.chosen = true;
+    return true;
+}
+
 void advance(State &state, int64_t now) {
     if (now <= state.updated) return;
     if (state.phase != Phase::alive) {

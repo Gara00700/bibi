@@ -13,8 +13,8 @@
 enum class MiniGame : uint8_t { train, bubbles, jump, hide, memory };
 
 using minigame_done_cb = void (*)(MiniGame game, int score, bool won);
-// 0 a tap or a pop, 1 a good move, 2 a miss; 10..13 the pads of "Память".
-using minigame_sound_cb = void (*)(int sound);
+enum class GameSound : uint8_t { pop, jump, point, miss, crash, found, tick, pad0, pad1, pad2, pad3 };
+using minigame_sound_cb = void (*)(GameSound sound);
 
 void minigames_init(lv_obj_t *screen);
 // subtitle: e.g. the trick being taught.

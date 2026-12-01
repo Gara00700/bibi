@@ -459,7 +459,7 @@ void draw_mouth(const Pen &pen, Mouth mouth) {
 // Clothes from the shop, in head-local units (the face layer has room above
 // the head for them).
 void draw_clothes(const Pen &pen, int item) {
-    constexpr int bow = 4, party_hat = 5, glasses = 6, crown = 7;
+    constexpr int bow = 4, party_hat = 5, glasses = 6, crown = 7, santa_hat = 24;
     auto icon = [&](icons::Icon which, float x, float y, float size) {
         const auto c = pen.at(x, y);
         icons::draw(pen.layer, which, c.x, c.y, size * pen.scale, 0x000000);
@@ -468,6 +468,7 @@ void draw_clothes(const Pen &pen, int item) {
         case bow: icon(icons::Icon::bow, 34, 14, 52); break;
         case party_hat: icon(icons::Icon::party_hat, 96, -16, 78); break;
         case crown: icon(icons::Icon::crown, 96, -2, 76); break;
+        case santa_hat: icon(icons::Icon::santa_hat, 104, -14, 84); break;
         case glasses:
             // Sunglasses over both eyes.
             for (int side = -1; side <= 1; side += 2) {
