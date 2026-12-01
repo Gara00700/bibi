@@ -3,7 +3,7 @@
 //
 // After the wedding the server keeps one list of care actions for the couple,
 // each with a number and a time (vps-api/pets.py). Both keychains start from
-// the same egg (the family's seed and the parents' forms) and apply the same
+// the same egg (the family's seed and the parents' genes) and apply the same
 // actions in the same order with the rules of tama.cpp, so they show the same
 // puppy without the server knowing the rules. Times on the server never go
 // backwards, so applying an action never needs to undo an earlier one.
@@ -21,7 +21,7 @@ struct Header {
     int64_t started;
     uint32_t seed;
     uint8_t generation;
-    uint8_t mother, father;  // tama::Form of the two parents
+    uint32_t mother, father;  // genes of the two parents
 };
 
 struct Action {

@@ -6,24 +6,29 @@
 extern "C" {
 #endif
 
-/* One LZ4-compressed RGB565A8 layer. */
+/* One piece of a pet at its grown-up size, LZ4-compressed as four planes of
+   w * h bytes: coverage, tone (127 = the region colour, lower is shade, higher
+   highlight), regions (low nibble: the region under a soft edge, high nibble:
+   the one on top) and how much the top region covers. */
 typedef struct {
     uint16_t w, h;
+    int16_t x, y;              /* top left relative to the head, pixels */
+    int16_t pivot_x, pivot_y;  /* where it turns */
+    uint8_t front;             /* drawn over the head */
     uint32_t raw_size;
     uint32_t packed_size;
     const uint8_t *packed;
-} pet_art_layer_t;
+} pet_piece_t;
 
-enum { PET_LAYER_HEAD, PET_LAYER_EAR_LEFT, PET_LAYER_EAR_RIGHT, PET_LAYER_BODY, PET_LAYER_TAIL, PET_LAYER_COUNT };
+enum { PET_REGION_NONE, PET_REGION_FUR, PET_REGION_CREAM, PET_REGION_PINK, PET_REGION_NOSE, PET_REGION_MARK };
 
-typedef struct {
-    uint16_t scale_milli;  /* size relative to the painted coordinates, 1000 = 1.0 */
-    pet_art_layer_t layers[PET_LAYER_COUNT];
-} pet_art_form_t;
-
-/* In the order of tama::Form. */
-#define PET_ART_FORM_COUNT 10
-extern const pet_art_form_t pet_art_forms[PET_ART_FORM_COUNT];
+/* Grown-up size relative to the painted coordinates. */
+#define PET_ADULT_SCALE_MILLI 900
+/* In the order of genes::Species, genes::Ears and genes::Tail. */
+extern const pet_piece_t pet_heads[5];
+extern const pet_piece_t pet_bodies[5];
+extern const pet_piece_t pet_ears[7];
+extern const pet_piece_t pet_tails[7];
 
 #ifdef __cplusplus
 }

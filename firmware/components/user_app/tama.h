@@ -5,10 +5,10 @@
 // after two to three weeks (or sooner from neglect). Then a new egg starts the
 // next generation.
 //
-// Two grown-up puppies can marry (see family.h): the couple then raises one
-// shared puppy that both keychains compute from the same list of care actions.
-// It inherits the looks of its parents, and only a shared puppy can become the
-// rare Cupid.
+// Two grown-up pets can marry (see family.h): the couple then raises one
+// shared pet that both keychains compute from the same list of care actions.
+// It inherits its genes (looks, genes.h) from the parents, and only a shared
+// pet can earn the Cupid title. Pets have a personality from hatching on.
 //
 // Pure logic without LVGL or ESP-IDF, so the desktop simulator and the host
 // tests (tools/tama/test_tama.cpp) run exactly the rules of the keychain.
@@ -16,6 +16,7 @@
 // pet everywhere. Times are Unix seconds.
 
 #include <cstdint>
+#include "genes.h"
 
 namespace tama {
 
@@ -25,7 +26,8 @@ constexpr int need_count = 5;
 enum class Phase : uint8_t { egg, alive, dead };
 enum class Stage : uint8_t { baby, child, teen, adult, senior };
 
-// Looks of the puppy. Teens and adults come in variants chosen by the care.
+// What the care made of the pet: a title shown in the status ("Золотце"), and a
+// few touches to its looks. Colours and shapes come from its genes.
 enum class Form : uint8_t {
     baby,
     child,
@@ -39,7 +41,15 @@ enum class Form : uint8_t {
     adult_cupid,  // a shared puppy raised almost perfectly
 };
 constexpr int form_count = 10;
-constexpr uint8_t no_parent = 0xFF;
+
+enum class Personality : uint8_t { playful, lazy, glutton, sleepy, cuddly };
+constexpr int personality_count = 5;
+
+enum class Gender : uint8_t { boy, girl };
+
+// Tricks the pet learns in training (three good lessons each).
+constexpr int trick_count = 4;
+constexpr uint8_t lessons_per_trick = 3;
 
 // The numbers are stored in the shared puppy's action list on the server;
 // never renumber them.
@@ -62,8 +72,14 @@ enum class Care : uint8_t {
     ice_cream = 14,
     vitamins = 15, // health, also for a puppy that is not sick yet
     visit = 16,    // played with the partner's puppy
+    walk = 17,     // carried along on a walk (steps)
+    // A good training lesson of a trick (sit, paw, spin, voice).
+    train_sit = 18,
+    train_paw = 19,
+    train_spin = 20,
+    train_voice = 21,
 };
-constexpr int care_count = 17;
+constexpr int care_count = 22;
 
 enum class Result : uint8_t {
     done,
@@ -112,20 +128,31 @@ struct State {
     int64_t last_pet;
     uint32_t seed;
     uint32_t cares;
-    bool shared;             // the couple's puppy
-    uint8_t parents[2];      // forms of the parents, no_parent for a puppy of its own
+    bool shared;             // the couple's pet
+    bool chosen;             // an egg of its own: the keeper picked the species
+    Gender gender;
+    Personality personality;
+    uint8_t tricks[trick_count];  // lessons done, lessons_per_trick means learned
+    uint32_t genes;          // genes::pack
+    uint32_t parent_genes[2];  // of the mother and the father, 0 for a pet of its own
+    bool glowed;             // grew up so well that its colours got rarer
 };
 
-constexpr uint16_t state_version = 3;
+constexpr uint16_t state_version = 4;
 constexpr float sick_below = 45;    // health under this: sick
 constexpr float wants_below = 35;   // a need under this shows a thought bubble
 constexpr float low_below = 20;     // a need under this is an alarm
 constexpr int max_poops = 4;
 constexpr int64_t answer_within_s = 15 * 60;  // an unanswered call becomes a care mistake
 
-State new_egg(int64_t now, uint8_t generation = 1, uint32_t seed = 0);
-// The egg of a married couple: shared, with the parents' forms.
-State family_egg(int64_t now, uint8_t generation, uint32_t seed, Form mother, Form father);
+State new_egg(int64_t now, uint8_t generation = 1, uint32_t seed = 0,
+              genes::Species species = genes::Species::dog);
+// The egg of a married couple: shared, its genes from the parents'.
+State family_egg(int64_t now, uint8_t generation, uint32_t seed, uint32_t mother, uint32_t father);
+// Picks the species of an egg of its own (new random genes of that species).
+void choose_species(State &state, genes::Species species);
+inline genes::Genes looks(const State &state) { return genes::unpack(state.genes); }
+inline bool knows(const State &state, int trick) { return state.tricks[trick] >= lessons_per_trick; }
 // Moves time forward to now. Time that goes backwards is ignored.
 void advance(State &state, int64_t now);
 // Advances to now, then applies the care if the puppy accepts it.

@@ -92,13 +92,16 @@ void grow(State &state, Stage stage, int64_t now) {
             break;
         case Stage::adult: {
             const int m = state.stage_mistakes;
-            const bool heir = state.shared && state.parents[0] < form_count && state.parents[1] < form_count;
-            if (heir && m <= 1 && state.discipline >= 60) {
+            if (m <= 1) {
+                // Raised almost perfectly: the colours may come out rarer.
+                genes::Genes g = genes::unpack(state.genes);
+                if (genes::glow_up(g, state.seed)) {
+                    state.genes = genes::pack(g);
+                    state.glowed = true;
+                }
+            }
+            if (state.shared && m <= 1 && state.discipline >= 60) {
                 state.form = Form::adult_cupid;  // only a couple can raise one
-            } else if (heir && m <= 3) {
-                // Takes after one of the parents, when they were grown dogs.
-                const auto parent = static_cast<Form>(state.parents[next_random(state) % 2]);
-                state.form = parent >= Form::adult_golden ? parent : Form::adult_ginger;
             } else if (state.form == Form::teen_good)
                 state.form = m <= 1 && state.discipline >= 75 ? Form::adult_golden :
                              m <= 3 ? Form::adult_spotty : Form::adult_ginger;
@@ -153,7 +156,14 @@ void watch(State &state, int slot, uint8_t flag, bool active, bool settled, int6
 }
 
 void step(State &state, int64_t now, float hours) {
-    const Rates &r = rates[static_cast<int>(state.stage)];
+    Rates r = rates[static_cast<int>(state.stage)];
+    switch (state.personality) {
+        case Personality::playful: r.fun *= 1.25f; break;
+        case Personality::lazy: r.energy *= 0.75f; break;
+        case Personality::glutton: r.food *= 1.3f; break;
+        case Personality::sleepy: r.energy *= 1.3f; r.rest *= 0.85f; break;
+        case Personality::cuddly: r.fun *= 1.1f; break;
+    }
     if (state.asleep) {
         add(state, Need::food, r.food * asleep_food * hours);
         add(state, Need::fun, r.fun * asleep_fun * hours);
@@ -241,7 +251,7 @@ void step(State &state, int64_t now, float hours) {
 
 }  // namespace
 
-State new_egg(int64_t now, uint8_t generation, uint32_t seed) {
+State new_egg(int64_t now, uint8_t generation, uint32_t seed, genes::Species species) {
     State state = {};
     state.version = state_version;
     state.phase = Phase::egg;
@@ -253,16 +263,27 @@ State new_egg(int64_t now, uint8_t generation, uint32_t seed) {
     state.seed = seed ? seed : static_cast<uint32_t>(now) ^ 0xB1B1B1B1u;
     for (float &value : state.need) value = 100;
     state.weight = ideal_weights[0];
-    state.parents[0] = state.parents[1] = no_parent;
+    state.genes = genes::pack(genes::random(species, state.seed));
+    state.gender = next_random(state) % 2 ? Gender::girl : Gender::boy;
+    state.personality = static_cast<Personality>(next_random(state) % personality_count);
     return state;
 }
 
-State family_egg(int64_t now, uint8_t generation, uint32_t seed, Form mother, Form father) {
+State family_egg(int64_t now, uint8_t generation, uint32_t seed, uint32_t mother, uint32_t father) {
     State state = new_egg(now, generation, seed);
     state.shared = true;
-    state.parents[0] = static_cast<uint8_t>(mother);
-    state.parents[1] = static_cast<uint8_t>(father);
+    state.chosen = true;
+    state.parent_genes[0] = mother;
+    state.parent_genes[1] = father;
+    if (genes::valid(mother) && genes::valid(father))
+        state.genes = genes::pack(genes::inherit(genes::unpack(mother), genes::unpack(father), state.seed));
     return state;
+}
+
+void choose_species(State &state, genes::Species species) {
+    if (state.phase != Phase::egg || state.shared) return;
+    state.genes = genes::pack(genes::random(species, state.seed));
+    state.chosen = true;
 }
 
 void advance(State &state, int64_t now) {
@@ -294,10 +315,12 @@ Result care(State &state, Care action, int64_t now) {
         if (state.phase == Phase::dead) {
             // The family goes on: the next egg keeps the parents.
             const State before = state;
-            state = new_egg(now, static_cast<uint8_t>(before.generation + 1), next_random(state));
-            state.shared = before.shared;
-            state.parents[0] = before.parents[0];
-            state.parents[1] = before.parents[1];
+            const uint32_t seed = next_random(state);
+            if (before.shared)
+                state = family_egg(now, static_cast<uint8_t>(before.generation + 1), seed, before.parent_genes[0],
+                                   before.parent_genes[1]);
+            else  // the same species again until the keeper picks another
+                state = new_egg(now, static_cast<uint8_t>(before.generation + 1), seed, looks(before).species);
             return Result::done;
         }
         state.phase = Phase::alive;
@@ -324,7 +347,8 @@ Result care(State &state, Care action, int64_t now) {
                 // Breakfast comes out again within an hour or so.
                 if (state.next_poop - now > 75 * minute) state.next_poop = now + random_between(state, 40 * minute, 75 * minute);
             } else {
-                if (state.snacks >= 3 || level(state, Need::food) >= 97) return Result::not_hungry;
+                const float most = state.personality == Personality::glutton ? 5 : 3;
+                if (state.snacks >= most || level(state, Need::food) >= 97) return Result::not_hungry;
                 add(state, Need::food, 5);
                 add(state, Need::fun, 12);
                 change_weight(state, 0.08f);
@@ -354,6 +378,25 @@ Result care(State &state, Care action, int64_t now) {
             if (level(state, Need::health) >= 95) return Result::not_sick;
             add(state, Need::health, 25);
             break;
+        case Care::walk:
+            add(state, Need::fun, 6);
+            add(state, Need::energy, -3);
+            change_weight(state, -0.02f);
+            break;
+        case Care::train_sit:
+        case Care::train_paw:
+        case Care::train_spin:
+        case Care::train_voice: {
+            if (state.asleep) return Result::asleep;
+            if (state.misbehaving) return Result::naughty;
+            if (level(state, Need::energy) < 12) return Result::too_tired;
+            uint8_t &lessons = state.tricks[static_cast<int>(action) - static_cast<int>(Care::train_sit)];
+            if (lessons < lessons_per_trick) ++lessons;
+            add(state, Need::fun, 8);
+            add(state, Need::energy, -6);
+            state.discipline = clamp(state.discipline + 5);
+            break;
+        }
         case Care::visit:
             if (state.asleep) return Result::asleep;
             add(state, Need::fun, 15);
@@ -364,7 +407,8 @@ Result care(State &state, Care action, int64_t now) {
             if (state.asleep) return Result::asleep;
             if (state.misbehaving) return Result::naughty;
             if (level(state, Need::energy) < 12) return Result::too_tired;
-            add(state, Need::fun, action == Care::game_won ? 22 : 8);
+            add(state, Need::fun, (action == Care::game_won ? 22 : 8) * (state.personality == Personality::playful ? 1.3f : 1));
+            if (state.personality == Personality::lazy) add(state, Need::energy, -4);
             add(state, Need::energy, -8);
             add(state, Need::food, -3);
             change_weight(state, -0.03f);
@@ -417,7 +461,7 @@ Result care(State &state, Care action, int64_t now) {
             if (state.asleep) return Result::asleep;
             if (now - state.last_pet < pet_every_s) return Result::too_soon;
             state.last_pet = now;
-            add(state, Need::fun, 4);
+            add(state, Need::fun, state.personality == Personality::cuddly ? 8 : 4);
             break;
         case Care::hatch:
             break;
@@ -471,8 +515,9 @@ bool valid(const State &state) {
     if (static_cast<int>(state.phase) > 2 || static_cast<int>(state.stage) > 4 ||
         static_cast<int>(state.form) >= form_count || static_cast<int>(state.death) > 5)
         return false;
-    for (uint8_t parent : state.parents)
-        if (parent != no_parent && parent >= form_count) return false;
+    if (!genes::valid(state.genes) || static_cast<int>(state.personality) >= personality_count ||
+        static_cast<int>(state.gender) > 1)
+        return false;
     for (float value : state.need)
         if (!(value >= 0 && value <= 100)) return false;
     return state.updated > 0 && std::isfinite(state.snacks) && state.weight > 0 && state.weight < 100 &&

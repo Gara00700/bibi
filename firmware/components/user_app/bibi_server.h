@@ -17,7 +17,7 @@
 
 // Raise by one for every firmware that is published for OTA. The server
 // offers an update only when its published build is higher than this.
-#define BIBI_FIRMWARE_BUILD 7
+#define BIBI_FIRMWARE_BUILD 8
 
 inline constexpr char BIBI_WEB_URL[] = BIBI_SERVER_ORIGIN "/";
 

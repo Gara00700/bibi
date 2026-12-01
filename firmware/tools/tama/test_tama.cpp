@@ -4,7 +4,9 @@
 //   python3 firmware/tools/tama/run_tests.py
 #include <cmath>
 #include <cstdio>
+#include <string>
 
+#include "album.h"
 #include "family.h"
 #include "shop.h"
 #include "tama.h"
@@ -242,9 +244,14 @@ static void shop_food() {
     CHECK(care(s, Care::visit, s.updated) == Result::done && level(s, Need::fun) >= 54);
 }
 
-static State family_puppy(Form mother, Form father, uint32_t seed = 77) {
-    State s = family_egg(t0, 2, seed, mother, father);
-    CHECK(s.shared && s.parents[0] == static_cast<uint8_t>(mother));
+static const uint32_t mom = genes::pack({genes::Species::cat, genes::Ears::cat, genes::Tail::cat,
+                                          genes::Coat::smooth, 5, 4, genes::Pattern::stripes, genes::Eyes::green});
+static const uint32_t dad = genes::pack({genes::Species::dog, genes::Ears::dog_floppy, genes::Tail::dog_short,
+                                          genes::Coat::fluffy, 0, 3, genes::Pattern::socks, genes::Eyes::brown});
+
+static State family_puppy(uint32_t seed = 77) {
+    State s = family_egg(t0, 2, seed, mom, dad);
+    CHECK(s.shared && s.parent_genes[0] == mom && genes::valid(s.genes));
     CHECK(care(s, Care::hatch, t0) == Result::done);
     return s;
 }
@@ -260,35 +267,104 @@ static void grow_with(State &s, int stage_mistakes, float discipline) {
     CHECK(s.stage == Stage::adult);
 }
 
-static void shared_puppy_inherits_its_parents() {
-    State best = family_puppy(Form::adult_golden, Form::adult_choco);
+static void shared_pet_takes_after_its_parents() {
+    State best = family_puppy();
     grow_with(best, 0, 80);
     CHECK(best.form == Form::adult_cupid);
-    bool golden = false, choco = false;
-    for (uint32_t seed = 1; seed <= 12; ++seed) {
-        State s = family_puppy(Form::adult_golden, Form::adult_choco, seed);
-        grow_with(s, 2, 80);
-        CHECK(s.form == Form::adult_golden || s.form == Form::adult_choco);
-        golden |= s.form == Form::adult_golden;
-        choco |= s.form == Form::adult_choco;
+    // Every gene comes from one of the parents (or, rarely, a mutation).
+    int from_parents = 0, total = 0;
+    for (uint32_t seed = 1; seed <= 40; ++seed) {
+        const genes::Genes g = looks(family_puppy(seed));
+        const genes::Genes a = genes::unpack(mom), b = genes::unpack(dad);
+        CHECK(g.species == a.species || g.species == b.species);
+        CHECK(g.ears == a.ears || g.ears == b.ears);
+        from_parents += (g.base == a.base || g.base == b.base) + (g.eyes == a.eyes || g.eyes == b.eyes);
+        total += 2;
     }
-    CHECK(golden && choco);  // either parent, depending on the seed
-    State neglected = family_puppy(Form::adult_golden, Form::adult_choco);
+    CHECK(from_parents * 100 >= total * 80);
+    State neglected = family_puppy();
     grow_with(neglected, 6, 0);
-    CHECK(neglected.form != Form::adult_golden && neglected.form != Form::adult_choco &&
-          neglected.form != Form::adult_cupid);
-    // A puppy of its own never becomes a Cupid.
+    CHECK(neglected.form != Form::adult_cupid);
+    // A pet of its own never becomes a Cupid.
     State own = hatched();
     grow_with(own, 0, 80);
     CHECK(own.form == Form::adult_golden);
     // Two keepers: a few more days of life; the family goes on after it.
-    CHECK(best.lifespan == own.lifespan + 3 * day);
+    const int64_t own_life = 21 * day - best.mistakes * 12 * hour;
+    CHECK(best.lifespan == (own_life < 14 * day ? 14 * day : own_life) + 3 * day);
     CHECK(can_marry(own) && !can_marry(best));
     advance(best, best.born + best.lifespan + hour);
     CHECK(best.phase == Phase::dead);
     CHECK(care(best, Care::hatch, best.updated) == Result::done);
-    CHECK(best.phase == Phase::egg && best.shared && best.generation == 3);
-    CHECK(best.parents[1] == static_cast<uint8_t>(Form::adult_choco));
+    CHECK(best.phase == Phase::egg && best.shared && best.generation == 3 && best.parent_genes[1] == dad);
+}
+
+static void genes_and_rarity() {
+    using namespace genes;
+    uint32_t seed = 99;
+    int counts[rarity_count] = {};
+    bool hybrid = false;
+    for (int i = 0; i < 3000; ++i) {
+        const Genes g = random(static_cast<Species>(i % species_count), seed);
+        const uint32_t packed = pack(g);
+        CHECK(valid(packed));
+        const Genes back = unpack(packed);
+        CHECK(back.base == g.base && back.pattern == g.pattern && back.ears == g.ears && back.eyes == g.eyes);
+        if (g.species != Species::dog) CHECK(g.ears == native_ears(g.species));
+        ++counts[static_cast<int>(rarity(g))];
+    }
+    // Mostly common, legendary ones exist but are few.
+    std::printf("rarity of 3000 random pets: %d %d %d %d %d\n", counts[0], counts[1], counts[2], counts[3], counts[4]);
+    CHECK(counts[0] > counts[1] && counts[1] > counts[3] && counts[4] > 0 && counts[4] < 150);
+    for (int i = 0; i < 200; ++i) {
+        const Genes kid = inherit(unpack(mom), unpack(dad), seed);
+        hybrid |= std::string(breed_name(kid)) == "Гибрид";
+    }
+    CHECK(hybrid);  // a cat with dog ears, or the other way round
+    CHECK(!valid(1u << 30) && !valid(7));
+    const Genes shiba = {Species::dog, Ears::dog_pointy, Tail::dog_curl, Coat::smooth, 0, 3, Pattern::solid, Eyes::brown};
+    CHECK(std::string(breed_name(shiba)) == "Сиба-ину" && rarity(shiba) == Rarity::common);
+    Genes star = shiba;
+    star.base = starry;
+    CHECK(rarity(star) == Rarity::legendary);
+    // Luck makes rare rolls more likely.
+    uint32_t a = 5, b = 5;
+    int plain = 0, lucky = 0;
+    for (int i = 0; i < 1000; ++i) {
+        plain += rarity(random(Species::dog, a)) >= Rarity::rare;
+        lucky += rarity(random(Species::dog, b, 200)) >= Rarity::rare;
+    }
+    CHECK(lucky > plain);
+}
+
+static void species_personality_and_tricks() {
+    State s = new_egg(t0, 1, 321);
+    choose_species(s, genes::Species::panda);
+    CHECK(s.chosen && looks(s).species == genes::Species::panda && looks(s).ears == genes::Ears::panda);
+    CHECK(care(s, Care::hatch, t0) == Result::done);
+    choose_species(s, genes::Species::cat);  // too late: it hatched
+    CHECK(looks(s).species == genes::Species::panda);
+    advance(s, t0 + 2 * hour);
+    s.need[2] = 80;
+    for (int i = 0; i < 3; ++i) {
+        CHECK(care(s, Care::train_spin, s.updated + i) == Result::done);
+        s.need[2] = 80;
+    }
+    CHECK(knows(s, 2) && !knows(s, 0));
+    // A glutton gets hungry faster than a lazy one.
+    State glutton = hatched(), lazy = hatched();
+    glutton.personality = Personality::glutton;
+    lazy.personality = Personality::lazy;
+    advance(glutton, t0 + 2 * hour);
+    advance(lazy, t0 + 2 * hour);
+    CHECK(level(glutton, Need::food) < level(lazy, Need::food));
+    CHECK(level(lazy, Need::energy) > level(glutton, Need::energy));
+    // After death the next egg of its own keeps the species.
+    State old = hatched();
+    choose_species(old, genes::Species::fox);
+    old.phase = Phase::dead;
+    old.genes = genes::pack(genes::random(genes::Species::fox, old.seed));
+    CHECK(care(old, Care::hatch, t0 + day) == Result::done && looks(old).species == genes::Species::fox);
 }
 
 // The care of two keepers over three days, as the server would list it.
@@ -301,9 +377,9 @@ static int keeper_actions(family::Action *out, int capacity, int64_t started) {
     for (int64_t t = started + 20 * minute; t < started + 75 * hour; t += 47 * minute) {
         add(t, Care::meal);
         add(t + 5, Care::flush);
-        if ((t / minute) % 3 == 0) add(t + 9, Care::game_won);
+        add(t + 9, Care::game_won);
         if ((t / minute) % 5 == 0) add(t + 12, Care::scold);
-        if ((t / minute) % 7 == 0) add(t + 20, Care::wash);
+        if ((t / minute) % 3 == 0) add(t + 20, Care::wash);
     }
     return count;
 }
@@ -317,8 +393,7 @@ static bool same_puppy(const State &a, const State &b) {
 }
 
 static void both_keychains_show_the_same_shared_puppy() {
-    const family::Header header = {9, t0, 4242, 3, static_cast<uint8_t>(Form::adult_spotty),
-                                   static_cast<uint8_t>(Form::adult_ginger)};
+    const family::Header header = {9, t0, 4242, 3, mom, dad};
     static family::Action actions[600];
     const int count = keeper_actions(actions, 600, t0);
     CHECK(count > 100);
@@ -350,15 +425,15 @@ static void both_keychains_show_the_same_shared_puppy() {
 
 static void server_lines_are_parsed() {
     family::Header header;
-    CHECK(family::parse_header("FAMILY 3 1780000000 123456 2 6 5\n", header));
+    CHECK(family::parse_header("FAMILY 3 1780000000 123456 2 8 9\n", header));
     CHECK(header.id == 3 && header.started == 1780000000 && header.seed == 123456 && header.generation == 2 &&
-          header.mother == 6 && header.father == 5);
-    CHECK(!family::parse_header("FAMILY 3 1780000000 123456 2 6 10\n", header));
+          header.mother == 8 && header.father == 9);
+    CHECK(!family::parse_header("FAMILY 3 1780000000 123456 2 8 7\n", header));  // species 7 does not exist
     CHECK(!family::parse_header("FAMILY 3 1780000000 123456 2 6\n", header));
     CHECK(!family::parse_header("FAMILY 3 1780000000 123456 2 6 5 x\n", header));
     family::Action action;
     CHECK(family::parse_action("17 1780000060 9\n", action) && action.n == 17 && action.care == Care::game_won);
-    CHECK(!family::parse_action("17 1780000060 17\n", action));
+    CHECK(!family::parse_action("17 1780000060 22\n", action));
     CHECK(!family::parse_action("0 1780000060 1\n", action));
 }
 
@@ -389,6 +464,23 @@ static void shop_and_coins() {
     CHECK(info(Item::cake).care == Care::cake);
 }
 
+static void album_collects_finds_and_history() {
+    album::Album a = album::empty();
+    CHECK(album::valid(a) && album::progress(a).found == 0 && album::progress(a).total == 49);
+    CHECK(album::discover(a, mom) >= 4);   // a striped grey cat with green eyes
+    CHECK(album::discover(a, mom) == 0);   // nothing new the second time
+    const int before = album::progress(a).found;
+    CHECK(album::discover(a, dad) > 0 && album::progress(a).found > before);
+    CHECK(album::breed_index(genes::unpack(dad)) == 4);  // floppy ears and a short tail: a beagle
+    CHECK(album::breed_index(genes::unpack(mom)) == -1);
+    for (int i = 0; i < 14; ++i) {
+        album::Past pet = {mom, "Мурка", static_cast<uint8_t>(i + 1), 18, 4, 0};
+        album::remember(a, pet);
+    }
+    CHECK(a.count == album::history_size && a.history[0].generation == 14 && a.history[9].generation == 5);
+    CHECK(std::string(a.history[0].name) == "Мурка" && album::valid(a));
+}
+
 int main() {
     egg_hatches_as_a_baby();
     grows_through_stages();
@@ -405,10 +497,13 @@ int main() {
     petting_is_throttled();
     loaded_states_are_checked();
     shop_food();
-    shared_puppy_inherits_its_parents();
+    shared_pet_takes_after_its_parents();
+    genes_and_rarity();
+    species_personality_and_tricks();
     both_keychains_show_the_same_shared_puppy();
     server_lines_are_parsed();
     shop_and_coins();
+    album_collects_finds_and_history();
     std::printf(failures ? "%d check(s) failed\n" : "all pet, shop and family tests passed\n", failures);
     return failures ? 1 : 0;
 }

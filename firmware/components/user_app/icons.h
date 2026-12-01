@@ -11,7 +11,10 @@ enum class Icon : uint8_t {
     bowl, bone, ball, bubbles, moon, sun, medicine, egg, heart, poop, broom, lamp, exclaim, games,
     // The shop: coins, its goods in shop::Item order, the bag and the visit house.
     coin, steak, cake, ice_cream, vitamins, bow, party_hat, glasses, crown, ring, bag, house,
+    // Faces of the species, in genes::Species order.
+    face_dog, face_cat, face_fox, face_bunny, face_panda,
 };
+constexpr Icon species_icon(int species) { return static_cast<Icon>(static_cast<int>(Icon::face_dog) + species); }
 // The icon of a shop::Item (as int).
 constexpr Icon item_icon(int item) { return static_cast<Icon>(static_cast<int>(Icon::steak) + item); }
 
