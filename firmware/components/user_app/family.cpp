@@ -9,9 +9,8 @@ Family start(const Header &header) {
     Family family = {};
     family.version = family_version;
     family.header = header;
-    family.checkpoint = tama::family_egg(header.started, header.generation, header.seed,
-                                         static_cast<tama::Form>(header.mother),
-                                         static_cast<tama::Form>(header.father));
+    family.checkpoint = tama::family_egg(header.started, header.generation, header.seed, header.mother,
+                                         header.father);
     return family;
 }
 
@@ -32,23 +31,24 @@ tama::State view(const Family &family, const Pending *pending, int count, int64_
 
 bool valid(const Family &family) {
     return family.version == family_version && family.header.id && tama::valid(family.checkpoint) &&
-           family.checkpoint.shared && family.header.mother < tama::form_count &&
-           family.header.father < tama::form_count;
+           family.checkpoint.shared && genes::valid(family.header.mother) && genes::valid(family.header.father);
 }
 
 bool parse_header(const char *line, Header &header) {
     unsigned long id, seed;
     long long started;
-    unsigned generation, mother, father;
+    unsigned generation;
+    unsigned long mother, father;
     int used = 0;
-    if (std::sscanf(line, "FAMILY %lu %lld %lu %u %u %u%n", &id, &started, &seed, &generation, &mother, &father,
+    if (std::sscanf(line, "FAMILY %lu %lld %lu %u %lu %lu%n", &id, &started, &seed, &generation, &mother, &father,
                     &used) != 6 || (line[used] && line[used] != '\n'))
         return false;
     if (!id || id > UINT32_MAX || seed > UINT32_MAX || started <= 0 || !generation || generation > 255 ||
-        mother >= tama::form_count || father >= tama::form_count)
+        mother > UINT32_MAX || father > UINT32_MAX || !genes::valid(static_cast<uint32_t>(mother)) ||
+        !genes::valid(static_cast<uint32_t>(father)))
         return false;
     header = {static_cast<uint32_t>(id), started, static_cast<uint32_t>(seed), static_cast<uint8_t>(generation),
-              static_cast<uint8_t>(mother), static_cast<uint8_t>(father)};
+              static_cast<uint32_t>(mother), static_cast<uint32_t>(father)};
     return true;
 }
 

@@ -287,6 +287,45 @@ void house(const Brush &b) {
     b.oval(-0.16f, 0.1f, 0.06f, 0.06f, 0xFF5E87);
 }
 
+
+// A small round face with the ears of a species.
+void face(const Brush &b, int species) {
+    const uint32_t fur[] = {0xE8964E, 0xA4A6B0, 0xE8743A, 0xF7F2EB, 0xF7F2EB};
+    const uint32_t dark = 0x4A4044, cream = 0xFFF1DE, pink = 0xF6A09E;
+    const uint32_t c = fur[species];
+    switch (species) {
+        case 0:  // floppy dog ears
+            b.oval(-0.3f, -0.02f, 0.2f, 0.4f, 0xB86E36);
+            b.oval(0.3f, -0.02f, 0.2f, 0.4f, 0xB86E36);
+            break;
+        case 1:
+        case 2:
+            for (int side = -1; side <= 1; side += 2) {
+                b.triangle(side * 0.34f, -0.06f, side * 0.06f, -0.22f, side * 0.3f, -0.46f, c);
+                b.triangle(side * 0.28f, -0.12f, side * 0.13f, -0.2f, side * 0.27f, -0.36f, species == 2 ? cream : pink);
+            }
+            break;
+        case 3:
+            for (int side = -1; side <= 1; side += 2) {
+                b.oval(side * 0.13f, -0.38f, 0.14f, 0.42f, c);
+                b.oval(side * 0.13f, -0.36f, 0.06f, 0.3f, pink);
+            }
+            break;
+        default:
+            b.oval(-0.27f, -0.27f, 0.2f, 0.2f, dark);
+            b.oval(0.27f, -0.27f, 0.2f, 0.2f, dark);
+            break;
+    }
+    b.oval(0, 0.06f, 0.66f, 0.56f, c);
+    if (species == 4) {
+        b.oval(-0.14f, 0.04f, 0.16f, 0.2f, dark);
+        b.oval(0.14f, 0.04f, 0.16f, 0.2f, dark);
+    }
+    b.oval(0, 0.2f, species == 2 ? 0.42f : 0.3f, 0.2f, cream);
+    for (int side = -1; side <= 1; side += 2) b.oval(side * 0.14f, 0.04f, 0.07f, 0.09f, 0x2A1C24);
+    b.oval(0, 0.15f, 0.09f, 0.06f, species == 1 || species == 3 ? pink : 0x34242C);
+}
+
 }  // namespace
 
 void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t behind, lv_opa_t opa) {
@@ -318,6 +357,11 @@ void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t
         case Icon::ring: ring_icon(b); break;
         case Icon::bag: bag(b); break;
         case Icon::house: house(b); break;
+        case Icon::face_dog:
+        case Icon::face_cat:
+        case Icon::face_fox:
+        case Icon::face_bunny:
+        case Icon::face_panda: face(b, static_cast<int>(icon) - static_cast<int>(Icon::face_dog)); break;
     }
 }
 

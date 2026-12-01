@@ -68,9 +68,16 @@ void pet_set_dirt(int dirt);
 // Egg instead of the puppy; cracks 0..4. pet_egg_tap() makes it wobble.
 void pet_set_egg(bool egg, int cracks);
 void pet_egg_tap();
-// Looks of the puppy: index into pet_art_forms (the order of tama::Form).
-// Unpacks the new layers; on failure the old look stays.
-void pet_set_form(int form);
+// Looks of the pet: its genes (genes.h), its size for the stage and a few
+// touches from how it was raised.
+enum : uint8_t { pet_look_shine = 1, pet_look_shaggy = 2, pet_look_cupid = 4 };
+struct PetLook {
+    uint32_t genes;
+    uint16_t scale_milli;  // 900 grown up; 580 baby, 700 child, 800 teen
+    uint8_t flags;
+};
+// Colours and scales the pieces of the new look; on failure the old look stays.
+void pet_set_look(const PetLook &look);
 void pet_set_age(PetAge age);
 // Poops next to the puppy, 0..4.
 void pet_set_poops(int poops);
@@ -80,9 +87,9 @@ void pet_set_wear(int item);
 void pet_set_offset(int dx);
 // A still, smiling puppy in any form: the partner's puppy on a visit and both
 // puppies at the wedding. parent nullptr: on the home screen next to the puppy.
-// slot 0 or 1; cx is the head's middle, ground the line
+// slot 0..2; cx is the head's middle, ground the line
 // under the paws, size relative to the puppy on the home screen. love: heart eyes.
-void pet_portrait_show(int slot, lv_obj_t *parent, int form, int cx, int ground, float size, bool love);
+void pet_portrait_show(int slot, lv_obj_t *parent, const PetLook &look, int cx, int ground, float size, bool love);
 void pet_portrait_move(int slot, int cx, int ground);
 // Hides it and frees its fur layers.
 void pet_portrait_hide(int slot);

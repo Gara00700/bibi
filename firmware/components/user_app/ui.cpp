@@ -14,6 +14,8 @@ lv_obj_t *notice, *notice_title, *notice_icon, *needs_layer, *care_hint;
 lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value;
 lv_obj_t *care_panel, *care_name, *care_age, *care_status;
 lv_obj_t *memorial_panel, *memorial_title, *memorial_text;
+lv_obj_t *species_panel, *name_panel, *name_label, *name_gender, *letters_panel, *letters_name, *letters_letter,
+    *passport_panel;
 lv_obj_t *shop_panel, *proposal_panel, *proposal_text, *wedding_panel, *wedding_title, *wedding_text;
 lv_obj_t *status_panel, *games_panel, *game_label, *game_arrows;
 lv_obj_t *reset_panel, *reset_hint;
@@ -565,6 +567,85 @@ void build_wedding(lv_obj_t *screen) {
     label(wedding_panel, "Коснись, чтобы продолжить", &bibi_font_16, 0x6E625A, 176);
 }
 
+// ------------------------------------------------- species, name, passport
+
+void build_species(lv_obj_t *screen) {
+    species_panel = panel(screen);
+    label(species_panel, "Кто вылупится?", &bibi_font_26, text, -150);
+    label(species_panel, "Выбери, кого растить", &bibi_font_16, muted, -116);
+    static const char *const names[] = {"Щенок", "Котёнок", "Лисёнок", "Зайчик", "Панда"};
+    const int places[5][2] = {{-118, -34}, {0, -34}, {118, -34}, {-60, 92}, {60, 92}};
+    for (int i = 0; i < 5; ++i) {
+        lv_obj_t *button = round_button(species_panel, 96, places[i][0], places[i][1], species_action(i));
+        lv_obj_set_user_data(button, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+        lv_obj_add_event_cb(button, [](lv_event_t *event) {
+            lv_obj_t *target = lv_event_get_current_target_obj(event);
+            lv_area_t area;
+            lv_obj_get_coords(target, &area);
+            icons::draw(lv_event_get_layer(event),
+                        icons::species_icon(static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(target)))),
+                        (area.x1 + area.x2 + 1) / 2.0f, (area.y1 + area.y2 + 1) / 2.0f + 4, 74, surface_high);
+        }, LV_EVENT_DRAW_POST, nullptr);
+        lv_obj_t *caption = label(species_panel, names[i], &bibi_font_16, text, 0);
+        lv_obj_align(caption, LV_ALIGN_CENTER, places[i][0], places[i][1] + 62);
+    }
+}
+
+void build_name(lv_obj_t *screen) {
+    name_panel = panel(screen);
+    label(name_panel, "Как назовём?", &bibi_font_26, text, -150);
+    lv_obj_t *plate = box(name_panel);
+    lv_obj_set_size(plate, 300, 76);
+    lv_obj_align(plate, LV_ALIGN_CENTER, 0, -66);
+    lv_obj_set_style_radius(plate, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(plate, lv_color_hex(accent_soft), 0);
+    lv_obj_set_style_bg_opa(plate, LV_OPA_COVER, 0);
+    name_label = label(plate, "", &bibi_font_26, text, 0);
+    lv_obj_center(name_label);
+    lv_obj_t *gender = pill_button(name_panel, "Мальчик", 0, 16, 200, surface_high, text, Action::name_gender);
+    name_gender = lv_obj_get_child(gender, 0);
+    pill_button(name_panel, "Другое", -76, 86, 140, surface_high, text, Action::name_next);
+    pill_button(name_panel, "Своё", 76, 86, 140, surface_high, text, Action::name_edit);
+    pill_button(name_panel, "Готово", 0, 156, 200, accent, 0x1A0F0A, Action::name_done);
+
+    letters_panel = panel(screen);
+    action_on(letters_panel, LV_EVENT_GESTURE_LEFT, Action::letter_next);
+    action_on(letters_panel, LV_EVENT_GESTURE_RIGHT, Action::letter_prev);
+    letters_name = label(letters_panel, "", &bibi_font_26, text, -148);
+    label(letters_panel, "Листай буквы стрелками", &bibi_font_16, muted, -114);
+    lv_obj_t *letter = disk(letters_panel, 120, surface_high);
+    lv_obj_align(letter, LV_ALIGN_CENTER, 0, -24);
+    letters_letter = label(letter, "А", &bibi_font_26, text, 0);
+    lv_obj_center(letters_letter);
+    arrow_button(letters_panel, LV_SYMBOL_LEFT, -132, -24, Action::letter_prev);
+    arrow_button(letters_panel, LV_SYMBOL_RIGHT, 132, -24, Action::letter_next);
+    pill_button(letters_panel, "Стереть", -76, 82, 140, surface_high, text, Action::letter_erase);
+    pill_button(letters_panel, "Добавить", 76, 82, 140, surface_high, text, Action::letter_add);
+    pill_button(letters_panel, "Готово", 0, 152, 200, accent, 0x1A0F0A, Action::name_done);
+}
+
+lv_obj_t *passport_title, *passport_rarity, *passport_keys[10], *passport_values[10];
+
+void build_passport(lv_obj_t *screen) {
+    passport_panel = panel(screen);
+    action_on(passport_panel, LV_EVENT_CLICKED, Action::passport_close);
+    passport_title = label(passport_panel, "", &bibi_font_26, text, -170);
+    passport_rarity = label(passport_panel, "", &bibi_font_16, good, -138);
+    for (int i = 0; i < 10; ++i) {
+        const int y = -104 + i * 28;
+        passport_keys[i] = label(passport_panel, "", &bibi_font_16, muted, y);
+        lv_obj_set_width(passport_keys[i], 150);
+        lv_obj_set_style_text_align(passport_keys[i], LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_align(passport_keys[i], LV_ALIGN_CENTER, -82, y);
+        passport_values[i] = label(passport_panel, "", &bibi_font_16, text, y);
+        lv_obj_set_width(passport_values[i], 170);
+        lv_obj_set_style_text_align(passport_values[i], LV_TEXT_ALIGN_LEFT, 0);
+        lv_label_set_long_mode(passport_values[i], LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_align(passport_values[i], LV_ALIGN_CENTER, 96, y);
+    }
+    label(passport_panel, "Коснись — назад", &bibi_font_16, 0x6E625A, 190);
+}
+
 void build_memorial(lv_obj_t *screen) {
     memorial_panel = panel(screen);
     // A small rainbow with a star.
@@ -702,6 +783,9 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     build_games(screen);
     build_shop(screen);
     build_wedding(screen);
+    build_species(screen);
+    build_name(screen);
+    build_passport(screen);
     build_memorial(screen);
 
     // Unpairing.
@@ -901,6 +985,17 @@ void set_shop(const ShopView &view) {
     lv_obj_align(shop_use, LV_ALIGN_CENTER, view.show_buy ? 70 : 0, 156);
     lv_obj_set_width(shop_use, view.show_buy ? 132 : 200);
     lv_obj_invalidate(shop_icon);
+}
+
+void set_passport(const PassportView &view) {
+    lv_label_set_text(passport_title, view.name);
+    lv_label_set_text(passport_rarity, view.rarity);
+    lv_obj_set_style_text_color(passport_rarity, lv_color_hex(view.rarity_color), 0);
+    for (int i = 0; i < 10; ++i) {
+        const bool shown = i < view.count;
+        lv_label_set_text(passport_keys[i], shown ? view.rows[i][0] : "");
+        lv_label_set_text(passport_values[i], shown ? view.rows[i][1] : "");
+    }
 }
 
 void refresh_settings_rows() {

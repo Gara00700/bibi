@@ -409,6 +409,11 @@ static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, Cou
         *end = '\0';
         if (!pet_link_parse(line, pet)) ESP_LOGW(TAG, "Unknown pet line: %s", line);
         line = end + 1;
+        if (std::strncmp(line, "PARTNER ", 8) == 0 && (end = std::strchr(line, '\n'))) {
+            *end = '\0';
+            pet_link_parse_partner(line, pet);
+            line = end + 1;
+        }
     }
     if (std::strncmp(line, "TOGETHER ", 9) == 0) {
         char *end;

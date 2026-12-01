@@ -14,6 +14,7 @@
 
 #include "catch_game.h"
 #include "icons.h"
+#include "genes.h"
 #include "lvgl.h"
 #include "pet.h"
 #include "photo_reactions.h"
@@ -70,10 +71,17 @@ void mood_scene(const char *name, PetMood mood, int frames = 75) {
 void panel_scene(const char *name, lv_obj_t *panel, int frames = 20) {
     for (lv_obj_t *other : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
                             ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
-                            ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel})
+                            ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel,
+                            ui::species_panel, ui::name_panel, ui::letters_panel, ui::passport_panel})
         lv_obj_set_hidden(other, other != panel);
     if (panel) lv_obj_move_foreground(panel);
     run(name, frames, [](int) {});
+}
+
+// A sample look of a species: a fixed seed per variant.
+PetLook look(genes::Species species, uint32_t variant) {
+    uint32_t seed = 77 + variant * 131 + static_cast<uint32_t>(species) * 7;
+    return {genes::pack(genes::random(species, seed)), 900, 0};
 }
 
 struct Scene {
@@ -247,7 +255,7 @@ int main(int argc, char **argv) {
         {"visit", [] {
             panel_scene("visit", nullptr, 1);
             pet_set_offset(-92);
-            pet_portrait_show(0, nullptr, 5, 332, 352, 0.62f, true);
+            pet_portrait_show(0, nullptr, look(genes::Species::cat, 2), 332, 352, 0.62f, true);
             ui::show_notice("В гости пришёл Пятныш", nullptr, true);
             pet_show(PetMood::love, 60000);
             run("visit", 40, [](int i) { pet_portrait_move(0, 332, 352 - static_cast<int>(std::fabs(std::sin(i / 4.0)) * 14)); });
@@ -258,7 +266,7 @@ int main(int argc, char **argv) {
         {"proposal", [] {
             lv_label_set_text(ui::proposal_text, "Пятныш зовёт Рыжика замуж");
             pet_set_visible(false);
-            pet_portrait_show(0, ui::proposal_panel, 5, 233, 340, 0.6f, true);
+            pet_portrait_show(0, ui::proposal_panel, look(genes::Species::cat, 2), 233, 340, 0.6f, true);
             panel_scene("proposal", ui::proposal_panel, 10);
             pet_portrait_hide(0);
             pet_set_visible(true);
@@ -266,8 +274,8 @@ int main(int argc, char **argv) {
         {"wedding", [] {
             lv_label_set_text(ui::wedding_text, "Рыжик и Пятныш теперь семья.\nСкоро у них будет щенок!");
             pet_set_visible(false);
-            pet_portrait_show(0, ui::wedding_panel, 6, 150, 322, 0.55f, true);
-            pet_portrait_show(1, ui::wedding_panel, 5, 316, 322, 0.55f, true);
+            pet_portrait_show(0, ui::wedding_panel, look(genes::Species::dog, 1), 150, 322, 0.55f, true);
+            pet_portrait_show(1, ui::wedding_panel, look(genes::Species::cat, 2), 316, 322, 0.55f, true);
             panel_scene("wedding", ui::wedding_panel, 1);
             run("wedding", 30, [](int i) {
                 pet_portrait_move(0, 150, 322 - static_cast<int>(std::fabs(std::sin(i / 4.0)) * 12));
@@ -348,18 +356,61 @@ int main(int argc, char **argv) {
             panel_scene("memorial", ui::memorial_panel, 10);
             pet_set_visible(true);
         }},
-        {"forms", [] {
-            static const char *const names[] = {"form-baby", "form-child", "form-teen-good", "form-teen-rough",
-                                                "form-golden", "form-spotty", "form-ginger", "form-choco",
-                                                "form-shaggy", "form-cupid", "form-senior"};
-            for (int form = 0; form < 11; ++form) {
-                pet_set_form(form == 10 ? 6 : form);
-                pet_set_age(form < 2 ? PetAge::young : form == 10 ? PetAge::old : PetAge::grown);
-                pet_show(form == 10 ? PetMood::sleepy : PetMood::idle, 60000);
-                run(names[form], 12, [](int) {});
+        {"species", [] {
+            static const char *const names[] = {"species-dog", "species-cat", "species-fox", "species-bunny",
+                                                "species-panda"};
+            for (int i = 0; i < genes::species_count; ++i) {
+                pet_set_look(look(static_cast<genes::Species>(i), 1));
+                mood_scene(names[i], PetMood::idle, 10);
             }
-            pet_set_form(6);
+            pet_set_look(look(genes::Species::dog, 1));
+        }},
+        {"stages", [] {
+            static const char *const names[] = {"stage-baby", "stage-child", "stage-teen", "stage-adult"};
+            static const uint16_t scales[] = {580, 700, 800, 900};
+            for (int i = 0; i < 4; ++i) {
+                PetLook l = look(genes::Species::fox, 1);
+                l.scale_milli = scales[i];
+                pet_set_look(l);
+                pet_set_age(i < 2 ? PetAge::young : PetAge::grown);
+                mood_scene(names[i], PetMood::happy, 10);
+            }
             pet_set_age(PetAge::grown);
+            pet_set_look(look(genes::Species::dog, 1));
+        }},
+        {"zoo", [] {
+            // Random pets of every species, to see colours, patterns and rarities.
+            uint32_t seed = 2024;
+            for (int i = 0; i < 20; ++i) {
+                const auto species = static_cast<genes::Species>(i % genes::species_count);
+                genes::Genes g = genes::random(species, seed, i >= 15 ? 240 : 60);
+                pet_set_look({genes::pack(g), 900, 0});
+                char name[16];
+                std::snprintf(name, sizeof(name), "zoo-%02d", i);
+                std::printf("%s: %s %s, %s, %s, %s\n", name, genes::breed_name(g), genes::color_name(g.base),
+                            genes::pattern_name(g.pattern), genes::eyes_name(g.eyes),
+                            genes::rarity_name(genes::rarity(g)));
+                mood_scene(name, PetMood::idle, 6);
+            }
+            pet_set_look(look(genes::Species::dog, 1));
+        }},
+        {"choose", [] { panel_scene("choose-species", ui::species_panel, 8); }},
+        {"name", [] {
+            lv_label_set_text(ui::name_label, "Бублик");
+            lv_label_set_text(ui::name_gender, "Мальчик");
+            panel_scene("name", ui::name_panel, 8);
+            lv_label_set_text(ui::letters_name, "Ко");
+            lv_label_set_text(ui::letters_letter, "т");
+            panel_scene("name-letters", ui::letters_panel, 8);
+        }},
+        {"passport", [] {
+            ui::PassportView view = {"Бублик", "Редкость: Редкий", 0x8FB8FF, 10,
+                                     {{"Порода", "Корги"}, {"Пол", "Мальчик"}, {"Окрас", "Мятный"},
+                                      {"Узор", "В носочках, Белый"}, {"Глаза", "Голубые"}, {"Характер", "Обжора"},
+                                      {"Звание", "Золотце"}, {"Трюки", "сидеть, лапу"},
+                                      {"Родители", "Пончик и Ириска"}, {"Поколение", "3, ошибок 1"}}};
+            ui::set_passport(view);
+            panel_scene("passport", ui::passport_panel, 8);
         }},
         {"poops", [] {
             pet_set_poops(3);
@@ -369,19 +420,19 @@ int main(int argc, char **argv) {
             pet_want(-1);
         }},
         {"naughty", [] {
-            pet_set_form(3);
+            pet_set_look(look(genes::Species::dog, 3));
             pet_want(static_cast<int>(icons::Icon::exclaim));
             mood_scene("naughty", PetMood::naughty, 30);
             pet_want(-1);
-            pet_set_form(6);
+            pet_set_look(look(genes::Species::dog, 1));
         }},
         {"baby-eating", [] {
-            pet_set_form(0);
+            pet_set_look({look(genes::Species::dog, 1).genes, 580, 0});
             pet_set_age(PetAge::young);
             pet_show(PetMood::eating, 60000);
             pet_prop(PetProp::bowl, 3000);
             run("baby-eating", 40, [](int) {});
-            pet_set_form(6);
+            pet_set_look(look(genes::Species::dog, 1));
             pet_set_age(PetAge::grown);
         }},
         {"lean", [] {
@@ -395,7 +446,8 @@ int main(int argc, char **argv) {
         // Every scene starts on the home screen.
         for (lv_obj_t *panel : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
                                 ui::update_panel, ui::welcome_panel, ui::care_panel, ui::memorial_panel,
-                                ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel})
+                                ui::status_panel, ui::games_panel, ui::shop_panel, ui::proposal_panel, ui::wedding_panel,
+                            ui::species_panel, ui::name_panel, ui::letters_panel, ui::passport_panel})
             lv_obj_set_hidden(panel, true);
         for (int i = 2; i < argc; ++i) wanted |= std::strcmp(argv[i], scene.name) == 0;
         if (!wanted) continue;

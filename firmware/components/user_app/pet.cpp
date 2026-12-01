@@ -8,6 +8,7 @@
 
 #include "bibi_fonts.h"
 #include "icons.h"
+#include "genes.h"
 #include "pet_art.h"
 
 namespace {
@@ -291,8 +292,12 @@ struct Pen {
     }
 };
 
+uint32_t eye_color_for(float cx);
+
 void draw_pill_eye(const Pen &pen, float cx, float cy, float w, float h, float gx, float gy, bool shine) {
-    pen.ellipse(cx, cy, w, h, eye_dark, LV_OPA_COVER, eye_deep);
+    const uint32_t color = eye_color_for(cx);
+    // Coloured eyes get a dark pupil-like bottom; brown ones stay as they were.
+    pen.ellipse(cx, cy, w, h, color, LV_OPA_COVER, color == eye_dark ? eye_deep : 0x120A10);
     if (!shine || h < 10) return;
     const float scale = w / 24.0f;
     pen.ellipse(cx - 4.5f * scale + gx * 0.4f, cy - h * 0.2f + gy * 0.3f, 9 * scale, 9 * scale, 0xFFFFFF);
@@ -822,65 +827,291 @@ size_t unpack(const uint8_t *src, size_t size, uint8_t *dst, size_t capacity) {
     return static_cast<size_t>(out - dst);
 }
 
-// Two sets of image descriptors: the new form is unpacked into the spare set
-// while LVGL still points at the shown one.
-struct Unpacked {
-    lv_image_dsc_t images[PET_LAYER_COUNT];
-    uint8_t *pixels[PET_LAYER_COUNT];
-};
-Unpacked unpacked[2];
-int shown_set = -1;
-int current_form = -1;
+// -------------------------------------------------------------- the look
+// The pieces of pet_art.c are painted in grey with colour regions. Here they
+// are coloured from the genes, patterned and scaled down for the stage, into
+// RGB565A8 images LVGL draws. Two sets: the new look is built into the spare
+// one while LVGL still shows the other.
 
-bool unpack_form(int form, Unpacked &set) {
-    const pet_art_form_t &art = pet_art_forms[form];
-    for (int i = 0; i < PET_LAYER_COUNT; ++i) {
-        const pet_art_layer_t &layer = art.layers[i];
-        std::free(set.pixels[i]);
-        set.pixels[i] = static_cast<uint8_t *>(std::malloc(layer.raw_size));
-        if (!set.pixels[i] || unpack(layer.packed, layer.packed_size, set.pixels[i], layer.raw_size) != layer.raw_size)
-            return false;
-        lv_image_dsc_t &image = set.images[i];
-        std::memset(&image, 0, sizeof(image));
-        image.header.magic = LV_IMAGE_HEADER_MAGIC;
-        image.header.cf = LV_COLOR_FORMAT_RGB565A8;
-        image.header.w = layer.w;
-        image.header.h = layer.h;
-        image.header.stride = layer.w * 2;
-        image.data_size = layer.raw_size;
-        image.data = set.pixels[i];
+enum Piece { piece_head, piece_ear_left, piece_ear_right, piece_body, piece_tail, piece_count };
+
+struct Built {
+    lv_image_dsc_t images[piece_count];
+    uint8_t *pixels[piece_count];
+    const pet_piece_t *pieces[piece_count];
+    float k;  // painted grown-up pixels to screen pixels
+};
+Built built[2];
+int shown_set = -1;
+PetLook current_look;
+bool have_look;
+uint32_t eye_colors[2] = {eye_dark, eye_dark};
+uint32_t eye_color_for(float cx) { return eye_colors[cx < 96 ? 0 : 1]; }
+
+// Grown-up size of each species relative to the dog.
+constexpr float species_size[genes::species_count] = {1.0f, 0.96f, 0.96f, 0.86f, 1.0f};
+
+struct Rgb { float r, g, b; };
+
+Rgb rgb(uint32_t c) {
+    return {static_cast<float>(c >> 16 & 0xFF), static_cast<float>(c >> 8 & 0xFF), static_cast<float>(c & 0xFF)};
+}
+
+Rgb hsv(float h, float s, float v) {
+    h = std::fmod(h, 360.0f) / 60.0f;
+    const int i = static_cast<int>(h);
+    const float f = h - i, p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+    float r = v, g = t, b = p;
+    switch (i) {
+        case 1: r = q; g = v; b = p; break;
+        case 2: r = p; g = v; b = t; break;
+        case 3: r = p; g = q; b = v; break;
+        case 4: r = t; g = p; b = v; break;
+        case 5: r = v; g = p; b = q; break;
+        default: break;
     }
+    return {r * 255, g * 255, b * 255};
+}
+
+uint32_t hash3(int x, int y, uint32_t seed) {
+    uint32_t h = static_cast<uint32_t>(x) * 0x8DA6B343u ^ static_cast<uint32_t>(y) * 0xD8163841u ^ seed * 0xCB1AB31Fu;
+    h ^= h >> 13;
+    h *= 0x5BD1E995u;
+    return h ^ (h >> 15);
+}
+
+struct Paint {
+    genes::Genes g;
+    Rgb base, mark, cream, pink, nose;
+    bool rainbow, starry, ghost, shine, shaggy;
+    uint32_t seed;
+};
+
+bool heart_at(float x, float y, float cx, float cy, float size) {
+    const float u = (x - cx) / size, v = -(y - cy) / size + 0.25f;
+    const float a = u * u + v * v - 1;
+    return a * a * a - u * u * v * v * v <= 0;
+}
+
+// Whether a fur pixel of a piece shows the pattern's marking colour.
+// x, y: position in the grown-up piece, w, h: its size.
+bool marked(const Paint &p, Piece piece, const pet_piece_t &src, float x, float y) {
+    using genes::Pattern;
+    const float w = src.w, h = src.h;
+    const bool head = piece == piece_head, body = piece == piece_body, tail = piece == piece_tail;
+    const bool ear = !head && !body && !tail;
+    switch (p.g.pattern) {
+        case Pattern::spots: {
+            constexpr int cell = 22;
+            const int cx = static_cast<int>(x) / cell, cy = static_cast<int>(y) / cell;
+            const uint32_t r = hash3(cx, cy, p.seed + piece * 7);
+            if (r % 3 == 0) return false;
+            const float dx = x - (cx * cell + 5 + r % 12), dy = y - (cy * cell + 5 + (r >> 5) % 12);
+            const float radius = 5.0f + (r >> 10) % 5;
+            return dx * dx + dy * dy < radius * radius;
+        }
+        case Pattern::socks:
+            if (body) return y > h * 0.78f;
+            if (tail) return std::hypot(x - src.pivot_x, y - src.pivot_y) > 0.62f * std::fmax(w, h);
+            if (ear) return src.front ? y > h * 0.62f : y < h * 0.32f;
+            return false;
+        case Pattern::mask:
+            if (head) return y < h * 0.36f && std::fabs(x - w * 0.5f) > w * 0.05f;
+            if (body) return y < h * 0.3f;
+            return true;
+        case Pattern::saddle: {
+            if (!body) return tail;
+            const float u = (x - w * 0.5f) / (w * 0.5f), v = (y - h * 0.12f) / (h * 0.36f);
+            return u * u + v * v < 1;
+        }
+        case Pattern::stripes:
+            if (head)
+                return y < h * 0.32f && std::fabs(x - w * 0.5f) < w * 0.28f &&
+                       static_cast<int>((x - w * 0.5f + 400) / 8) % 2 == 0;
+            if (body) return std::sin(y * 0.32f + std::sin(x * 0.08f) * 2.2f) > 0.45f && std::fabs(x - w * 0.5f) > w * 0.16f;
+            if (tail) return std::sin(std::hypot(x - src.pivot_x, y - src.pivot_y) * 0.42f) > 0.35f;
+            return false;
+        case Pattern::heart:
+            return body && heart_at(x, y, w * 0.5f, h * 0.40f, w * 0.15f);
+        default:
+            return false;
+    }
+}
+
+Rgb region_color(const Paint &p, int region, bool mark_here, float global_y, bool star) {
+    switch (region) {
+        case PET_REGION_CREAM: return mark_here && p.g.pattern == genes::Pattern::heart ? p.mark : p.cream;
+        case PET_REGION_PINK: return p.pink;
+        case PET_REGION_NOSE: return p.nose;
+        case PET_REGION_MARK: return p.mark;
+        default:
+            if (mark_here) return p.mark;
+            if (star) return {255, 250, 220};
+            if (p.rainbow) return hsv(30 + (global_y + 140) * 0.9f, 0.42f, 0.98f);
+            return p.base;
+    }
+}
+
+float sample(const uint8_t *plane, int w, int h, float x, float y) {
+    x = std::fmin(std::fmax(x, 0.0f), w - 1.0f);
+    y = std::fmin(std::fmax(y, 0.0f), h - 1.0f);
+    const int x0 = static_cast<int>(x), y0 = static_cast<int>(y);
+    const int x1 = x0 + 1 < w ? x0 + 1 : x0, y1 = y0 + 1 < h ? y0 + 1 : y0;
+    const float fx = x - x0, fy = y - y0;
+    const float top = plane[y0 * w + x0] + (plane[y0 * w + x1] - plane[y0 * w + x0]) * fx;
+    const float bottom = plane[y1 * w + x0] + (plane[y1 * w + x1] - plane[y1 * w + x0]) * fx;
+    return top + (bottom - top) * fy;
+}
+
+uint8_t channel(float base, float tone) {
+    const float v = tone < 1 ? base * (0.62f + 0.38f * tone) : base + (255 - base) * (tone - 1) * 0.45f;
+    return static_cast<uint8_t>(v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
+bool build_piece(const pet_piece_t &src, Piece piece, const Paint &paint, float k, bool mirror, lv_image_dsc_t &image,
+                 uint8_t *&pixels) {
+    const int w = src.w, h = src.h, n = w * h;
+    uint8_t *raw = static_cast<uint8_t *>(std::malloc(src.raw_size));
+    if (!raw) return false;
+    if (unpack(src.packed, src.packed_size, raw, src.raw_size) != src.raw_size) {
+        std::free(raw);
+        return false;
+    }
+    const uint8_t *alpha = raw, *tone = raw + n, *ids = raw + 2 * n, *mix = raw + 3 * n;
+    const int ow = LV_MAX(1, static_cast<int>(std::lround(w * k))), oh = LV_MAX(1, static_cast<int>(std::lround(h * k)));
+    std::free(pixels);
+    pixels = static_cast<uint8_t *>(std::malloc(static_cast<size_t>(ow) * oh * 3));
+    if (!pixels) {
+        std::free(raw);
+        return false;
+    }
+    auto *color = reinterpret_cast<uint16_t *>(pixels);
+    uint8_t *cover = pixels + ow * oh * 2;
+    const bool fur_noise = paint.g.coat != genes::Coat::smooth || paint.shaggy;
+    for (int oy = 0; oy < oh; ++oy) {
+        const float sy = (oy + 0.5f) / k - 0.5f;
+        for (int ox = 0; ox < ow; ++ox) {
+            const float sx = ((mirror ? ow - 1 - ox : ox) + 0.5f) / k - 0.5f;
+            const int nx = LV_CLAMP(0, static_cast<int>(std::lround(sx)), w - 1);
+            const int ny = LV_CLAMP(0, static_cast<int>(std::lround(sy)), h - 1);
+            const uint8_t regions = ids[ny * w + nx];
+            const int under = regions & 15, top = regions >> 4;
+            const float a = sample(alpha, w, h, sx, sy) / 255.0f;
+            float t = sample(tone, w, h, sx, sy) / 127.5f;
+            const float m = sample(mix, w, h, sx, sy) / 255.0f;
+            const bool fur = under == PET_REGION_FUR || top == PET_REGION_FUR;
+            const bool mark_here = (fur || top == PET_REGION_CREAM) && marked(paint, piece, src, sx, sy);
+            const bool star = paint.starry && fur && hash3(nx, ny, piece) % 89 == 0;
+            if (fur) {
+                // Coat texture on top of the painted grain.
+                switch (paint.g.coat) {
+                    case genes::Coat::curly: t += 0.16f * std::sin(sx * 0.7f) * std::sin(sy * 0.7f); break;
+                    case genes::Coat::fluffy: t += ((hash3(nx, ny / 2, 3) & 255) / 255.0f - 0.5f) * 0.1f; break;
+                    default: break;
+                }
+                if (paint.g.coat == genes::Coat::shaggy || paint.shaggy)
+                    t += ((hash3(nx, ny / 5, 9) & 255) / 255.0f - 0.5f) * 0.26f;
+                if (paint.shine) t *= 1.06f;
+            }
+            (void)fur_noise;
+            const float global_y = src.y + sy;
+            const Rgb below = region_color(paint, under, mark_here, global_y, star);
+            const Rgb above = region_color(paint, top, mark_here, global_y, star);
+            const float r = below.r + (above.r - below.r) * m, g = below.g + (above.g - below.g) * m,
+                        b = below.b + (above.b - below.b) * m;
+            const float tt = star ? 1.5f : t;
+            const uint8_t cr = channel(r, tt), cg = channel(g, tt), cb = channel(b, tt);
+            const int i = oy * ow + ox;
+            color[i] = static_cast<uint16_t>((cr >> 3) << 11 | (cg >> 2) << 5 | cb >> 3);
+            cover[i] = static_cast<uint8_t>(std::lround(a * (paint.ghost && fur ? 0.62f : 1.0f) * 255));
+        }
+    }
+    std::free(raw);
+    std::memset(&image, 0, sizeof(image));
+    image.header.magic = LV_IMAGE_HEADER_MAGIC;
+    image.header.cf = LV_COLOR_FORMAT_RGB565A8;
+    image.header.w = ow;
+    image.header.h = oh;
+    image.header.stride = ow * 2;
+    image.data_size = ow * oh * 3;
+    image.data = pixels;
     return true;
+}
+
+Paint paint_for(const PetLook &look) {
+    Paint p = {};
+    p.g = genes::unpack(look.genes);
+    if (look.flags & pet_look_cupid) {
+        p.g.pattern = genes::Pattern::heart;
+        p.g.marking = 13;
+    }
+    p.rainbow = p.g.base == genes::rainbow;
+    p.starry = p.g.base == genes::starry;
+    p.ghost = p.g.base == genes::ghost;
+    p.base = rgb(genes::color_rgb(p.g.base));
+    p.mark = rgb(genes::color_rgb(p.g.marking >= genes::rainbow ? 4 : p.g.marking));
+    p.cream = rgb(p.ghost ? 0xF4F8FF : 0xFFF1DE);
+    p.pink = rgb(0xF6A09E);
+    p.nose = rgb(0x34242C);
+    p.shine = look.flags & pet_look_shine;
+    p.shaggy = look.flags & pet_look_shaggy;
+    p.seed = look.genes;
+    return p;
+}
+
+bool build_look(const PetLook &look, float size, Built &set) {
+    if (!genes::valid(look.genes)) return false;
+    const Paint paint = paint_for(look);
+    const int species = static_cast<int>(paint.g.species);
+    set.k = look.scale_milli / static_cast<float>(PET_ADULT_SCALE_MILLI) * species_size[species] * size;
+    set.pieces[piece_head] = &pet_heads[species];
+    set.pieces[piece_body] = &pet_bodies[species];
+    set.pieces[piece_ear_left] = set.pieces[piece_ear_right] = &pet_ears[static_cast<int>(paint.g.ears)];
+    set.pieces[piece_tail] = &pet_tails[static_cast<int>(paint.g.tail)];
+    for (int i = 0; i < piece_count; ++i)
+        if (!build_piece(*set.pieces[i], static_cast<Piece>(i), paint, set.k, i == piece_ear_right, set.images[i],
+                         set.pixels[i]))
+            return false;
+    return true;
+}
+
+void free_look(Built &set) {
+    for (uint8_t *&pixels : set.pixels) {
+        std::free(pixels);
+        pixels = nullptr;
+    }
 }
 
 int scaled(float value) { return static_cast<int>(std::lround(value * k)); }
 
-// Places every layer for the current form. Paws stay on the same ground line,
-// so a small puppy sits lower on the screen with room above it.
-void layout(const Unpacked &set) {
-    const pet_art_layer_t *art = pet_art_forms[current_form].layers;
-    head_w = art[PET_LAYER_HEAD].w;
-    head_h = art[PET_LAYER_HEAD].h;
-    ear_w = art[PET_LAYER_EAR_LEFT].w;
+// Places every piece for the current look. Paws stay on the same ground line,
+// so a small pet sits lower on the screen with room above it.
+void layout(const Built &set) {
+    const pet_piece_t &ear = *set.pieces[piece_ear_left], &body_piece = *set.pieces[piece_body],
+                      &tail_piece = *set.pieces[piece_tail];
+    k = set.k;
+    head_w = set.images[piece_head].header.w;
+    head_h = set.images[piece_head].header.h;
+    ear_w = set.images[piece_ear_left].header.w;
     head_x0 = 233 - head_w / 2;
-    head_y0 = ground_y - scaled(135) - art[PET_LAYER_BODY].h;
-    ear_left_x = scaled(-7);
-    ear_right_x = scaled(121);
-    ear_y = scaled(-27);
-    ear_pivot_x = scaled(36);
-    ear_pivot_y = scaled(84);
-    body_x = head_x0 + scaled(8);
-    body_y = head_y0 + scaled(135);
-    body_pivot_x = scaled(88);
-    body_pivot_y = scaled(135);
-    tail_x = head_x0 + scaled(148);
-    tail_y = head_y0 + scaled(169);
-    tail_pivot_x = scaled(14);
-    tail_pivot_y = scaled(85);
+    head_y0 = ground_y - scaled(body_piece.y) - static_cast<int>(set.images[piece_body].header.h);
+    ear_left_x = scaled(ear.x);
+    ear_right_x = head_w - ear_left_x - ear_w;
+    ear_y = scaled(ear.y);
+    ear_pivot_x = scaled(ear.pivot_x);
+    ear_pivot_y = scaled(ear.pivot_y);
+    body_x = head_x0 + scaled(body_piece.x);
+    body_y = head_y0 + scaled(body_piece.y);
+    body_pivot_x = scaled(body_piece.pivot_x);
+    body_pivot_y = scaled(body_piece.pivot_y);
+    tail_x = head_x0 + scaled(tail_piece.x);
+    tail_y = head_y0 + scaled(tail_piece.y);
+    tail_pivot_x = scaled(tail_piece.pivot_x);
+    tail_pivot_y = scaled(tail_piece.pivot_y);
     pivot_x = scaled(tilt_pivot_x);
     pivot_y = scaled(tilt_pivot_y);
     group_pad_x = scaled(44) + 4;
-    group_pad_y = scaled(52) + 4;
+    group_pad_y = LV_MAX(scaled(52), -ear_y) + 4;  // tall ears need room above the head
     fx_x = head_x0 - 70;
     fx_y = LV_MAX(0, head_y0 - 72);
     fx_w = head_w + 140;
@@ -888,11 +1119,13 @@ void layout(const Unpacked &set) {
     want_cx = LV_MIN(head_x0 + head_w + 22, 360);
     want_cy = LV_MAX(70, head_y0 + 14);
 
-    lv_image_set_src(tail_image, &set.images[PET_LAYER_TAIL]);
-    lv_image_set_src(body_image, &set.images[PET_LAYER_BODY]);
-    lv_image_set_src(ear_images[0], &set.images[PET_LAYER_EAR_LEFT]);
-    lv_image_set_src(ear_images[1], &set.images[PET_LAYER_EAR_RIGHT]);
-    lv_image_set_src(head_image, &set.images[PET_LAYER_HEAD]);
+    lv_image_set_src(tail_image, &set.images[piece_tail]);
+    lv_image_set_src(body_image, &set.images[piece_body]);
+    lv_image_set_src(ear_images[0], &set.images[piece_ear_left]);
+    lv_image_set_src(ear_images[1], &set.images[piece_ear_right]);
+    lv_image_set_src(head_image, &set.images[piece_head]);
+    // Floppy ears hang over the head, the others stand behind it.
+    lv_obj_move_to_index(head_image, ear.front ? 0 : 2);
     lv_image_set_pivot(tail_image, tail_pivot_x, tail_pivot_y);
     lv_image_set_pivot(body_image, body_pivot_x, body_pivot_y);
     lv_image_set_pivot(ear_images[0], ear_pivot_x, ear_pivot_y);
@@ -915,28 +1148,28 @@ void layout(const Unpacked &set) {
 }
 
 // ------------------------------------------------------------- portraits
-// A still puppy in any form, for the partner's puppy on a visit and at the
-// wedding. Its own copy of the fur layers is freed when it hides.
+// A still pet with any look, for the partner's pet on a visit, the wedding and
+// the family tree. Its own pieces are freed when it hides.
+
+constexpr int portrait_slots = 3;
 
 struct Portrait {
     lv_obj_t *root;
-    lv_obj_t *images[PET_LAYER_COUNT];
+    lv_obj_t *images[piece_count];
     lv_obj_t *face;
-    Unpacked set;
-    int form = -1;
-    float k;         // head-local units to pixels
-    float size;      // relative to the main puppy
+    Built set;
     float margin_x;  // pixels left of the head origin (room for the left ear)
     int height;      // from the top of the ears to the paws
+    int head_w;
     bool love;
 };
-Portrait portraits[2];
+Portrait portraits[portrait_slots];
 
 void draw_portrait_face(lv_event_t *event) {
     auto *p = static_cast<Portrait *>(lv_event_get_user_data(event));
     lv_area_t area;
     lv_obj_get_coords(p->face, &area);
-    const Pen pen{lv_event_get_layer(event), static_cast<float>(area.x1), static_cast<float>(area.y1), 1, 0, p->k};
+    const Pen pen{lv_event_get_layer(event), static_cast<float>(area.x1), static_cast<float>(area.y1), 1, 0, p->set.k};
     for (int side = -1; side <= 1; side += 2) {
         pen.ellipse(96 + side * 63, 113, 30, 18, blush_pink, 110);
         if (p->love) pen.heart(96 + side * eye_x, eye_y, 30, heart_red);
@@ -949,55 +1182,54 @@ void draw_portrait_face(lv_event_t *event) {
     pen.arc(96 + 9, mouth_y - 2, 9, 3, 20, 180, line_dark);
 }
 
+bool same_look(const PetLook &a, const PetLook &b) {
+    return a.genes == b.genes && a.scale_milli == b.scale_milli && a.flags == b.flags;
+}
+
 }  // namespace
 
-void pet_portrait_show(int slot, lv_obj_t *parent, int form, int cx, int ground, float size, bool love) {
-    if (slot < 0 || slot > 1 || form < 0 || form >= PET_ART_FORM_COUNT) return;
+void pet_portrait_show(int slot, lv_obj_t *parent, const PetLook &look, int cx, int ground, float size, bool love) {
+    if (slot < 0 || slot >= portrait_slots) return;
     Portrait &p = portraits[slot];
-    if (p.form != form && !unpack_form(form, p.set)) return;
-    p.form = form;
+    if (!build_look(look, size, p.set)) return;
     p.love = love;
-    const pet_art_layer_t *art = pet_art_forms[form].layers;
-    const float fk = pet_art_forms[form].scale_milli / 1000.0f / design_scale;
-    p.k = fk * size;
-    p.size = size;
-    // Room left of and above the head for the ears.
-    p.margin_x = 30 * p.k;
-    const float margin_y = 40 * p.k;
     // Without a parent the portrait stands on the home screen, right above the
-    // puppy and below the overlay.
+    // pet and below the overlay.
     const bool home = !parent;
     if (home) parent = lv_obj_get_parent(root);
     if (!p.root) {
         p.root = plain(parent);
-        for (int i : {PET_LAYER_TAIL, PET_LAYER_BODY, PET_LAYER_EAR_LEFT, PET_LAYER_EAR_RIGHT, PET_LAYER_HEAD}) {
+        for (int i : {piece_tail, piece_body, piece_ear_left, piece_ear_right, piece_head})
             p.images[i] = picture(p.root, nullptr, 0, 0, 0, 0);
-        }
         p.face = plain(p.root);
         lv_obj_add_event_cb(p.face, draw_portrait_face, LV_EVENT_DRAW_MAIN, &p);
     } else if (lv_obj_get_parent(p.root) != parent) {
         lv_obj_set_parent(p.root, parent);
     }
-    // Head-local positions of the layers (as in layout()), scaled to the portrait.
-    auto at = [&](int layer, float x, float y) {
-        lv_image_set_src(p.images[layer], &p.set.images[layer]);
-        lv_image_set_pivot(p.images[layer], 0, 0);
-        lv_image_set_scale(p.images[layer], static_cast<uint32_t>(std::lround(256 * size)));
-        lv_obj_set_pos(p.images[layer], static_cast<int32_t>(std::lround(p.margin_x + x * p.k)),
-                       static_cast<int32_t>(std::lround(margin_y + y * p.k)));
-    };
-    at(PET_LAYER_TAIL, 148, 169);
-    at(PET_LAYER_BODY, 8, 135);
-    at(PET_LAYER_EAR_LEFT, -7, -27);
-    at(PET_LAYER_EAR_RIGHT, 121, -27);
-    at(PET_LAYER_HEAD, 0, 0);
+    const Built &set = p.set;
+    const float kk = set.k;
+    const pet_piece_t &ear = *set.pieces[piece_ear_left];
+    const int ear_w = set.images[piece_ear_left].header.w;
+    p.head_w = set.images[piece_head].header.w;
+    p.margin_x = std::fmax(0.0f, -ear.x * kk) + 4;
+    const float margin_y = std::fmax(0.0f, -ear.y * kk) + 4;
+    float right = p.head_w;
+    for (int i = 0; i < piece_count; ++i) {
+        const pet_piece_t &piece = *set.pieces[i];
+        float x = piece.x * kk, y = piece.y * kk;
+        if (i == piece_ear_right) x = p.head_w - ear.x * kk - ear_w;
+        if (i == piece_head) x = y = 0;
+        lv_image_set_src(p.images[i], &set.images[i]);
+        lv_obj_set_pos(p.images[i], static_cast<int32_t>(std::lround(p.margin_x + x)),
+                       static_cast<int32_t>(std::lround(margin_y + y)));
+        right = std::fmax(right, x + set.images[i].header.w);
+    }
+    lv_obj_move_to_index(p.images[piece_head], ear.front ? 2 : 4);
     lv_obj_set_pos(p.face, static_cast<int32_t>(std::lround(p.margin_x)), static_cast<int32_t>(std::lround(margin_y)));
-    lv_obj_set_size(p.face, static_cast<int32_t>(art[PET_LAYER_HEAD].w * size),
-                    static_cast<int32_t>(art[PET_LAYER_HEAD].h * size + 20 * p.k));
-    const float width = p.margin_x + 148 * p.k + art[PET_LAYER_TAIL].w * size + 4;
-    const float height = margin_y + 135 * p.k + art[PET_LAYER_BODY].h * size;
-    p.height = static_cast<int>(height);
-    lv_obj_set_size(p.root, static_cast<int32_t>(width), p.height);
+    lv_obj_set_size(p.face, p.head_w, static_cast<int32_t>(set.images[piece_head].header.h + 20 * kk));
+    const pet_piece_t &body_piece = *set.pieces[piece_body];
+    p.height = static_cast<int>(margin_y + body_piece.y * kk + set.images[piece_body].header.h);
+    lv_obj_set_size(p.root, static_cast<int32_t>(p.margin_x + right + 4), p.height);
     if (home) lv_obj_move_to_index(p.root, lv_obj_get_index(root) + 1);
     pet_portrait_move(slot, cx, ground);
     lv_obj_set_hidden(p.root, false);
@@ -1005,23 +1237,19 @@ void pet_portrait_show(int slot, lv_obj_t *parent, int form, int cx, int ground,
 }
 
 void pet_portrait_move(int slot, int cx, int ground) {
-    if (slot < 0 || slot > 1 || !portraits[slot].root) return;
+    if (slot < 0 || slot >= portrait_slots || !portraits[slot].root) return;
     Portrait &p = portraits[slot];
-    const float head_w = pet_art_forms[p.form].layers[PET_LAYER_HEAD].w * p.size;
-    lv_obj_set_pos(p.root, cx - static_cast<int>(std::lround(p.margin_x + head_w / 2)),
-                   ground - p.height);
+    lv_obj_set_pos(p.root, cx - static_cast<int>(std::lround(p.margin_x + p.head_w / 2.0f)), ground - p.height);
 }
 
 void pet_portrait_hide(int slot) {
-    if (slot < 0 || slot > 1) return;
+    if (slot < 0 || slot >= portrait_slots) return;
     Portrait &p = portraits[slot];
-    if (p.root) lv_obj_set_hidden(p.root, true);
-    for (int i = 0; i < PET_LAYER_COUNT; ++i) {
-        if (p.images[i]) lv_image_set_src(p.images[i], nullptr);
-        std::free(p.set.pixels[i]);
-        p.set.pixels[i] = nullptr;
+    if (p.root) {
+        lv_obj_set_hidden(p.root, true);
+        for (lv_obj_t *image : p.images) lv_image_set_src(image, nullptr);
     }
-    p.form = -1;
+    free_look(p.set);
 }
 
 void pet_set_wear(int item) {
@@ -1034,14 +1262,18 @@ void pet_set_offset(int dx) {
     if (root) lv_obj_align(root, LV_ALIGN_CENTER, dx, 0);
 }
 
-void pet_set_form(int form) {
-    if (!root || form < 0 || form >= PET_ART_FORM_COUNT || form == current_form) return;
+void pet_set_look(const PetLook &look) {
+    if (!root || (have_look && same_look(look, current_look))) return;
     const int spare = shown_set == 0 ? 1 : 0;
-    if (!unpack_form(form, unpacked[spare])) return;  // keep the old look when memory is short
-    current_form = form;
-    k = pet_art_forms[form].scale_milli / 1000.0f / design_scale;
-    layout(unpacked[spare]);
+    if (!build_look(look, 1.0f, built[spare])) return;  // keep the old look when memory is short
+    current_look = look;
+    have_look = true;
+    const genes::Genes g = genes::unpack(look.genes);
+    eye_colors[0] = genes::eye_rgb(g.eyes, -1);
+    eye_colors[1] = genes::eye_rgb(g.eyes, 1);
+    layout(built[spare]);
     shown_set = spare;
+    lv_obj_invalidate(face);
 }
 
 void pet_set_age(PetAge age) {
@@ -1090,7 +1322,7 @@ void pet_init(lv_obj_t *parent) {
     lv_obj_set_hidden(egg_layer, true);
     ears[0].x = ears[1].x = styles[0].ear_left;
     tail_amp = styles[0].tail_amp;
-    pet_set_form(6);  // the ginger adult until the app says otherwise
+    pet_set_look({genes::pack({}), PET_ADULT_SCALE_MILLI, 0});  // a ginger dog until the app says otherwise
 }
 
 void pet_set_visible(bool shown) {

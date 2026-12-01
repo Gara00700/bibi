@@ -425,27 +425,41 @@ class Handler(BaseHTTPRequestHandler):
                 self.error(404, "not_found")
 
     def pet_post(self, code, couple_id, parts):
-        """pet/me/<phase>/<stage>/<form>/<generation>, pet/visit/<form>,
-        pet/propose/<form>, pet/answer/yes/<form>, pet/answer/no, pet/act/<care>/<time>,
-        pet/seen/<event>."""
+        """pet/me/<phase>/<stage>/<form>/<generation>[/<genes>[/<hex name>]], pet/visit/<genes>,
+        pet/propose/<genes>, pet/answer/yes/<genes>, pet/answer/no, pet/act/<care>/<time>,
+        pet/seen/<event>, pet/name/<hex name> (the shared pet)."""
         name, args = parts[0], parts[1:]
+        text = None
+        if name in ("me", "name") and args and not SMALL.fullmatch(args[-1]) and (name == "name" or len(args) == 6):
+            text = pets.decode_name(args[-1])
+            args = args[:-1]
+            if text is None:
+                self.error(400, "invalid_name")
+                return
         if not all(SMALL.fullmatch(arg) for arg in args if not (name == "answer" and arg == args[0])):
             self.error(400, "invalid_pet")
             return
         numbers = [int(arg) for arg in args if arg.isdecimal()]
         form_ok = lambda form: 0 <= form < pets.FORMS
+        genes_ok = lambda genes: 0 <= genes < pets.GENES_LIMIT
         reply = None
         with ACCOUNTS.connect() as db:
-            if name == "me" and len(args) == 4 and numbers[0] <= 2 and numbers[1] <= 4 and form_ok(numbers[2]):
-                pets.report(db, code, *numbers)
+            if (name == "me" and len(args) in (4, 5) and numbers[0] <= 2 and numbers[1] <= 4 and form_ok(numbers[2])
+                    and (len(args) == 4 or genes_ok(numbers[4]))):
+                pets.report(db, code, *numbers, **({"name": text} if text is not None else {}))
                 reply = "OK\n"
-            elif name == "visit" and len(args) == 1 and form_ok(numbers[0]):
+            elif name == "name" and not args and text is not None:
+                reply = "OK\n" if pets.rename_family(db, couple_id, text) else None
+                if reply is None:
+                    self.error(409, "no_family")
+                    return
+            elif name == "visit" and len(args) == 1 and genes_ok(numbers[0]):
                 reply = pets.visit(db, couple_id, code, numbers[0])
-            elif name == "propose" and len(args) == 1 and form_ok(numbers[0]):
+            elif name == "propose" and len(args) == 1 and genes_ok(numbers[0]):
                 reply = pets.propose(db, couple_id, code, numbers[0])
             elif name == "answer" and args == ["no"]:
                 reply = pets.answer(db, couple_id, code, False, 0)
-            elif name == "answer" and len(args) == 2 and args[0] == "yes" and form_ok(numbers[0]):
+            elif name == "answer" and len(args) == 2 and args[0] == "yes" and genes_ok(numbers[0]):
                 reply = pets.answer(db, couple_id, code, True, numbers[0])
             elif name == "act" and len(args) == 2 and numbers[0] < pets.CARE_KINDS:
                 reply = pets.act(db, couple_id, code, numbers[0], numbers[1])

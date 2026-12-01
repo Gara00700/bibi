@@ -14,7 +14,9 @@ import time
 LOVE_FULL = 4               # hearts needed to propose
 VISIT_EVERY = 3 * 3600      # a visit counts for love once per three hours per keychain
 PROPOSAL_TTL = 24 * 3600
-CARE_KINDS = 17             # tama::Care values 0..16
+CARE_KINDS = 22             # tama::Care values 0..21
+GENES_LIMIT = 1 << 27       # genes::pack fits in 27 bits
+NAME_BYTES = 24             # UTF-8 bytes of a pet name
 ADULT = 3                   # tama::Stage::adult
 ALIVE = 1                   # tama::Phase::alive
 FORMS = 10                  # tama::form_count
@@ -48,6 +50,15 @@ def initialize(db):
         );
         CREATE INDEX IF NOT EXISTS pet_events_by_device ON pet_events(device, id);
     """)
+    # Added with genes and names.
+    for table, column, kind in (("pet_profiles", "genes", "INTEGER NOT NULL DEFAULT 0"),
+                                ("pet_profiles", "name", "TEXT NOT NULL DEFAULT ''"),
+                                ("pet_couples", "proposer_name", "TEXT NOT NULL DEFAULT ''"),
+                                ("pet_families", "name", "TEXT NOT NULL DEFAULT ''"),
+                                ("pet_families", "mother_name", "TEXT NOT NULL DEFAULT ''"),
+                                ("pet_families", "father_name", "TEXT NOT NULL DEFAULT ''")):
+        if column not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
 def _couple(db, couple_id):
@@ -73,25 +84,51 @@ def _adult(profile):
     return profile is not None and profile["phase"] == ALIVE and profile["stage"] == ADULT
 
 
-def report(db, code, phase, stage, form, generation):
-    db.execute("""INSERT INTO pet_profiles VALUES (?,?,?,?,?,?)
+def decode_name(text):
+    """A pet name sent as hex of its UTF-8 bytes; None when it is not one."""
+    try:
+        name = bytes.fromhex(text).decode("utf-8")
+    except ValueError:
+        return None
+    if len(name.encode()) > NAME_BYTES or any(ch < " " for ch in name):
+        return None
+    return name
+
+
+def report(db, code, phase, stage, form, generation, genes=0, name=""):
+    db.execute("""INSERT INTO pet_profiles(device,phase,stage,form,generation,updated,genes,name)
+                  VALUES (?,?,?,?,?,?,?,?)
                   ON CONFLICT(device) DO UPDATE SET phase=excluded.phase, stage=excluded.stage,
-                  form=excluded.form, generation=excluded.generation, updated=excluded.updated""",
-               (code, phase, stage, form, generation, int(time.time())))
+                  form=excluded.form, generation=excluded.generation, updated=excluded.updated,
+                  genes=excluded.genes, name=excluded.name""",
+               (code, phase, stage, form, generation, int(time.time()), genes, name))
+
+
+def rename_family(db, couple_id, name):
+    row = _couple(db, couple_id)
+    if not row["family"]:
+        return False
+    db.execute("UPDATE pet_families SET name=? WHERE id=?", (name, row["family"]))
+    return True
 
 
 def status_line(db, couple_id, code):
-    """PET <love> <partner phase> <partner stage> <partner form> <family> <actions>
-    <event id> <event kind> <event arg>; -1 for an unknown partner puppy."""
+    """PET <love> <partner phase> <partner stage> <partner form> <partner genes> <family>
+    <actions> <event id> <event kind> <event arg>; -1 for an unknown partner pet.
+    A second line PARTNER <hex name> follows when the partner's pet has a name."""
     row = _couple(db, couple_id)
     partner = next((p for p in map(lambda c: _profile(db, c), _partners(db, couple_id, code)) if p), None)
-    phase, stage, form = (partner["phase"], partner["stage"], partner["form"]) if partner else (-1, -1, -1)
+    phase, stage, form, genes = ((partner["phase"], partner["stage"], partner["form"], partner["genes"])
+                                 if partner else (-1, -1, -1, 0))
     family = row["family"] or 0
     actions = db.execute("SELECT COALESCE(MAX(n),0) FROM pet_actions WHERE family=?", (family,)).fetchone()[0]
     pending = db.execute("SELECT id,kind,arg FROM pet_events WHERE device=? ORDER BY id LIMIT 1",
                          (code,)).fetchone()
     event = f'{pending["id"]} {pending["kind"]} {pending["arg"]}' if pending else "0 none 0"
-    return f"PET {row['love']} {phase} {stage} {form} {family} {actions} {event}\n"
+    line = f"PET {row['love']} {phase} {stage} {form} {genes} {family} {actions} {event}\n"
+    if partner and partner["name"]:
+        line += f"PARTNER {partner['name'].encode().hex()}\n"
+    return line
 
 
 def seen(db, code, event_id):
@@ -131,7 +168,7 @@ def propose(db, couple_id, code, form):
     if not any(_adult(_profile(db, partner)) for partner in partners):
         return "NO partner_young\n"
     db.execute("UPDATE pet_couples SET proposer=?, proposed_at=?, proposer_form=? WHERE couple_id=?",
-               (code, int(time.time()), form, couple_id))
+               (code, int(time.time()), form, couple_id))  # form: the proposer's genes
     _notify(db, partners, "proposal", form)
     return "OK\n"
 
@@ -154,8 +191,10 @@ def answer(db, couple_id, code, yes, form):
     started = int(time.time()) // 60 * 60
     seed = secrets.randbelow(0xFFFFFFFE) + 1
     family = db.execute(
-        "INSERT INTO pet_families(couple_id,started,seed,generation,mother,father) VALUES (?,?,?,?,?,?)",
-        (couple_id, started, seed, min(generation, 255), row["proposer_form"], form)).lastrowid
+        """INSERT INTO pet_families(couple_id,started,seed,generation,mother,father,mother_name,father_name)
+           VALUES (?,?,?,?,?,?,?,?)""",
+        (couple_id, started, seed, min(generation, 255), row["proposer_form"], form,
+         theirs["name"] if theirs else "", mine["name"])).lastrowid
     db.execute("UPDATE pet_couples SET family=? WHERE couple_id=?", (family, couple_id))
     _notify(db, [proposer, code], "wedding", family)
     return f"FAMILY {family}\n"
@@ -180,7 +219,9 @@ def family_lines(db, couple_id, after):
     if not row["family"]:
         return None
     f = db.execute("SELECT * FROM pet_families WHERE id=?", (row["family"],)).fetchone()
-    lines = [f"FAMILY {f['id']} {f['started']} {f['seed']} {f['generation']} {f['mother']} {f['father']}\n"]
+    hexed = lambda text: text.encode().hex() or "-"
+    lines = [f"FAMILY {f['id']} {f['started']} {f['seed']} {f['generation']} {f['mother']} {f['father']}\n",
+             f"NAMES {hexed(f['name'])} {hexed(f['mother_name'])} {hexed(f['father_name'])}\n"]
     for action in db.execute("SELECT n,at,care FROM pet_actions WHERE family=? AND n>? ORDER BY n LIMIT ?",
                              (f["id"], after, ACTIONS_PER_PAGE)):
         lines.append(f"{action['n']} {action['at']} {action['care']}\n")

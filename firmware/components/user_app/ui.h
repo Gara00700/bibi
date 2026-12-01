@@ -87,7 +87,29 @@ enum class Action : intptr_t {
     proposal_yes,    // the partner's puppy proposes
     proposal_no,
     wedding_close,
+    name_gender,     // the name screen: boy or girl
+    name_next,       // another suggestion
+    name_edit,       // spell a name of your own
+    name_done,
+    letter_prev,     // the letter screen
+    letter_next,
+    letter_erase,
+    letter_add,
+    passport_close,
     care_first,      // care_first + CareButton: a care button
+};
+
+// The species screen: genes::Species as int.
+constexpr intptr_t species_base = 1000;
+constexpr Action species_action(int species) { return static_cast<Action>(species_base + species); }
+
+// The pet's passport: rows of a name and a value.
+struct PassportView {
+    const char *name;
+    const char *rarity;     // "Редкий окрас"
+    uint32_t rarity_color;
+    int count;
+    const char *rows[10][2];
 };
 
 constexpr Action care_action(CareButton button) {
@@ -125,6 +147,14 @@ extern lv_obj_t *proposal_text;
 extern lv_obj_t *wedding_panel;
 extern lv_obj_t *wedding_title;
 extern lv_obj_t *wedding_text;
+extern lv_obj_t *species_panel;
+extern lv_obj_t *name_panel;
+extern lv_obj_t *name_label;      // the name being chosen
+extern lv_obj_t *name_gender;     // caption of the gender button
+extern lv_obj_t *letters_panel;
+extern lv_obj_t *letters_name;
+extern lv_obj_t *letters_letter;
+extern lv_obj_t *passport_panel;
 extern lv_obj_t *memorial_panel;
 extern lv_obj_t *memorial_title;
 extern lv_obj_t *memorial_text;
@@ -178,6 +208,7 @@ void set_needs(const int levels[5]);
 void set_care(const CareView &view);
 void set_status(const StatusView &view);
 void set_shop(const ShopView &view);
+void set_passport(const PassportView &view);
 // Restyles the settings rows after the list scrolled: the row in the middle
 // is bright, the others fade towards the edge of the round screen.
 void refresh_settings_rows();
