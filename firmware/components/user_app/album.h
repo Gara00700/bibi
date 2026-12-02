@@ -8,7 +8,7 @@
 
 namespace album {
 
-constexpr int breed_count = 11;  // ten dog breeds and the hybrid
+constexpr int breed_count = 13;  // twelve dog breeds and the hybrid; new ones go at the end
 const char *breed(int index);
 // The breed of a dog or a hybrid; -1 for other species.
 int breed_index(const genes::Genes &g);

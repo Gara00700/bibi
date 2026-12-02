@@ -841,6 +841,7 @@ struct Built {
     uint8_t *pixels[piece_count];
     const pet_piece_t *pieces[piece_count];
     float k;  // painted grown-up pixels to screen pixels
+    float tail_dx, tail_dy;  // grown-up pixels the tail moves for a long body
 };
 Built built[2];
 int shown_set = -1;
@@ -1066,7 +1067,11 @@ bool build_look(const PetLook &look, float size, Built &set) {
     const int species = static_cast<int>(paint.g.species);
     set.k = look.scale_milli / static_cast<float>(PET_ADULT_SCALE_MILLI) * species_size[species] * size;
     set.pieces[piece_head] = &pet_heads[species];
-    set.pieces[piece_body] = &pet_bodies[species];
+    set.pieces[piece_body] = &pet_bodies[paint.g.long_body ? PET_LONG_BODY : species];
+    // Tails are placed for the usual body; a dachshund's is lower and wider.
+    const pet_piece_t &usual = pet_bodies[species], &body = *set.pieces[piece_body];
+    set.tail_dx = (static_cast<float>(body.w) - usual.w) / 2;
+    set.tail_dy = static_cast<float>(body.y + body.h) - (usual.y + usual.h);
     set.pieces[piece_ear_left] = set.pieces[piece_ear_right] = &pet_ears[static_cast<int>(paint.g.ears)];
     set.pieces[piece_tail] = &pet_tails[static_cast<int>(paint.g.tail)];
     for (int i = 0; i < piece_count; ++i)
@@ -1105,8 +1110,8 @@ void layout(const Built &set) {
     body_y = head_y0 + scaled(body_piece.y);
     body_pivot_x = scaled(body_piece.pivot_x);
     body_pivot_y = scaled(body_piece.pivot_y);
-    tail_x = head_x0 + scaled(tail_piece.x);
-    tail_y = head_y0 + scaled(tail_piece.y);
+    tail_x = head_x0 + scaled(tail_piece.x + set.tail_dx);
+    tail_y = head_y0 + scaled(tail_piece.y + set.tail_dy);
     tail_pivot_x = scaled(tail_piece.pivot_x);
     tail_pivot_y = scaled(tail_piece.pivot_y);
     pivot_x = scaled(tilt_pivot_x);
@@ -1152,7 +1157,7 @@ void layout(const Built &set) {
 // A still pet with any look, for the partner's pet on a visit, the wedding and
 // the family tree. Its own pieces are freed when it hides.
 
-constexpr int portrait_slots = 3;
+constexpr int portrait_slots = 7;  // 0-2: visits, games and the tree; 3-6: grandparents
 
 struct Portrait {
     lv_obj_t *root;
@@ -1218,6 +1223,10 @@ void pet_portrait_show(int slot, lv_obj_t *parent, const PetLook &look, int cx, 
     for (int i = 0; i < piece_count; ++i) {
         const pet_piece_t &piece = *set.pieces[i];
         float x = piece.x * kk, y = piece.y * kk;
+        if (i == piece_tail) {
+            x += set.tail_dx * kk;
+            y += set.tail_dy * kk;
+        }
         if (i == piece_ear_right) x = p.head_w - ear.x * kk - ear_w;
         if (i == piece_head) x = y = 0;
         lv_image_set_src(p.images[i], &set.images[i]);

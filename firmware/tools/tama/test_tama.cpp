@@ -2,6 +2,7 @@
 // couple's shared puppy (family.cpp) in components/user_app.
 //
 //   python3 firmware/tools/tama/run_tests.py
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -246,9 +247,9 @@ static void shop_food() {
 }
 
 static const uint32_t mom = genes::pack({genes::Species::cat, genes::Ears::cat, genes::Tail::cat,
-                                          genes::Coat::smooth, 5, 4, genes::Pattern::stripes, genes::Eyes::green});
+                                          genes::Coat::smooth, 5, 4, genes::Pattern::stripes, genes::Eyes::green, false});
 static const uint32_t dad = genes::pack({genes::Species::dog, genes::Ears::dog_floppy, genes::Tail::dog_short,
-                                          genes::Coat::fluffy, 0, 3, genes::Pattern::socks, genes::Eyes::brown});
+                                          genes::Coat::fluffy, 0, 3, genes::Pattern::socks, genes::Eyes::brown, false});
 
 static State family_puppy(uint32_t seed = 77) {
     State s = family_egg(t0, 2, seed, mom, dad);
@@ -300,6 +301,43 @@ static void shared_pet_takes_after_its_parents() {
     CHECK(best.phase == Phase::egg && best.shared && best.generation == 3 && best.parent_genes[1] == dad);
 }
 
+static void dachshunds() {
+    using namespace genes;
+    uint32_t seed = 4242;
+    int long_dogs = 0;
+    for (int i = 0; i < 1000; ++i) {
+        const Genes g = random(Species::dog, seed);
+        long_dogs += g.long_body;
+        CHECK(unpack(pack(g)).long_body == g.long_body && valid(pack(g)));
+        if (g.long_body && g.ears != Ears::dog_floppy) CHECK(std::strcmp(breed_name(g), "Такса") == 0);
+    }
+    CHECK(long_dogs > 50 && long_dogs < 160);   // about one dog in ten
+    CHECK(random(Species::cat, seed).long_body == false);
+    Genes cat = random(Species::cat, seed);
+    cat.long_body = true;
+    CHECK(!valid(pack(cat)));                    // only dogs have it
+    CHECK(!valid(1u << 28));
+    // Two dachshunds have dachshund pups; a cat pup never gets the long body.
+    Genes mom = random(Species::dog, seed), dad = random(Species::dog, seed);
+    mom.long_body = dad.long_body = true;
+    for (int i = 0; i < 50; ++i) {
+        const Genes pup = inherit(mom, dad, seed);
+        CHECK(pup.long_body == (pup.species == Species::dog));
+    }
+    album::Album a = album::empty();
+    Genes taksa = random(Species::dog, seed);
+    taksa.long_body = true;
+    taksa.ears = Ears::dog_floppy;
+    taksa.tail = Tail::dog_short;
+    CHECK(album::breed_index(taksa) == 12 && album::discover(a, pack(taksa)) > 0);
+    Genes dalmatian = taksa;
+    dalmatian.long_body = false;
+    dalmatian.base = 3;
+    dalmatian.pattern = Pattern::spots;
+    dalmatian.coat = Coat::smooth;
+    CHECK(album::breed_index(dalmatian) == 11);
+}
+
 static void genes_and_rarity() {
     using namespace genes;
     uint32_t seed = 99;
@@ -323,7 +361,7 @@ static void genes_and_rarity() {
     }
     CHECK(hybrid);  // a cat with dog ears, or the other way round
     CHECK(!valid(1u << 30) && !valid(7));
-    const Genes shiba = {Species::dog, Ears::dog_pointy, Tail::dog_curl, Coat::smooth, 0, 3, Pattern::solid, Eyes::brown};
+    const Genes shiba = {Species::dog, Ears::dog_pointy, Tail::dog_curl, Coat::smooth, 0, 3, Pattern::solid, Eyes::brown, false};
     CHECK(std::string(breed_name(shiba)) == "Сиба-ину" && rarity(shiba) == Rarity::common);
     Genes star = shiba;
     star.base = starry;
@@ -387,6 +425,13 @@ static void special_eggs() {
     CHECK(!special_egg(s, 5, false));
     State shared = family_egg(t0, 2, 7, s.genes, s.genes);
     CHECK(!special_egg(shared, 5, false));
+    // A shared egg takes the care action instead: the same on both keychains.
+    State other = shared;
+    CHECK(care(shared, Care::heart_egg, t0 + 10) == Result::done);
+    CHECK(care(other, Care::heart_egg, t0 + 10) == Result::done && other.genes == shared.genes);
+    CHECK(looks(shared).pattern == genes::Pattern::heart && genes::rarity(looks(shared)) >= genes::Rarity::rare);
+    CHECK(looks(shared).species == genes::Species::bunny);   // both parents are bunnies
+    CHECK(care(s, Care::rare_egg, t0 + 10) == Result::unavailable);   // hatched already
 }
 
 // The care of two keepers over three days, as the server would list it.
@@ -455,7 +500,8 @@ static void server_lines_are_parsed() {
     CHECK(!family::parse_header("FAMILY 3 1780000000 123456 2 6 5 x\n", header));
     family::Action action;
     CHECK(family::parse_action("17 1780000060 9\n", action) && action.n == 17 && action.care == Care::game_won);
-    CHECK(!family::parse_action("17 1780000060 22\n", action));
+    CHECK(family::parse_action("17 1780000060 23\n", action) && action.care == Care::heart_egg);
+    CHECK(!family::parse_action("17 1780000060 24\n", action));
     CHECK(!family::parse_action("0 1780000060 1\n", action));
 }
 
@@ -511,7 +557,7 @@ static void shop_and_coins() {
 
 static void album_collects_finds_and_history() {
     album::Album a = album::empty();
-    CHECK(album::valid(a) && album::progress(a).found == 0 && album::progress(a).total == 49);
+    CHECK(album::valid(a) && album::progress(a).found == 0 && album::progress(a).total == 51);
     CHECK(album::discover(a, mom) >= 4);   // a striped grey cat with green eyes
     CHECK(album::discover(a, mom) == 0);   // nothing new the second time
     const int before = album::progress(a).found;
@@ -567,6 +613,7 @@ int main() {
     shop_food();
     shared_pet_takes_after_its_parents();
     genes_and_rarity();
+    dachshunds();
     species_personality_and_tricks();
     special_eggs();
     both_keychains_show_the_same_shared_puppy();

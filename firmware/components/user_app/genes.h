@@ -1,7 +1,7 @@
 #pragma once
 // Looks of a pet: species, ears, tail, coat, colours, pattern and eyes.
 //
-// Genes are packed into 32 bits so they fit in the pet state, the server's
+// Genes are packed into 28 bits (32 with room to spare) so they fit in the pet state, the server's
 // profile and the family header. A first egg gets random genes of the chosen
 // species; a couple's egg takes each gene from the mother or the father, with
 // a small chance of a mutation. Every gene has a rarity, and the pet's rarity
@@ -50,6 +50,7 @@ struct Genes {
     uint8_t marking;  // colour of the pattern (and of panda patches, fox socks)
     Pattern pattern;
     Eyes eyes;
+    bool long_body;   // a dachshund's long, low body (dogs only); bit 27
 };
 
 uint32_t pack(const Genes &g);

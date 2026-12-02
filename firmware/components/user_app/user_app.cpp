@@ -1088,11 +1088,8 @@ static void show_pet_panel(lv_obj_t *panel) {
     passport_open = panel == ui::passport_panel;
     album_open = panel == ui::album_panel;
     tree_open = panel == ui::tree_panel;
-    if (!tree_open) {
-        pet_portrait_hide(0);
-        pet_portrait_hide(1);
-        pet_portrait_hide(2);
-    }
+    if (!tree_open)
+        for (int slot = 0; slot < 7; ++slot) pet_portrait_hide(slot);
     if (panel) lv_obj_move_foreground(panel);
     last_activity = lv_tick_get();
     tracking_touch = false;
@@ -1226,18 +1223,81 @@ static void guess_tick(lv_timer_t *) {
     else start_guess_round();
 }
 
-static void start_catch() {
-    close_care();
+// "Ловля" together: the state of the live game with the partner's keychain.
+static struct {
+    bool together;       // this game has the partner's bones too
+    bool over;           // this keychain's game ended
+    int caught;          // its final score
+    int partner;         // the partner's last known score, -1 unknown
+} duel_state = {false, false, 0, -1};
+
+static void play_catch(uint32_t seed) {
+    duel_state.together = seed != 0;
+    duel_state.over = false;
+    duel_state.partner = seed ? 0 : -1;
     catch_game_start([](int caught, int dropped) {
-        char text[64];
+        duel_state.over = true;
+        duel_state.caught = caught;
+        char text[72];
         // Most of the bones, and at least eight of them.
         const bool won = caught >= 8 && caught * 10 >= (caught + dropped) * 6;
         const int coins = shop::catch_coins(caught, won);
-        std::snprintf(text, sizeof(text), won ? "Поймал %d! +%d монет" : "Поймал %d, +%d монет", caught, coins);
+        if (duel_state.together && duel_state.partner >= 0)
+            std::snprintf(text, sizeof(text), "Вместе %d + %d! +%d монет", caught, duel_state.partner, coins);
+        else
+            std::snprintf(text, sizeof(text), won ? "Поймал %d! +%d монет" : "Поймал %d, +%d монет", caught, coins);
         game_result(won, coins, text);
-        if (partner_genes) pet_link_request(PetRequest::score, static_cast<uint32_t>(caught));
-    }, [] { start_bibi_sound(SOUND_POINT); });
+        if (partner_genes || partner_form >= 0) pet_link_request(PetRequest::score, static_cast<uint32_t>(caught));
+    }, [] { start_bibi_sound(SOUND_POINT); }, seed);
+}
+
+// Leaves the game, and the partner's keychain if it was waiting for it.
+static void stop_catch() {
+    catch_game_stop();
+    if (!duel_state.over) pet_link_duel_stop();
+}
+
+static void start_catch() {
+    close_care();
     set_brightness(255);
+    duel_state = {false, false, 0, -1};
+    if (!partner_genes && partner_form < 0) {
+        play_catch(0);
+        return;
+    }
+    // With a partner: wait for the other keychain first; a tap plays alone.
+    catch_game_wait([] {
+        pet_link_duel_stop();
+        play_catch(0);
+    });
+    pet_link_duel_start();
+}
+
+void bibi_duel_go(uint32_t seed, uint32_t delay_ms) {
+    if (!catch_game_waiting()) return;
+    start_bibi_sound(SOUND_HAPPY);
+    static uint32_t shared_seed;
+    shared_seed = seed ? seed : 1;
+    lv_timer_t *later = lv_timer_create([](lv_timer_t *) {
+        if (catch_game_waiting()) play_catch(shared_seed);
+    }, LV_MAX(1u, delay_ms), nullptr);
+    lv_timer_set_repeat_count(later, 1);
+}
+
+void bibi_duel_alone() {
+    if (!catch_game_waiting()) return;
+    say("Половинка не пришла. Играем одни");
+    play_catch(0);
+}
+
+int bibi_duel_score(bool &done) {
+    done = duel_state.over || !catch_game_running();
+    return duel_state.over ? duel_state.caught : catch_game_caught();
+}
+
+void bibi_duel_partner(int caught, bool done) {
+    duel_state.partner = caught;
+    if (catch_game_running() && !catch_game_waiting()) catch_game_partner(caught, done);
 }
 
 static void open_games() {
@@ -1317,8 +1377,8 @@ static void refresh_shop() {
             const int count = wallet.stock[shop_page];
             if (count) {
                 std::snprintf(note, sizeof(note), "В сумке: %d", count);
-                // Only an egg of its own that has not hatched yet can be swapped.
-                if (tama_state.phase == tama::Phase::egg && !tama_state.shared) view.use = "Подложить";
+                // Only into an egg that has not hatched yet (a shared one too).
+                if (tama_state.phase == tama::Phase::egg) view.use = "Подложить";
                 else std::snprintf(note, sizeof(note), "В сумке: %d, для нового яйца", count);
             }
             if (count >= shop::most_food) view.can_buy = false;
@@ -1404,8 +1464,10 @@ static void shop_use() {
         return;
     }
     if (info.kind == Kind::egg) {
+        // As a care action, so a shared egg changes the same way on both keychains.
         if (!shop::has(wallet, item) ||
-            !tama::special_egg(tama_state, lv_rand(1, 0x7FFFFFFF), item == shop::Item::heart_egg)) {
+            apply_care(item == shop::Item::heart_egg ? tama::Care::heart_egg : tama::Care::rare_egg) !=
+                tama::Result::done) {
             start_bibi_sound(SOUND_REFUSE);
             return;
         }
@@ -1521,7 +1583,7 @@ static void propose() {
         say("Нужно 4 сердца: ходите в гости");
         return;
     }
-    if (pet_link_request(PetRequest::propose, tama_state.genes)) say("Отправляем предложение...");
+    if (pet_link_request(PetRequest::propose, tama_state.genes, tama_state.parent_genes[0], tama_state.parent_genes[1])) say("Отправляем предложение...");
 }
 
 static void open_proposal(uint32_t form) {
@@ -1548,7 +1610,7 @@ static void answer_proposal(bool yes) {
         pet_link_request(PetRequest::answer_no, 0);
         return;
     }
-    if (pet_link_request(PetRequest::answer_yes, tama_state.genes)) say("Ура! Готовим свадьбу...");
+    if (pet_link_request(PetRequest::answer_yes, tama_state.genes, tama_state.parent_genes[0], tama_state.parent_genes[1])) say("Ура! Готовим свадьбу...");
 }
 
 static void open_wedding(const PetLook &ours, uint32_t theirs) {
@@ -1624,6 +1686,10 @@ void bibi_pet_status(const PetStatus &status) {
         std::snprintf(text, sizeof(text), "%s скучает по тебе", partner_pet_name(partner_genes));
         call_attention(text, SOUND_WAVE);
         force_emotion(PetMood::love, 3000);
+    } else if (std::strcmp(kind, "duel") == 0) {
+        // The partner opened "Ловля" together: join when the pet can play.
+        call_attention("Половинка зовёт в «Ловлю»!", SOUND_CURIOUS);
+        if (play_check() == tama::Result::done && !pet_link_duel_running()) start_catch();
     } else if (std::strcmp(kind, "team") == 0) {
         earn(10);
         char text[64];
@@ -2139,25 +2205,41 @@ static void open_album() {
 static void open_tree() {
     show_pet_panel(ui::tree_panel);
     static char text[120];
+    bool ancestors = false;
     if (married) {
         lv_label_set_text(ui::tree_names[0], family_names.mother[0] ? family_names.mother : "Мама");
         lv_label_set_text(ui::tree_names[1], family_names.father[0] ? family_names.father : "Папа");
-        pet_portrait_show(0, ui::tree_panel, grown_look(couple_family.header.mother), 143, 190, 0.4f, false);
-        pet_portrait_show(1, ui::tree_panel, grown_look(couple_family.header.father), 323, 190, 0.4f, false);
+        pet_portrait_show(0, ui::tree_panel, grown_look(couple_family.header.mother), ui::tree_parent_x[0],
+                          ui::tree_parent_ground, 0.34f, false);
+        pet_portrait_show(1, ui::tree_panel, grown_look(couple_family.header.father), ui::tree_parent_x[1],
+                          ui::tree_parent_ground, 0.34f, false);
+        // Grandparents, when the parents were shared pets themselves.
+        for (int i = 0; i < 4; ++i) {
+            const uint32_t genes = family_names.ancestors[i];
+            if (genes && genes::valid(genes)) {
+                pet_portrait_show(3 + i, ui::tree_panel, grown_look(genes), ui::tree_grand_x[i], ui::tree_grand_ground,
+                                  0.19f, false);
+                ancestors = true;
+            } else {
+                pet_portrait_hide(3 + i);
+            }
+        }
     } else {
         lv_label_set_text(ui::tree_names[0], "");
         lv_label_set_text(ui::tree_names[1], "");
     }
+    ui::set_tree_ancestors(ancestors);
     lv_label_set_text(ui::tree_names[2], pet_name());
     PetLook look = look_of(tama_state);
     if (tama_state.phase == tama::Phase::egg) look.scale_milli = 700;
-    pet_portrait_show(2, ui::tree_panel, look, 233, 352, 0.5f, false);
+    pet_portrait_show(2, ui::tree_panel, look, 233, ui::tree_pet_ground, 0.42f, false);
     // Earlier generations from the album.
     std::snprintf(text, sizeof(text), "Поколение %d", tama_state.generation);
     if (!married && !pet_album.count) std::snprintf(text, sizeof(text), "Поженитесь, и у малыша будет семья");
-    for (int i = 0; i < pet_album.count && i < 3; ++i) {
-        char more[40];
-        std::snprintf(more, sizeof(more), "%s%s", i ? ", " : ". Раньше: ", pet_album.history[i].name);
+    // One line at the bottom of the circle: the pet before this one.
+    if (pet_album.count) {
+        char more[48];
+        std::snprintf(more, sizeof(more), ", раньше %s", pet_album.history[0].name);
         std::strncat(text, more, sizeof(text) - std::strlen(text) - 1);
     }
     lv_label_set_text(ui::tree_text, text);
@@ -2433,7 +2515,7 @@ static void tama_tick(lv_timer_t *) {
         save_tama();
         remember_pet();
         end_guess(false);
-        catch_game_stop();
+        stop_catch();
         minigame_stop();
         close_care();
         tama_refresh();
@@ -2703,7 +2785,7 @@ static void settings_tick(lv_timer_t *) {
     if (photo_sync_is_open()) return;
     if (catch_game_running() || minigame_running()) {
         if (toggle) {  // PWR ends the game without a result
-            catch_game_stop();
+            stop_catch();
             minigame_stop();
             start_awake_cycle(now);
         }
@@ -2762,7 +2844,7 @@ void bibi_photo_visibility_changed(bool open) {
     if (open) {
         close_care();
         end_guess(false);
-        catch_game_stop();
+        stop_catch();
         minigame_stop();
         if (reset_open) close_reset_screen();
         close_wifi_setup();

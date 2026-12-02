@@ -54,6 +54,10 @@
         <div class="pets" id="petsList"></div>
         <article class="card family" id="familyCard" hidden>
           <h2>Семейное древо</h2>
+          <div class="grand" id="treeGrand" hidden>
+            <canvas width="120" height="100" aria-label="Бабушка"></canvas><canvas width="120" height="100" aria-label="Дедушка"></canvas>
+            <canvas width="120" height="100" aria-label="Бабушка"></canvas><canvas width="120" height="100" aria-label="Дедушка"></canvas>
+          </div>
           <div class="tree">
             <figure><canvas id="treeMother" width="240" height="200" aria-hidden="true"></canvas><figcaption id="treeMotherName"></figcaption></figure>
             <figure><canvas id="treeFather" width="240" height="200" aria-hidden="true"></canvas><figcaption id="treeFatherName"></figcaption></figure>
@@ -74,8 +78,11 @@
           <div class="team"><span><b id="teamMe">—</b><small>ты</small></span><span><b id="teamPartner">—</b><small id="teamPartnerLabel">вторая половинка</small></span></div>
           <p class="muted small" id="teamText">Если вы оба сыграете в «Ловлю» сегодня, питомцы получат командный бонус.</p>
         </article>
-        <button class="primary wide miss" id="petWave"><span aria-hidden="true">👋</span> Скучаю</button>
-        <p class="muted small center">Питомец на брелоке второй половинки помашет лапой и пошлёт сердечко.</p>
+        <div class="pet-actions">
+          <button class="primary" id="petWave"><span aria-hidden="true">👋</span> Скучаю</button>
+          <button class="secondary" id="petGift"><span aria-hidden="true">🍦</span> Угостить</button>
+        </div>
+        <p class="muted small center">«Скучаю»: питомец на брелоке второй половинки помашет лапой. «Угостить»: мороженое в его сумку, раз в день.</p>
       </section>
 
       <section class="screen" data-screen="dates" aria-label="Даты">

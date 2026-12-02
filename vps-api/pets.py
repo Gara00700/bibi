@@ -14,8 +14,8 @@ import time
 LOVE_FULL = 4               # hearts needed to propose
 VISIT_EVERY = 3 * 3600      # a visit counts for love once per three hours per keychain
 PROPOSAL_TTL = 24 * 3600
-CARE_KINDS = 22             # tama::Care values 0..21
-GENES_LIMIT = 1 << 27       # genes::pack fits in 27 bits
+CARE_KINDS = 24             # tama::Care values 0..23
+GENES_LIMIT = 1 << 28       # genes::pack fits in 28 bits (bit 27: a long body)
 NAME_BYTES = 24             # UTF-8 bytes of a pet name
 GIFT_KINDS = 27             # shop::Item values
 WAVE_EVERY = 120            # seconds between two "I miss you" waves of one keychain
@@ -59,6 +59,13 @@ def initialize(db):
         );
         CREATE TABLE IF NOT EXISTS pet_team_days (couple_id INTEGER NOT NULL, day TEXT NOT NULL,
                                                   PRIMARY KEY(couple_id, day));
+        CREATE TABLE IF NOT EXISTS pet_web_gifts (user INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY(user, day));
+        CREATE TABLE IF NOT EXISTS pet_duels (
+            couple_id INTEGER PRIMARY KEY, host TEXT NOT NULL, guest TEXT, seed INTEGER NOT NULL,
+            created REAL NOT NULL, starts REAL, host_score INTEGER NOT NULL DEFAULT 0,
+            guest_score INTEGER NOT NULL DEFAULT 0, host_done INTEGER NOT NULL DEFAULT 0,
+            guest_done INTEGER NOT NULL DEFAULT 0
+        );
     """)
     # Added with genes and names.
     for table, column, kind in (("pet_profiles", "genes", "INTEGER NOT NULL DEFAULT 0"),
@@ -66,7 +73,14 @@ def initialize(db):
                                 ("pet_couples", "proposer_name", "TEXT NOT NULL DEFAULT ''"),
                                 ("pet_families", "name", "TEXT NOT NULL DEFAULT ''"),
                                 ("pet_families", "mother_name", "TEXT NOT NULL DEFAULT ''"),
-                                ("pet_families", "father_name", "TEXT NOT NULL DEFAULT ''")):
+                                ("pet_families", "father_name", "TEXT NOT NULL DEFAULT ''"),
+                                # Grandparents: the parents of the proposer's and the answerer's pets.
+                                ("pet_couples", "proposer_mother", "INTEGER NOT NULL DEFAULT 0"),
+                                ("pet_couples", "proposer_father", "INTEGER NOT NULL DEFAULT 0"),
+                                ("pet_families", "mother_mother", "INTEGER NOT NULL DEFAULT 0"),
+                                ("pet_families", "mother_father", "INTEGER NOT NULL DEFAULT 0"),
+                                ("pet_families", "father_mother", "INTEGER NOT NULL DEFAULT 0"),
+                                ("pet_families", "father_father", "INTEGER NOT NULL DEFAULT 0")):
         if column not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
@@ -164,7 +178,7 @@ def visit(db, couple_id, code, form):
     return f"LOVE {love}\n"
 
 
-def propose(db, couple_id, code, form):
+def propose(db, couple_id, code, form, parents=(0, 0)):
     row = _couple(db, couple_id)
     partners = _partners(db, couple_id, code)
     if not partners:
@@ -177,13 +191,14 @@ def propose(db, couple_id, code, form):
         return "NO young\n"
     if not any(_adult(_profile(db, partner)) for partner in partners):
         return "NO partner_young\n"
-    db.execute("UPDATE pet_couples SET proposer=?, proposed_at=?, proposer_form=? WHERE couple_id=?",
-               (code, int(time.time()), form, couple_id))  # form: the proposer's genes
+    db.execute("UPDATE pet_couples SET proposer=?, proposed_at=?, proposer_form=?, proposer_mother=?, "
+               "proposer_father=? WHERE couple_id=?",
+               (code, int(time.time()), form, *parents, couple_id))  # form: the proposer's genes
     _notify(db, partners, "proposal", form)
     return "OK\n"
 
 
-def answer(db, couple_id, code, yes, form):
+def answer(db, couple_id, code, yes, form, parents=(0, 0)):
     row = _couple(db, couple_id)
     proposer = row["proposer"]
     if (not proposer or proposer == code or row["family"] or
@@ -201,10 +216,11 @@ def answer(db, couple_id, code, yes, form):
     started = int(time.time()) // 60 * 60
     seed = secrets.randbelow(0xFFFFFFFE) + 1
     family = db.execute(
-        """INSERT INTO pet_families(couple_id,started,seed,generation,mother,father,mother_name,father_name)
-           VALUES (?,?,?,?,?,?,?,?)""",
+        """INSERT INTO pet_families(couple_id,started,seed,generation,mother,father,mother_name,father_name,
+           mother_mother,mother_father,father_mother,father_father) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
         (couple_id, started, seed, min(generation, 255), row["proposer_form"], form,
-         theirs["name"] if theirs else "", mine["name"])).lastrowid
+         theirs["name"] if theirs else "", mine["name"], row["proposer_mother"], row["proposer_father"],
+         *parents)).lastrowid
     db.execute("UPDATE pet_couples SET family=? WHERE couple_id=?", (family, couple_id))
     _notify(db, [proposer, code], "wedding", family)
     return f"FAMILY {family}\n"
@@ -231,7 +247,9 @@ def family_lines(db, couple_id, after):
     f = db.execute("SELECT * FROM pet_families WHERE id=?", (row["family"],)).fetchone()
     hexed = lambda text: text.encode().hex() or "-"
     lines = [f"FAMILY {f['id']} {f['started']} {f['seed']} {f['generation']} {f['mother']} {f['father']}\n",
-             f"NAMES {hexed(f['name'])} {hexed(f['mother_name'])} {hexed(f['father_name'])}\n"]
+             # The grandparents' genes follow the names; older keychains read only the names.
+             f"NAMES {hexed(f['name'])} {hexed(f['mother_name'])} {hexed(f['father_name'])} "
+             f"{f['mother_mother']} {f['mother_father']} {f['father_mother']} {f['father_father']}\n"]
     for action in db.execute("SELECT n,at,care FROM pet_actions WHERE family=? AND n>? ORDER BY n LIMIT ?",
                              (f["id"], after, ACTIONS_PER_PAGE)):
         lines.append(f"{action['n']} {action['at']} {action['care']}\n")
@@ -300,7 +318,9 @@ def web_summary(db, couple_id, user_id, day):
     # Every wedding of the couple, newest first: the current family and the generations before it.
     describe = lambda f: {"name": f["name"], "generation": f["generation"], "started": f["started"],
                           "mother": {"genes": f["mother"], "name": f["mother_name"]},
-                          "father": {"genes": f["father"], "name": f["father_name"]}}
+                          "father": {"genes": f["father"], "name": f["father_name"]},
+                          "grandparents": [f["mother_mother"], f["mother_father"], f["father_mother"],
+                                           f["father_father"]]}
     families = db.execute("SELECT * FROM pet_families WHERE couple_id=? ORDER BY id DESC", (couple_id,)).fetchall()
     result["family"] = next((describe(f) for f in families if f["id"] == row["family"]), None)
     result["history"] = [describe(f) for f in families if f["id"] != row["family"]]
@@ -320,4 +340,79 @@ def web_wave(db, couple_id, user_id):
         return WAVE_EVERY - (now - last[0])
     db.execute("INSERT OR REPLACE INTO pet_waves VALUES (?,?)", (key, now))
     _notify(db, devices, "wave")
+    return None
+
+
+# ------------------------------------------------- "Ловля" together, live
+
+DUEL_WAIT = 60              # seconds a keychain waits for the other one to join
+DUEL_LEAD = 3               # seconds from both joined to the first bone
+DUEL_LENGTH = 20 + DUEL_LEAD + 30   # a finished or abandoned game is forgotten after this
+
+
+def _duel(db, couple_id):
+    row = db.execute("SELECT * FROM pet_duels WHERE couple_id=?", (couple_id,)).fetchone()
+    now = time.time()
+    if row and ((row["starts"] is None and now - row["created"] > DUEL_WAIT) or
+                (row["starts"] is not None and now - row["starts"] > DUEL_LENGTH)):
+        db.execute("DELETE FROM pet_duels WHERE couple_id=?", (couple_id,))
+        row = None
+    return row
+
+
+def duel_join(db, couple_id, code):
+    """Both keychains call this until it says GO <seed> <milliseconds to the start>.
+    The first one opens the game and the partner's keychain is invited."""
+    row = _duel(db, couple_id)
+    now = time.time()
+    if row is None:
+        partners = _partners(db, couple_id, code)
+        if not partners:
+            return "NO no_partner\n"
+        db.execute("INSERT INTO pet_duels(couple_id,host,seed,created) VALUES (?,?,?,?)",
+                   (couple_id, code, secrets.randbelow(0xFFFFFFFE) + 1, now))
+        _notify(db, partners, "duel")
+        return "WAIT\n"
+    if row["host"] != code and row["guest"] is None:
+        db.execute("UPDATE pet_duels SET guest=?, starts=? WHERE couple_id=?", (code, now + DUEL_LEAD, couple_id))
+        row = db.execute("SELECT * FROM pet_duels WHERE couple_id=?", (couple_id,)).fetchone()
+    if code not in (row["host"], row["guest"]):
+        return "NO busy\n"
+    if row["starts"] is None:
+        return "WAIT\n"
+    return f"GO {row['seed']} {max(0, round((row['starts'] - now) * 1000))}\n"
+
+
+def duel_score(db, couple_id, code, caught, done):
+    """The running score of this keychain; replies SCORE <partner's> <1 when the partner finished>."""
+    row = _duel(db, couple_id)
+    if row is None or row["starts"] is None or code not in (row["host"], row["guest"]):
+        return "NO duel\n"
+    me, them = ("host", "guest") if code == row["host"] else ("guest", "host")
+    db.execute(f"UPDATE pet_duels SET {me}_score=MAX({me}_score, ?), {me}_done=MAX({me}_done, ?) WHERE couple_id=?",
+               (caught, int(done), couple_id))
+    return f"SCORE {row[them + '_score']} {row[them + '_done']}\n"
+
+
+def duel_leave(db, couple_id, code):
+    """Gives up waiting, or leaves a game that has not started."""
+    row = _duel(db, couple_id)
+    if row and code in (row["host"], row["guest"]) and row["starts"] is None:
+        db.execute("DELETE FROM pet_duels WHERE couple_id=?", (couple_id,))
+    return "OK\n"
+
+
+WEB_GIFT = 2                # shop::Item::ice_cream: the app has no coins, so one treat a day is free
+
+
+def web_gift(db, couple_id, user_id, day):
+    """A treat from the web app to the partner's keychains, once a day per person.
+    Returns None when sent, else the reason: no_partner or tomorrow."""
+    devices = [code for code, holder in db.execute(
+        "SELECT code, holder FROM devices WHERE couple_id=? ORDER BY code", (couple_id,)) if holder != user_id]
+    if not devices:
+        return "no_partner"
+    if not db.execute("INSERT OR IGNORE INTO pet_web_gifts VALUES (?,?)", (user_id, day)).rowcount:
+        return "tomorrow"
+    _notify(db, devices, "gift", WEB_GIFT)
     return None

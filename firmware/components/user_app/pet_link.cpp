@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "esp_log.h"
+#include "genes.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl_port_bsp.h"
@@ -37,7 +38,7 @@ struct Queued {
 Profile wanted, reported;
 TickType_t reported_at;
 PetRequest request = PetRequest::none;
-uint32_t request_arg;
+uint32_t request_arg, request_parents[2];
 char family_name[32];
 bool family_name_waiting;
 uint32_t seen_event;
@@ -108,11 +109,16 @@ bool fetch_family(uint32_t id, uint32_t after) {
         if (std::strncmp(line, "NAMES ", 6) == 0 && (end = std::strchr(line, '\n'))) {
             *end = '\0';
             char a[72] = "", b[72] = "", c[72] = "";
-            if (std::sscanf(line + 6, "%71s %71s %71s", a, b, c) == 3) {
+            unsigned long g[4] = {};
+            // Grandparents' genes follow the names; builds before 11 read only the names.
+            const int got = std::sscanf(line + 6, "%71s %71s %71s %lu %lu %lu %lu", a, b, c, &g[0], &g[1], &g[2], &g[3]);
+            if (got >= 3) {
                 from_hex(a, names.pet, sizeof(names.pet));
                 from_hex(b, names.mother, sizeof(names.mother));
                 from_hex(c, names.father, sizeof(names.father));
             }
+            for (int i = 0; i < 4 && got == 7; ++i)
+                names.ancestors[i] = g[i] <= UINT32_MAX && genes::valid(static_cast<uint32_t>(g[i])) ? static_cast<uint32_t>(g[i]) : 0;
             line = end + 1;
         }
         int count = 0;
@@ -150,10 +156,12 @@ void pet_link_name_family(const char *name) {
     family_name_waiting = true;
 }
 
-bool pet_link_request(PetRequest kind, uint32_t arg) {
+bool pet_link_request(PetRequest kind, uint32_t arg, uint32_t mother, uint32_t father) {
     if (request != PetRequest::none || kind == PetRequest::none) return false;
     request = kind;
     request_arg = arg;
+    request_parents[0] = mother;
+    request_parents[1] = father;
     return true;
 }
 
@@ -211,7 +219,7 @@ void pet_link_run(const PetStatus &status) {
     Profile profile;
     bool report = false;
     PetRequest ask = PetRequest::none;
-    uint32_t ask_arg = 0;
+    uint32_t ask_arg = 0, ask_parents[2] = {};
     char rename[32] = "";
     uint32_t ack = 0, id = 0, applied = 0;
     if (!lvgl_lock(1000)) return;
@@ -220,6 +228,8 @@ void pet_link_run(const PetStatus &status) {
     report = wanted.phase >= 0 && (!(wanted == reported) || xTaskGetTickCount() - reported_at >= report_every);
     ask = request;
     ask_arg = request_arg;
+    ask_parents[0] = request_parents[0];
+    ask_parents[1] = request_parents[1];
     if (family_name_waiting) std::snprintf(rename, sizeof(rename), "%s", family_name);
     ack = seen_event;
     id = family_id;
@@ -256,9 +266,13 @@ void pet_link_run(const PetStatus &status) {
     if (ask != PetRequest::none) {
         switch (ask) {
             case PetRequest::visit: std::snprintf(path, sizeof(path), "pet/visit/%" PRIu32, ask_arg); break;
-            case PetRequest::propose: std::snprintf(path, sizeof(path), "pet/propose/%" PRIu32, ask_arg); break;
+            case PetRequest::propose:
+                std::snprintf(path, sizeof(path), "pet/propose/%" PRIu32 "/%" PRIu32 "/%" PRIu32, ask_arg,
+                              ask_parents[0], ask_parents[1]);
+                break;
             case PetRequest::answer_yes:
-                std::snprintf(path, sizeof(path), "pet/answer/yes/%" PRIu32, ask_arg);
+                std::snprintf(path, sizeof(path), "pet/answer/yes/%" PRIu32 "/%" PRIu32 "/%" PRIu32, ask_arg,
+                              ask_parents[0], ask_parents[1]);
                 break;
             case PetRequest::gift: std::snprintf(path, sizeof(path), "pet/gift/%" PRIu32, ask_arg); break;
             case PetRequest::wave: std::snprintf(path, sizeof(path), "pet/wave"); break;
@@ -313,3 +327,88 @@ void pet_link_run(const PetStatus &status) {
     if (status.family && (status.family != id || status.actions > applied || posted))
         fetch_family(id, status.family == id ? applied : 0);
 }
+
+// ------------------------------------------------- "Ловля" together
+
+namespace {
+
+enum class Duel : uint8_t { off, joining, playing, leaving };
+Duel duel = Duel::off;          // with the LVGL lock
+TaskHandle_t duel_task_handle;  // with the LVGL lock
+
+void duel_task(void *) {
+    char answer[48];
+    const TickType_t began = xTaskGetTickCount();
+    for (;;) {
+        Duel now_state = Duel::off;
+        int caught = 0;
+        bool done = false;
+        if (lvgl_lock(1000)) {
+            now_state = duel;
+            if (now_state == Duel::playing) caught = bibi_duel_score(done);
+            lvgl_unlock();
+        }
+        if (now_state == Duel::off) break;
+        if (now_state == Duel::leaving) {
+            call("pet/duel/leave", true, answer, sizeof(answer));
+            break;
+        }
+        if (now_state == Duel::joining) {
+            unsigned long seed = 0, delay = 0;
+            const bool ok = call("pet/duel/join", true, answer, sizeof(answer));
+            const bool go = ok && std::sscanf(answer, "GO %lu %lu", &seed, &delay) == 2;
+            const bool late = xTaskGetTickCount() - began > pdMS_TO_TICKS(62 * 1000);
+            if (go || late || (ok && std::strncmp(answer, "NO", 2) == 0)) {
+                if (lvgl_lock(1000)) {
+                    if (duel == Duel::joining) {
+                        duel = go ? Duel::playing : Duel::off;
+                        if (go) bibi_duel_go(static_cast<uint32_t>(seed), static_cast<uint32_t>(delay));
+                        else bibi_duel_alone();
+                    }
+                    lvgl_unlock();
+                }
+                if (!go) {
+                    if (late) call("pet/duel/leave", true, answer, sizeof(answer));
+                    break;
+                }
+            }
+        } else {
+            char path[40];
+            std::snprintf(path, sizeof(path), "pet/duel/%s/%d", done ? "done" : "score", caught);
+            int theirs = 0, finished = 0;
+            if (call(path, true, answer, sizeof(answer)) &&
+                std::sscanf(answer, "SCORE %d %d", &theirs, &finished) == 2 && lvgl_lock(1000)) {
+                if (duel == Duel::playing) bibi_duel_partner(theirs, finished != 0);
+                lvgl_unlock();
+            }
+            if (done) break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(900));
+    }
+    if (lvgl_lock(1000)) {
+        duel = Duel::off;
+        duel_task_handle = nullptr;
+        lvgl_unlock();
+    }
+    vTaskDelete(nullptr);
+}
+
+}  // namespace
+
+void pet_link_duel_start() {
+    if (duel_task_handle) return;
+    duel = Duel::joining;
+    // One more TLS connection at a time: the stack matches the photo sync task.
+    if (xTaskCreatePinnedToCore(duel_task, "bibi_duel", 8192, nullptr, 4, &duel_task_handle, 0) != pdPASS) {
+        duel = Duel::off;
+        duel_task_handle = nullptr;
+        bibi_duel_alone();
+    }
+}
+
+void pet_link_duel_stop() {
+    if (duel == Duel::joining) duel = Duel::leaving;
+    else if (duel == Duel::playing) duel = Duel::off;
+}
+
+bool pet_link_duel_running() { return duel != Duel::off; }

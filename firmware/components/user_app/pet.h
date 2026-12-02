@@ -87,7 +87,7 @@ void pet_set_wear(int item);
 void pet_set_offset(int dx);
 // A still, smiling puppy in any form: the partner's puppy on a visit and both
 // puppies at the wedding. parent nullptr: on the home screen next to the puppy.
-// slot 0..2; cx is the head's middle, ground the line
+// slot 0..6 (3..6: the grandparents in the tree); cx is the head's middle, ground the line
 // under the paws, size relative to the puppy on the home screen. love: heart eyes.
 void pet_portrait_show(int slot, lv_obj_t *parent, const PetLook &look, int cx, int ground, float size, bool love);
 void pet_portrait_move(int slot, int cx, int ground);

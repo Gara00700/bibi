@@ -232,6 +232,16 @@ async function loadPets() {
   if (family) {
     BibiPet.draw($('#treeMother'), { genes: family.mother.genes, stage: 3 }, { zoom: 0.62 });
     BibiPet.draw($('#treeFather'), { genes: family.father.genes, stage: 3 }, { zoom: 0.62 });
+    // Grandparents, when the parents were shared pets themselves.
+    const grand = family.grandparents || [];
+    $('#treeGrand').hidden = !grand.some(genes => genes > 0 && BibiPet.valid(genes));
+    document.querySelectorAll('#treeGrand canvas').forEach((canvas, i) => {
+      const genes = grand[i];
+      const known = genes > 0 && BibiPet.valid(genes);
+      canvas.classList.toggle('empty', !known);
+      if (known) BibiPet.draw(canvas, { genes, stage: 3 }, { zoom: 0.3, margin: 4 });
+      else canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+    });
     $('#treeMotherName').textContent = family.mother.name || 'Мама';
     $('#treeFatherName').textContent = family.father.name || 'Папа';
     const since = new Date(family.started * 1000).toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -359,6 +369,24 @@ $('#petWave').addEventListener('click', async () => {
       toast(state.partnerName ? `Питомец · ${state.partnerName} узнает, что ты скучаешь` : 'Отправлено. Питомец помашет лапой');
     } else {
       toast(`Чуть позже: через ${Math.ceil(result.wait / 60)} мин.`);
+    }
+  } catch (error) {
+    toast(error.message === 'no_partner' ? 'Сначала нужен брелок второй половинки' : 'Не получилось. Попробуй ещё раз.');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#petGift').addEventListener('click', async () => {
+  const button = $('#petGift');
+  button.disabled = true;
+  try {
+    const result = await request('couple/pets/gift', {});
+    if (result.ok) {
+      pet('happy');
+      toast('Мороженое летит на брелок второй половинки');
+    } else {
+      toast('Сегодня угощение уже было. Завтра можно снова');
     }
   } catch (error) {
     toast(error.message === 'no_partner' ? 'Сначала нужен брелок второй половинки' : 'Не получилось. Попробуй ещё раз.');

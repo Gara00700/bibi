@@ -293,6 +293,27 @@ def body(species):
     return layer
 
 
+def body_long():
+    """A dachshund seen from the front: a long, low body on short legs, the
+    back paws peeking out at the sides. 270 x 130 painted units."""
+    layer = Layer(270, 130)
+    cx = 135
+    shadow = ellipse(layer, cx, 118, 124, 9)
+    shade = np.clip(-shadow / 10, 0, 1) * 0.35
+    layer.alpha = np.maximum(layer.alpha, shade)
+    layer.top = np.where(shade > 0.01, NOSE, layer.top).astype(np.uint8)
+    layer.under = layer.top.copy()
+    layer.tone = np.where(shade > 0.01, 0.0, layer.tone)
+    torso = smin(ellipse(layer, cx, 70, 116, 40), ellipse(layer, cx, 94, 122, 18), 16)
+    layer.paint(torso, FUR, dome=34)
+    layer.paint(ellipse(layer, cx, 58, 40, 42) + 0.8, CREAM, dome=26, softness=1.8, rim=0.05)
+    paws(layer, cx, CREAM, spread=24, y=106, w=22, h=13)
+    for side in (-1, 1):
+        layer.paint(ellipse(layer, cx + side * 98, 106, 24, 13), FUR, dome=10, rim=0.2)
+    layer.fur(5)
+    return layer
+
+
 # ------------------------------------------------------------------- ears
 # The left ear; the keychain mirrors it for the right one. x, y: where the
 # ear's top left sits relative to the head (pixels of a grown-up pet), pivot:
@@ -437,6 +458,8 @@ def main():
     out = Writer(preview)
     heads = [out.piece(f"head_{s}", head(s), (0, 0, 96, 140)) for s in SPECIES]
     bodies = [out.piece(f"body_{s}", body(s), (8, 135, 88, 135)) for s in SPECIES]
+    # The long body of a dachshund (genes bit 27), centred under the head like the others.
+    bodies.append(out.piece("body_dog_long", body_long(), (-26, 135, 121, 117)))
     ears = [out.piece(f"ear_{k}", *ear(k)) for k in EARS]
     tails = [out.piece(f"tail_{k}", *tail(k)) for k in TAILS]
     table = lambda name, rows: f"const pet_piece_t {name}[] = {{\n    " + ",\n    ".join(rows) + "\n};\n"
@@ -474,7 +497,9 @@ enum {{ PET_REGION_NONE, PET_REGION_FUR, PET_REGION_CREAM, PET_REGION_PINK, PET_
 #define PET_ADULT_SCALE_MILLI {round(SCALE * 1000)}
 /* In the order of genes::Species, genes::Ears and genes::Tail. */
 extern const pet_piece_t pet_heads[{len(SPECIES)}];
-extern const pet_piece_t pet_bodies[{len(SPECIES)}];
+/* pet_bodies[PET_LONG_BODY]: the dachshund's long body. */
+#define PET_LONG_BODY {len(SPECIES)}
+extern const pet_piece_t pet_bodies[{len(SPECIES) + 1}];
 extern const pet_piece_t pet_ears[{len(EARS)}];
 extern const pet_piece_t pet_tails[{len(TAILS)}];
 

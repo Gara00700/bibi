@@ -446,7 +446,7 @@ class PetTests(CoupleTests):
         status, body, _ = self.call("GET", f"/api/devices/{CODE_A}/pet/family", device=KEY_A)
         lines = body.decode().splitlines()
         self.assertEqual(lines[0].split()[5:], ["123456", "654321"])
-        self.assertEqual(lines[1], f"NAMES {'Пончик'.encode().hex()} {name} -")
+        self.assertEqual(lines[1], f"NAMES {'Пончик'.encode().hex()} {name} - 0 0 0 0")
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/name/zz", device=KEY_A)[0], 400)
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/name/{('я' * 13).encode().hex()}",
                                    device=KEY_A)[0], 400)
@@ -469,7 +469,7 @@ class PetTests(CoupleTests):
     def test_actions_need_a_family_and_valid_numbers(self):
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/act/0/1", device=KEY_A)[0], 409)
         self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/pet/family", device=KEY_A)[0], 404)
-        for bad in ("act/22/1", "me/1/3/10/1", "visit/x", "answer/maybe", "me/1/3"):
+        for bad in ("act/24/1", "me/1/3/10/1", "visit/x", "answer/maybe", "me/1/3"):
             self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/visit/6", device=KEY_B)[0], 401)
 
@@ -487,6 +487,11 @@ class PetTests(CoupleTests):
         self.assertEqual(self.pet_line(CODE_B, KEY_B)[8], "wave")
         self.assertEqual(self.pet_line(CODE_A, KEY_A)[8], "none")
         self.assertFalse(self.json("POST", "/app-api/couple/pets/wave", {}, self.me)["ok"])
+        # A free treat from the app, once a day.
+        self.pet(CODE_B, KEY_B, f"seen/{self.pet_line(CODE_B, KEY_B)[7]}")
+        self.assertEqual(self.json("POST", "/app-api/couple/pets/gift", {}, self.me), {"ok": True})
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["gift", "2"])
+        self.assertEqual(self.json("POST", "/app-api/couple/pets/gift", {}, self.me), {"ok": False})
         self.grow_up()
         self.fill_love()
         self.pet(CODE_A, KEY_A, "propose/123456")
@@ -494,6 +499,42 @@ class PetTests(CoupleTests):
         family = self.json("GET", "/app-api/couple/pets", cookie=self.me)["family"]
         self.assertEqual((family["mother"]["genes"], family["father"]["genes"]), (123456, 654321))
         self.assertEqual(self.json("GET", "/app-api/couple/pets", cookie=self.me)["history"], [])
+
+    def test_grandparents_travel_with_the_proposal(self):
+        self.grow_up()
+        self.fill_love()
+        self.assertEqual(self.pet(CODE_A, KEY_A, "propose/123456/11/12"), "OK\n")
+        self.pet(CODE_B, KEY_B, f"answer/yes/{1 << 27}/21/22")   # a dachshund answers
+        status, body, _ = self.call("GET", f"/api/devices/{CODE_A}/pet/family", device=KEY_A)
+        lines = body.decode().splitlines()
+        self.assertEqual(lines[0].split()[5:], ["123456", str(1 << 27)])
+        self.assertEqual(lines[1].split()[4:], ["11", "12", "21", "22"])
+        family = self.json("GET", "/app-api/couple/pets", cookie=self.me)["family"]
+        self.assertEqual(family["grandparents"], [11, 12, 21, 22])
+        for bad in (f"propose/{1 << 28}", "propose/1/2", f"propose/1/2/{1 << 28}"):
+            self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
+
+    def test_catch_together_live(self):
+        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/join"), "WAIT\n")
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8], "duel")          # B is invited
+        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/join"), "WAIT\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "duel/score/3"), "NO duel\n")   # not started yet
+        go = self.pet(CODE_B, KEY_B, "duel/join").split()
+        self.assertEqual(go[0], "GO")
+        self.assertTrue(2500 <= int(go[2]) <= 3000)
+        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/join").split()[:2], go[:2])  # the same bones
+        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/score/4"), "SCORE 0 0\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "duel/score/6"), "SCORE 4 0\n")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/done/9"), "SCORE 6 0\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "duel/score/2"), "SCORE 9 1\n")   # never goes down
+        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/score/1"), "SCORE 6 0\n")
+        # A game nobody joined is forgotten after a minute; leaving drops it at once.
+        with patch("time.time", return_value=time.time() + 3600):
+            self.assertEqual(self.pet(CODE_B, KEY_B, "duel/join"), "WAIT\n")
+            self.assertEqual(self.pet(CODE_B, KEY_B, "duel/leave"), "OK\n")
+            self.assertEqual(self.pet(CODE_A, KEY_A, "duel/join"), "WAIT\n")   # a new game, A hosts
+        for bad in ("duel/score/1000", "duel/go", "duel/score/x"):
+            self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
 
 if __name__ == "__main__":
     unittest.main()
