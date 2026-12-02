@@ -6,7 +6,8 @@ namespace album {
 namespace {
 
 const char *const breeds[breed_count] = {"Сиба-ину", "Корги", "Хаски",  "Лайка",      "Бигль", "Мопсик",
-                                         "Спаниель", "Шпиц",  "Пушистик", "Пудель", "Гибрид"};
+                                         "Спаниель", "Шпиц",  "Пушистик", "Пудель", "Гибрид",
+                                         "Далматинец", "Такса"};
 // "Далматинец" is spotted white spaniel; it counts as a spaniel-type find.
 
 int bits(uint32_t value) {
@@ -28,7 +29,6 @@ const char *breed(int index) { return index >= 0 && index < breed_count ? breeds
 
 int breed_index(const genes::Genes &g) {
     const char *name = genes::breed_name(g);
-    if (std::strcmp(name, "Далматинец") == 0) return 6;
     for (int i = 0; i < breed_count; ++i)
         if (std::strcmp(name, breeds[i]) == 0) return i;
     return -1;

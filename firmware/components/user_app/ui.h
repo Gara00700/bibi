@@ -184,6 +184,12 @@ extern lv_obj_t *passport_panel;
 extern lv_obj_t *album_panel;
 extern lv_obj_t *tree_panel;
 extern lv_obj_t *tree_names[3];   // mother, father, the pet
+// Where the tree's portraits stand (centre x, ground y): the grandparents
+// (mother's mother and father, father's mother and father), the parents, the pet.
+constexpr int tree_grand_x[4] = {78, 158, 308, 388}, tree_grand_ground = 150;
+constexpr int tree_parent_x[2] = {123, 343}, tree_parent_ground = 262, tree_pet_ground = 346;
+// Draws the branches up to the grandparents too.
+void set_tree_ancestors(bool shown);
 extern lv_obj_t *tree_text;
 extern lv_obj_t *memorial_panel;
 extern lv_obj_t *memorial_title;

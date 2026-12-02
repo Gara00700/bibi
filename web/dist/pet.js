@@ -37,13 +37,13 @@ const BibiPet = (() => {
 
   const unpack = p => ({
     species: p & 7, ears: p >>> 3 & 7, tail: p >>> 6 & 7, coat: p >>> 9 & 3,
-    base: p >>> 11 & 31, marking: p >>> 16 & 31, pattern: p >>> 21 & 7, eyes: p >>> 24 & 7,
+    base: p >>> 11 & 31, marking: p >>> 16 & 31, pattern: p >>> 21 & 7, eyes: p >>> 24 & 7, long: (p >>> 27 & 1) === 1,
   });
 
   function valid(p) {
-    if (!Number.isInteger(p) || p < 0 || p >>> 27) return false;
+    if (!Number.isInteger(p) || p < 0 || p >>> 28) return false;
     const g = unpack(p);
-    return g.species < 5 && g.ears < 7 && g.tail < 7 && g.base < 21 && g.marking < 21 && g.pattern < 7 && g.eyes < 5;
+    return (!g.long || g.species === 0) && g.species < 5 && g.ears < 7 && g.tail < 7 && g.base < 21 && g.marking < 21 && g.pattern < 7 && g.eyes < 5;
   }
 
   const nativeEars = s => [0, 3, 4, 5, 6][s];
@@ -66,6 +66,7 @@ const BibiPet = (() => {
   function breed(g) {
     if (!nativeParts(g)) return 'Гибрид';
     if (g.species !== 0) return SPECIES[g.species];
+    if (g.long) return 'Такса';
     if (g.coat === 2 && g.ears === 1) return 'Пудель';
     if (g.pattern === PATTERN.spots && g.base === 3 && g.ears === 1) return 'Далматинец';
     if (g.ears === 0) return g.tail === 0 ? 'Сиба-ину' : g.tail === 2 ? 'Корги' : g.pattern === PATTERN.mask ? 'Хаски' : 'Лайка';
@@ -372,7 +373,7 @@ const BibiPet = (() => {
     const species = paint.g.species;
     const k = look.scale / ADULT_SCALE * SPECIES_SIZE[species];
     const names = {
-      [HEAD]: 'head_' + SPECIES_KEYS[species], [BODY]: 'body_' + SPECIES_KEYS[species],
+      [HEAD]: 'head_' + SPECIES_KEYS[species], [BODY]: paint.g.long ? 'body_dog_long' : 'body_' + SPECIES_KEYS[species],
       [EAR_LEFT]: 'ear_' + EARS[paint.g.ears], [EAR_RIGHT]: 'ear_' + EARS[paint.g.ears], [TAIL]: 'tail_' + TAILS[paint.g.tail],
     };
     const built = {};
@@ -386,6 +387,12 @@ const BibiPet = (() => {
       let x = src.x * k, y = src.y * k;
       if (piece === EAR_RIGHT) x = headW - ear.x * k - built[EAR_RIGHT].width;
       if (piece === HEAD) x = y = 0;
+      if (piece === TAIL && paint.g.long) {
+        // Tails are placed for the usual body; a dachshund's is lower and wider.
+        const usual = pieces['body_dog'], long = pieces['body_dog_long'];
+        x += (long.w - usual.w) / 2 * k;
+        y += (long.y + long.h - usual.y - usual.h) * k;
+      }
       place[piece] = [x, y];
     }
     // Bounds of the whole pet; the paws stand on the bottom margin.

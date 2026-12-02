@@ -303,6 +303,15 @@ int main(int argc, char **argv) {
             catch_game_start(nullptr, nullptr);
             run("catch", 120, [](int i) { catch_game_tilt(static_cast<int>(std::sin(i / 12.0) * 90)); });
             catch_game_stop();
+            // "Ловля" together: waiting for the partner, then their score on top.
+            catch_game_wait(nullptr);
+            run("catch-wait", 6, [](int) {});
+            catch_game_start(nullptr, nullptr, 12345);
+            run("catch-together", 90, [](int i) {
+                catch_game_tilt(static_cast<int>(std::sin(i / 12.0) * 90));
+                catch_game_partner(i / 9, false);
+            });
+            catch_game_stop();
         }},
         {"guess", [] {
             lv_label_set_text(ui::game_label, "2 : 1");
@@ -391,6 +400,24 @@ int main(int argc, char **argv) {
             pet_set_age(PetAge::grown);
             pet_set_look(look(genes::Species::dog, 1));
         }},
+        {"taksa", [] {
+            // Dachshunds: the long body (genes bit 27) with floppy ears and a short tail.
+            static const uint8_t colors[] = {2, 4, 0};
+            static const char *const names[] = {"taksa-brown", "taksa-black", "taksa-red"};
+            for (int i = 0; i < 3; ++i) {
+                uint32_t seed = 31 + i;
+                genes::Genes g = genes::random(genes::Species::dog, seed);
+                g.long_body = true;
+                g.ears = genes::Ears::dog_floppy;
+                g.tail = genes::Tail::dog_short;
+                g.base = colors[i];
+                g.pattern = i == 1 ? genes::Pattern::socks : genes::Pattern::solid;
+                g.marking = i == 1 ? 6 : 3;
+                pet_set_look({genes::pack(g), 900, 0});
+                mood_scene(names[i], PetMood::happy, 10);
+            }
+            pet_set_look(look(genes::Species::dog, 1));
+        }},
         {"zoo", [] {
             // Random pets of every species, to see colours, patterns and rarities.
             uint32_t seed = 2024;
@@ -446,12 +473,18 @@ int main(int argc, char **argv) {
             lv_label_set_text(ui::tree_names[0], "Ириска");
             lv_label_set_text(ui::tree_names[1], "Бублик");
             lv_label_set_text(ui::tree_names[2], "Пончик");
-            lv_label_set_text(ui::tree_text, "Поколение 3. Раньше: Бублик, Ириска");
-            pet_portrait_show(0, ui::tree_panel, look(genes::Species::cat, 2), 143, 190, 0.4f, false);
-            pet_portrait_show(1, ui::tree_panel, look(genes::Species::dog, 1), 323, 190, 0.4f, false);
-            pet_portrait_show(2, ui::tree_panel, {look(genes::Species::cat, 5).genes, 700, 0}, 233, 352, 0.5f, false);
+            lv_label_set_text(ui::tree_text, "Поколение 3, раньше Ириска");
+            pet_portrait_show(0, ui::tree_panel, look(genes::Species::cat, 2), ui::tree_parent_x[0], ui::tree_parent_ground, 0.34f, false);
+            pet_portrait_show(1, ui::tree_panel, look(genes::Species::dog, 1), ui::tree_parent_x[1], ui::tree_parent_ground, 0.34f, false);
+            pet_portrait_show(2, ui::tree_panel, {look(genes::Species::cat, 5).genes, 700, 0}, 233, ui::tree_pet_ground, 0.42f, false);
             panel_scene("tree", ui::tree_panel, 6);
-            for (int i = 0; i < 3; ++i) pet_portrait_hide(i);
+            const genes::Species grand[4] = {genes::Species::cat, genes::Species::fox, genes::Species::dog, genes::Species::bunny};
+            for (int i = 0; i < 4; ++i)
+                pet_portrait_show(3 + i, ui::tree_panel, look(grand[i], i), ui::tree_grand_x[i], ui::tree_grand_ground, 0.19f, false);
+            ui::set_tree_ancestors(true);
+            panel_scene("tree-grandparents", ui::tree_panel, 6);
+            ui::set_tree_ancestors(false);
+            for (int i = 0; i < 7; ++i) pet_portrait_hide(i);
         }},
         {"minigames", [] {
             static const char *const names[] = {"game-train", "game-bubbles", "game-jump", "game-hide", "game-memory"};

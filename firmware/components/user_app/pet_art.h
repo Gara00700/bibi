@@ -26,7 +26,9 @@ enum { PET_REGION_NONE, PET_REGION_FUR, PET_REGION_CREAM, PET_REGION_PINK, PET_R
 #define PET_ADULT_SCALE_MILLI 900
 /* In the order of genes::Species, genes::Ears and genes::Tail. */
 extern const pet_piece_t pet_heads[5];
-extern const pet_piece_t pet_bodies[5];
+/* pet_bodies[PET_LONG_BODY]: the dachshund's long body. */
+#define PET_LONG_BODY 5
+extern const pet_piece_t pet_bodies[6];
 extern const pet_piece_t pet_ears[7];
 extern const pet_piece_t pet_tails[7];
 

@@ -78,8 +78,12 @@ enum class Care : uint8_t {
     train_paw = 19,
     train_spin = 20,
     train_voice = 21,
+    // A special egg from the bag laid into the nest before hatching; for a
+    // shared egg the genes come again from the parents, much luckier.
+    rare_egg = 22,
+    heart_egg = 23,
 };
-constexpr int care_count = 22;
+constexpr int care_count = 24;
 
 enum class Result : uint8_t {
     done,

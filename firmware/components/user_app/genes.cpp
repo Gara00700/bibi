@@ -158,18 +158,19 @@ uint32_t pack(const Genes &g) {
     return static_cast<uint32_t>(g.species) | static_cast<uint32_t>(g.ears) << 3 |
            static_cast<uint32_t>(g.tail) << 6 | static_cast<uint32_t>(g.coat) << 9 |
            static_cast<uint32_t>(g.base) << 11 | static_cast<uint32_t>(g.marking) << 16 |
-           static_cast<uint32_t>(g.pattern) << 21 | static_cast<uint32_t>(g.eyes) << 24;
+           static_cast<uint32_t>(g.pattern) << 21 | static_cast<uint32_t>(g.eyes) << 24 |
+           static_cast<uint32_t>(g.long_body) << 27;
 }
 
 Genes unpack(uint32_t p) {
     return {static_cast<Species>(p & 7), static_cast<Ears>(p >> 3 & 7), static_cast<Tail>(p >> 6 & 7),
             static_cast<Coat>(p >> 9 & 3), static_cast<uint8_t>(p >> 11 & 31), static_cast<uint8_t>(p >> 16 & 31),
-            static_cast<Pattern>(p >> 21 & 7), static_cast<Eyes>(p >> 24 & 7)};
+            static_cast<Pattern>(p >> 21 & 7), static_cast<Eyes>(p >> 24 & 7), (p >> 27 & 1) != 0};
 }
 
 bool valid(uint32_t p) {
     const Genes g = unpack(p);
-    return (p >> 27) == 0 && static_cast<int>(g.species) < species_count && static_cast<int>(g.ears) < ears_count &&
+    return (p >> 28) == 0 && (!g.long_body || g.species == Species::dog) && static_cast<int>(g.species) < species_count && static_cast<int>(g.ears) < ears_count &&
            static_cast<int>(g.tail) < tail_count && g.base < color_count && g.marking < color_count &&
            static_cast<int>(g.pattern) < pattern_count && static_cast<int>(g.eyes) < eyes_count;
 }
@@ -240,6 +241,8 @@ Genes random(Species species, uint32_t &seed, int luck) {
             break;
     }
     if (g.marking == g.base) g.marking = g.base == 3 ? 4 : 3;
+    // Rolled last, so the other genes stay what they were before dachshunds.
+    if (species == Species::dog) g.long_body = next(seed) % 10 == 0;
     return g;
 }
 
@@ -263,6 +266,8 @@ Genes inherit(const Genes &mother, const Genes &father, uint32_t &seed, int luck
     mutate(g.eyes, fresh.eyes);
     mutate(g.coat, fresh.coat);
     if (g.marking == g.base) g.marking = g.base == 3 ? 4 : 3;
+    // Rolled last, like in random(); only a dog has the long body.
+    g.long_body = from(mother.long_body, father.long_body) && g.species == Species::dog;
     return g;
 }
 
@@ -321,6 +326,7 @@ const char *eyes_name(Eyes eyes) {
 const char *breed_name(const Genes &g) {
     if (!native_parts(g)) return "Гибрид";
     if (g.species != Species::dog) return species_name(g.species);
+    if (g.long_body) return "Такса";
     if (g.coat == Coat::curly && g.ears == Ears::dog_floppy) return "Пудель";
     if (g.pattern == Pattern::spots && g.base == 3 && g.ears == Ears::dog_floppy) return "Далматинец";
     switch (g.ears) {

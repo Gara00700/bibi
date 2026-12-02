@@ -26,6 +26,9 @@ struct PetStatus {
 // Names from the NAMES line of GET pet/family, UTF-8.
 struct FamilyNames {
     char pet[32], mother[32], father[32];
+    // Genes of the grandparents: the mother's mother and father, then the
+    // father's; 0 when unknown.
+    uint32_t ancestors[4];
 };
 
 enum class PetRequest : uint8_t { none, visit, propose, answer_yes, answer_no, gift, wave, score };
@@ -34,8 +37,9 @@ enum class PetRequest : uint8_t { none, visit, propose, answer_yes, answer_no, g
 // The pet of this keychain; sent when it changes.
 void pet_link_report(int phase, int stage, int form, int generation, uint32_t genes, const char *name);
 // One request at a time; false while another one waits. arg: the pet's genes,
-// the shop::Item of a gift or the bones caught in "Ловля".
-bool pet_link_request(PetRequest request, uint32_t arg);
+// the shop::Item of a gift or the bones caught in "Ловля". For a proposal and its answer, mother and
+// father are the genes of the parents of this keychain's pet, for the tree.
+bool pet_link_request(PetRequest request, uint32_t arg, uint32_t mother = 0, uint32_t father = 0);
 // Names the couple's pet (sent with the next poll).
 void pet_link_name_family(const char *name);
 void pet_link_seen(uint32_t event);
@@ -45,6 +49,14 @@ bool pet_link_act(const family::Pending &action);
 int pet_link_pending(family::Pending *out, int capacity);
 // The family on this keychain and its last applied action.
 void pet_link_family(uint32_t id, uint32_t applied);
+
+// "Ловля" together, live: a task of its own asks the server about once a
+// second. It waits up to a minute for the partner's keychain, then calls
+// bibi_duel_go(); while playing it sends bibi_duel_score() and hands back the
+// partner's score. pet_link_duel_stop() leaves (or ends) it.
+void pet_link_duel_start();
+void pet_link_duel_stop();
+bool pet_link_duel_running();
 
 // --- for the photo sync task, without the lock
 bool pet_link_parse(const char *line, PetStatus &status);
@@ -58,3 +70,10 @@ void bibi_pet_status(const PetStatus &status);
 void bibi_pet_reply(PetRequest request, const char *reply);
 void bibi_pet_actions(const family::Header &header, const FamilyNames &names, const family::Action *actions,
                       int count);
+// The duel: both keychains joined, the first bone falls after delay_ms.
+void bibi_duel_go(uint32_t seed, uint32_t delay_ms);
+// Nobody joined within the minute, or the server is out of reach.
+void bibi_duel_alone();
+// This keychain's bones so far; done once its game is over.
+int bibi_duel_score(bool &done);
+void bibi_duel_partner(int caught, bool done);

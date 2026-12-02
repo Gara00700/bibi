@@ -286,14 +286,20 @@ void choose_species(State &state, genes::Species species) {
     state.chosen = true;
 }
 
-bool special_egg(State &state, uint32_t seed, bool heart) {
-    if (state.phase != Phase::egg || state.shared) return false;
+namespace {
+
+// The genes a special egg gives: rare or better, and never worse than the egg
+// it replaces. A shared egg takes them from its parents again.
+void lucky_genes(State &state, uint32_t seed, bool heart) {
     const genes::Genes before = looks(state);
     uint32_t roll = seed ? seed : state.seed ^ 0x5EEDu;
-    // Rare or better, and never worse than the egg it replaces.
-    genes::Genes g = genes::random(before.species, roll, 220);
-    for (int tries = 0; tries < 40 && genes::rarity(g) < genes::Rarity::rare; ++tries)
-        g = genes::random(before.species, roll, 220);
+    const bool family = state.shared && genes::valid(state.parent_genes[0]) && genes::valid(state.parent_genes[1]);
+    auto draw = [&] {
+        return family ? genes::inherit(genes::unpack(state.parent_genes[0]), genes::unpack(state.parent_genes[1]), roll, 220)
+                      : genes::random(before.species, roll, 220);
+    };
+    genes::Genes g = draw();
+    for (int tries = 0; tries < 40 && genes::rarity(g) < genes::Rarity::rare; ++tries) g = draw();
     if (genes::rarity(g) < genes::rarity(before)) g = before;
     if (heart) {
         g.pattern = genes::Pattern::heart;
@@ -301,6 +307,13 @@ bool special_egg(State &state, uint32_t seed, bool heart) {
     }
     state.genes = genes::pack(g);
     state.chosen = true;
+}
+
+}  // namespace
+
+bool special_egg(State &state, uint32_t seed, bool heart) {
+    if (state.phase != Phase::egg || state.shared) return false;
+    lucky_genes(state, seed, heart);
     return true;
 }
 
@@ -349,6 +362,12 @@ Result care(State &state, Care action, int64_t now) {
         state.next_poop = now + 25 * minute;
         state.next_mischief = 0;  // babies do not misbehave yet
         ++state.cares;
+        return Result::done;
+    }
+    if (action == Care::rare_egg || action == Care::heart_egg) {
+        // Both keychains replay this from the same state, so the seed is the pet's own.
+        if (state.phase != Phase::egg) return Result::unavailable;
+        lucky_genes(state, next_random(state), action == Care::heart_egg);
         return Result::done;
     }
     if (state.phase != Phase::alive) return Result::unavailable;
@@ -482,7 +501,9 @@ Result care(State &state, Care action, int64_t now) {
             add(state, Need::fun, state.personality == Personality::cuddly ? 8 : 4);
             break;
         case Care::hatch:
-            break;
+        case Care::rare_egg:
+        case Care::heart_egg:
+            break;  // handled above
     }
     ++state.cares;
     return Result::done;

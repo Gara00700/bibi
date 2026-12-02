@@ -22,7 +22,7 @@ struct Bone {
     bool falling;
 };
 
-lv_obj_t *panel_obj, *bowl, *score_label, *time_ring;
+lv_obj_t *panel_obj, *bowl, *score_label, *time_ring, *hint_label, *partner_label;
 Bone bones[bone_count];
 lv_timer_t *timer;
 catch_game_done_cb on_done;
@@ -30,6 +30,23 @@ catch_game_catch_cb on_catch;
 uint32_t started, last_tick, next_spawn;
 float bowl_x = side / 2.0f, tilt;
 int caught, dropped;
+uint32_t rng;           // the shared seed of a game together, 0 alone
+bool waiting;           // for the partner, before the bones
+catch_game_tap_cb on_alone;
+
+// Random numbers: from the shared seed in a game together, so both keychains
+// drop the same bones; std::rand otherwise.
+int roll(int n) {
+    if (!rng) return std::rand() % n;
+    rng ^= rng << 13;
+    rng ^= rng >> 17;
+    rng ^= rng << 5;
+    return static_cast<int>(rng % static_cast<uint32_t>(n));
+}
+
+void tapped(lv_event_t *) {
+    if (waiting && on_alone) on_alone();
+}
 
 void draw_icon(lv_event_t *event) {
     lv_obj_t *object = lv_event_get_current_target_obj(event);
@@ -53,6 +70,7 @@ lv_obj_t *sprite(icons::Icon icon, int w, int h) {
 void show_score() { lv_label_set_text_fmt(score_label, "%d", caught); }
 
 void finish() {
+    waiting = false;
     lv_timer_pause(timer);
     lv_obj_set_hidden(panel_obj, true);
     if (on_done) on_done(caught, dropped);
@@ -81,9 +99,9 @@ void tick(lv_timer_t *) {
         for (Bone &bone : bones) {
             if (bone.falling) continue;
             bone.falling = true;
-            bone.x = 120 + std::rand() % (side - 240);
+            bone.x = 120 + roll(side - 240);
             bone.y = 40;
-            bone.speed = 130 + 130 * pace + std::rand() % 40;
+            bone.speed = 130 + 130 * pace + roll(40);
             lv_obj_set_hidden(bone.object, false);
             break;
         }
@@ -138,7 +156,11 @@ void catch_game_init(lv_obj_t *screen) {
     lv_obj_set_clickable(time_ring, false);
 
     score_label = ui::label(panel_obj, "0", &bibi_font_26, ui::text, -170);
-    ui::label(panel_obj, "Наклоняй брелок", &bibi_font_16, ui::muted, -140);
+    hint_label = ui::label(panel_obj, "Наклоняй брелок", &bibi_font_16, ui::muted, -140);
+    lv_obj_set_width(hint_label, 300);
+    lv_obj_set_style_text_align(hint_label, LV_TEXT_ALIGN_CENTER, 0);
+    partner_label = ui::label(panel_obj, "", &bibi_font_16, 0xFF8EA4, -112);
+    lv_obj_add_event_cb(panel_obj, tapped, LV_EVENT_CLICKED, nullptr);
     for (Bone &bone : bones) {
         bone.object = sprite(icons::Icon::bone, bone_size, bone_size);
         lv_obj_set_hidden(bone.object, true);
@@ -148,7 +170,36 @@ void catch_game_init(lv_obj_t *screen) {
     lv_timer_pause(timer);
 }
 
-void catch_game_start(catch_game_done_cb done, catch_game_catch_cb catch_cb) {
+void catch_game_wait(catch_game_tap_cb alone) {
+    waiting = true;
+    on_alone = alone;
+    on_done = nullptr;
+    lv_timer_pause(timer);
+    for (Bone &bone : bones) lv_obj_set_hidden(bone.object, true);
+    lv_label_set_text(score_label, "...");
+    lv_label_set_text(hint_label, "Ждём вторую половинку.\nКоснись, чтобы играть одному");
+    lv_obj_align(hint_label, LV_ALIGN_CENTER, 0, -20);  // two lines, in the middle
+    lv_obj_set_hidden(partner_label, true);
+    lv_arc_set_value(time_ring, 100);
+    lv_obj_set_hidden(panel_obj, false);
+    lv_obj_move_foreground(panel_obj);
+}
+
+void catch_game_partner(int score, bool done) {
+    lv_obj_set_hidden(partner_label, score < 0);
+    if (score >= 0) lv_label_set_text_fmt(partner_label, done ? "Половинка: %d, всё" : "Половинка: %d", score);
+}
+
+int catch_game_caught() { return caught; }
+
+bool catch_game_waiting() { return waiting && catch_game_running(); }
+
+void catch_game_start(catch_game_done_cb done, catch_game_catch_cb catch_cb, uint32_t seed) {
+    waiting = false;
+    rng = seed;
+    lv_label_set_text(hint_label, "Наклоняй брелок");
+    lv_obj_align(hint_label, LV_ALIGN_CENTER, 0, -140);
+    catch_game_partner(seed ? 0 : -1, false);
     on_done = done;
     on_catch = catch_cb;
     caught = dropped = 0;

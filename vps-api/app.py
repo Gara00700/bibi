@@ -429,8 +429,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def pet_post(self, code, couple_id, parts):
         """pet/me/<phase>/<stage>/<form>/<generation>[/<genes>[/<hex name>]], pet/visit/<genes>,
-        pet/propose/<genes>, pet/answer/yes/<genes>, pet/answer/no, pet/act/<care>/<time>,
-        pet/seen/<event>, pet/name/<hex name> (the shared pet)."""
+        pet/propose/<genes>[/<mother>/<father>], pet/answer/yes/<genes>[/<mother>/<father>], pet/answer/no, pet/act/<care>/<time>,
+        pet/seen/<event>, pet/name/<hex name> (the shared pet), pet/duel/join|leave, pet/duel/score|done/<n>."""
         name, args = parts[0], parts[1:]
         text = None
         if name in ("me", "name") and args and not SMALL.fullmatch(args[-1]) and (name == "name" or len(args) == 6):
@@ -439,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
             if text is None:
                 self.error(400, "invalid_name")
                 return
-        if not all(SMALL.fullmatch(arg) for arg in args if not (name == "answer" and arg == args[0])):
+        if not all(SMALL.fullmatch(arg) for arg in args if not (name in ("answer", "duel") and arg == args[0])):
             self.error(400, "invalid_pet")
             return
         numbers = [int(arg) for arg in args if arg.isdecimal()]
@@ -458,12 +458,12 @@ class Handler(BaseHTTPRequestHandler):
                     return
             elif name == "visit" and len(args) == 1 and genes_ok(numbers[0]):
                 reply = pets.visit(db, couple_id, code, numbers[0])
-            elif name == "propose" and len(args) == 1 and genes_ok(numbers[0]):
-                reply = pets.propose(db, couple_id, code, numbers[0])
+            elif name == "propose" and len(args) in (1, 3) and all(map(genes_ok, numbers)):
+                reply = pets.propose(db, couple_id, code, numbers[0], tuple(numbers[1:]) or (0, 0))
             elif name == "answer" and args == ["no"]:
                 reply = pets.answer(db, couple_id, code, False, 0)
-            elif name == "answer" and len(args) == 2 and args[0] == "yes" and genes_ok(numbers[0]):
-                reply = pets.answer(db, couple_id, code, True, numbers[0])
+            elif name == "answer" and len(args) in (2, 4) and args[0] == "yes" and all(map(genes_ok, numbers)):
+                reply = pets.answer(db, couple_id, code, True, numbers[0], tuple(numbers[1:]) or (0, 0))
             elif name == "act" and len(args) == 2 and numbers[0] < pets.CARE_KINDS:
                 reply = pets.act(db, couple_id, code, numbers[0], numbers[1])
                 if reply is None:
@@ -473,6 +473,13 @@ class Handler(BaseHTTPRequestHandler):
                 reply = pets.gift(db, couple_id, code, numbers[0])
             elif name == "wave" and not args:
                 reply = pets.wave(db, couple_id, code)
+            elif name == "duel" and args == ["join"]:
+                reply = pets.duel_join(db, couple_id, code)
+            elif name == "duel" and args == ["leave"]:
+                reply = pets.duel_leave(db, couple_id, code)
+            elif (name == "duel" and len(args) == 2 and args[0] in ("score", "done") and SMALL.fullmatch(args[1])
+                  and int(args[1]) <= 999):
+                reply = pets.duel_score(db, couple_id, code, int(args[1]), args[0] == "done")
             elif name == "score" and len(args) == 1 and numbers[0] <= 999:
                 reply = pets.score(db, couple_id, code, numbers[0], today())
             elif name == "seen" and len(args) == 1:
@@ -604,6 +611,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.error(400, "no_partner")
                 else:
                     self.json_response(200, {"ok": False, "wait": refused})
+            elif path == "pets/gift":
+                with ACCOUNTS.connect() as db:
+                    refused = pets.web_gift(db, info["id"], user["id"], today())
+                if refused == "no_partner":
+                    self.error(400, "no_partner")
+                else:
+                    self.json_response(200, {"ok": refused is None})
             elif path.startswith("devices/"):
                 code = path.removeprefix("devices/")
                 if data.get("remove") is True:

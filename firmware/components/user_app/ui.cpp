@@ -669,15 +669,22 @@ void build_passport(lv_obj_t *screen) {
     pill_button(passport_panel, "Семья", 68, 184, 128, surface_high, text, Action::tree_open);
 }
 
-// The family tree: the parents above, the pet below; the app places portraits.
+// The family tree: grandparents and parents above, the pet below; the app
+// places the portraits.
+bool tree_ancestors_shown;
+lv_obj_t *tree_lines;
+
 void build_tree(lv_obj_t *screen) {
     tree_panel = panel(screen);
     action_on(tree_panel, LV_EVENT_CLICKED, Action::tree_close);
     label(tree_panel, "Семья", &bibi_font_26, text, -186);
-    const int places[3][2] = {{-90, -30}, {90, -30}, {0, 140}};
+    // Names under the parents and the pet.
+    const int places[3][2] = {{tree_parent_x[0] - 233, tree_parent_ground - 233 + 14},
+                              {tree_parent_x[1] - 233, tree_parent_ground - 233 + 14},
+                              {0, tree_pet_ground - 233 + 26}};
     for (int i = 0; i < 3; ++i) {
         tree_names[i] = label(tree_panel, "", &bibi_font_16, i == 2 ? text : muted, 0);
-        lv_obj_set_width(tree_names[i], 150);
+        lv_obj_set_width(tree_names[i], i == 2 ? 180 : 118);
         lv_label_set_long_mode(tree_names[i], LV_LABEL_LONG_MODE_DOTS);
         lv_obj_align(tree_names[i], LV_ALIGN_CENTER, places[i][0], places[i][1]);
     }
@@ -691,14 +698,21 @@ void build_tree(lv_obj_t *screen) {
         dsc.color = lv_color_hex(0x5A4238);
         dsc.width = 3;
         dsc.round_start = dsc.round_end = 1;
-        for (int side = -1; side <= 1; side += 2) {
-            dsc.p1 = {static_cast<lv_value_precise_t>(233 + side * 90), 218};
-            dsc.p2 = {233, 248};
+        auto branch = [&](float x1, float y1, float x2, float y2) {
+            dsc.p1 = {static_cast<lv_value_precise_t>(x1), static_cast<lv_value_precise_t>(y1)};
+            dsc.p2 = {static_cast<lv_value_precise_t>(x2), static_cast<lv_value_precise_t>(y2)};
             lv_draw_line(lv_event_get_layer(event), &dsc);
+        };
+        for (int side = 0; side < 2; ++side) {
+            branch(tree_parent_x[side], tree_parent_ground + 30, 233, tree_parent_ground + 52);
+            if (tree_ancestors_shown)
+                for (int i = 0; i < 2; ++i)
+                    branch(tree_grand_x[side * 2 + i], tree_grand_ground + 4, tree_parent_x[side], tree_grand_ground + 22);
         }
     }, LV_EVENT_DRAW_MAIN, nullptr);
+    tree_lines = lines;
     lv_obj_move_background(lines);
-    tree_text = label(tree_panel, "", &bibi_font_16, 0x6E625A, 176);
+    tree_text = label(tree_panel, "", &bibi_font_16, 0x6E625A, 172);
 }
 
 // ------------------------------------------------------------------ album
@@ -784,6 +798,11 @@ void build_memorial(lv_obj_t *screen) {
 }
 
 }  // namespace
+
+void set_tree_ancestors(bool shown) {
+    tree_ancestors_shown = shown;
+    if (tree_lines) lv_obj_invalidate(tree_lines);
+}
 
 lv_obj_t *label(lv_obj_t *parent, const char *text_value, const lv_font_t *font, uint32_t color, int y) {
     lv_obj_t *object = lv_label_create(parent);
