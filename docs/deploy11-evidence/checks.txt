@@ -1,0 +1,27 @@
+USB log excerpt: first 120 seconds, device A
+Board and network identifiers removed.
+I (1180) TAMA: Pet created, phase 0, 39 coins
+I (1184) BIBI_OTA: Firmware build 11 from ota_0
+I (1315) BIBI_WIFI: Trying Wi-Fi profile 1
+I (1366) BMI160: Ready at I2C 0x69; shake reaction enabled
+I (1366) BMI160: Self-test: ОК
+I (3036) BIBI_WIFI: Wi-Fi profile 1 connected
+I (4776) BIBI: Free heap: internal=11123 bytes, PSRAM=7417260 bytes
+E (43152) esp-tls-mbedtls: mbedtls_ssl_handshake returned -0x008D
+E (43158) HTTP_CLIENT: Connection failed, sock < 0
+
+Build resource usage
+RAM:   [====      ]  40.3% (used 131996 bytes from 327680 bytes)
+Flash: [======    ]  63.2% (used 2611123 bytes from 4128768 bytes)
+
+API and pet rules tests
+Ran 42 tests in 8.649s
+OK
+all pet, shop and family tests passed
+
+Mobile Chrome viewport (fixture data for signed-in views)
+Live page loads at 390 px
+Mobile tab OK: pets
+Mobile tab OK: album
+Mobile tab OK: dates
+Mobile tab OK: devices
