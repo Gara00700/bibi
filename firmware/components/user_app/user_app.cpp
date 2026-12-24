@@ -2939,18 +2939,45 @@ static void close_reset_screen() {
     last_activity = lv_tick_get();
 }
 
+// PWR on the home screen: a short press puts BIBI to sleep or wakes it, a
+// hold of about a second opens the settings. Elsewhere PWR goes back at once.
+static constexpr uint32_t settings_hold_ms = 800;
+
+static void sleep_now() {
+    close_care();
+    screen_asleep = true;
+    waking_up = false;
+    tracking_touch = false;
+    sleep_amount = 1000;
+    set_brightness(0);
+}
+
+static void wake_now(uint32_t now) {
+    last_activity = now;
+    tracking_touch = false;
+    if (screen_asleep || screen_brightness < awake_brightness()) {
+        screen_asleep = false;
+        waking_up = true;
+        wake_started = now;
+        wake_brightness = screen_brightness;
+        start_awake_cycle(now);
+        update_battery(now);
+    }
+}
+
 static void settings_tick(lv_timer_t *) {
     static bool raw = false, stable = false;
     static uint32_t edge = 0;
     const uint32_t now = lv_tick_get();
     const bool pressed = gpio_get_level(settings_key) == 0;
-    bool toggle = false;
+    bool toggle = false, release = false;
     if (raw != pressed) {
         raw = pressed;
         edge = now;
     } else if (stable != raw && now - edge >= 40) {
         stable = raw;
         toggle = stable;
+        release = !stable;
     }
     if (update_open) {
         if (toggle) {
@@ -3039,6 +3066,31 @@ static void settings_tick(lv_timer_t *) {
             screen_asleep = true;
             set_brightness(0);
         }
+        return;
+    }
+    // The home screen: sleep, wake, or a hold for the settings.
+    static bool home_press, home_held;
+    static uint32_t home_press_at;
+    if (!settings_open && !pairing_open && !power_fx_showing()) {
+        if (toggle) {
+            home_press = true;
+            home_held = false;
+            home_press_at = now;
+            return;
+        }
+        if (home_press && stable && !home_held && now - home_press_at >= settings_hold_ms) {
+            home_held = true;
+            home_press = false;
+            haptics_pulse();
+            toggle = true;  // falls through to open the settings below
+        } else if (home_press && release) {
+            home_press = false;
+            if (screen_asleep || screen_brightness == 0) wake_now(now);
+            else sleep_now();
+            return;
+        }
+    } else if (power_fx_showing() && toggle) {
+        power_fx_hide();
         return;
     }
     if (!toggle && !settings_open && !pairing_open) return;
