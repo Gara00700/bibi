@@ -310,6 +310,43 @@ bool bibi_device_call(const char *path, bool post, char *reply, size_t capacity,
     return read_bytes(url, reinterpret_cast<uint8_t *>(reply), capacity - 1, received, nullptr, post);
 }
 
+bool bibi_device_send(const char *path, const uint8_t *body, size_t size, char *reply, size_t capacity,
+                      size_t &received) {
+    received = 0;
+    if (capacity < 2) return false;
+    char url[192];
+    bibi_device_url(url, sizeof(url), path);
+    auto client = bibi_http_client(url);
+    if (!client) return false;
+    esp_http_client_set_method(client, HTTP_METHOD_POST);
+    esp_http_client_set_header(client, "Content-Type", "application/octet-stream");
+    bool ok = false;
+    if (esp_http_client_open(client, static_cast<int>(size)) == ESP_OK) {
+        size_t sent = 0;
+        while (sent < size) {
+            const int count = esp_http_client_write(client, reinterpret_cast<const char *>(body + sent),
+                                                    static_cast<int>(size - sent));
+            if (count <= 0) break;
+            sent += count;
+        }
+        const int64_t length = sent == size ? esp_http_client_fetch_headers(client) : -1;
+        if (length >= 0 && esp_http_client_get_status_code(client) == 200 &&
+            static_cast<uint64_t>(length) < capacity) {
+            while (received < static_cast<size_t>(length)) {
+                const int count = esp_http_client_read(client, reply + received, length - received);
+                if (count <= 0) break;
+                received += count;
+            }
+            ok = received == static_cast<size_t>(length);
+        }
+        esp_http_client_close(client);
+    }
+    if (!ok) ESP_LOGW(TAG, "Upload failed: %s (HTTP %d)", url, esp_http_client_get_status_code(client));
+    esp_http_client_cleanup(client);
+    reply[received] = '\0';
+    return ok;
+}
+
 bool photo_pairing_locked(void) {
     return pairing_locked.load();
 }

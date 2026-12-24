@@ -536,5 +536,56 @@ class PetTests(CoupleTests):
         for bad in ("duel/score/1000", "duel/go", "duel/score/x"):
             self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
 
+    def test_moods_travel_to_the_partner(self):
+        self.assertEqual(self.pet(CODE_A, KEY_A, "mood/3"), "OK\n")
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["mood", "3"])
+        # The web app sees it as the partner's mood, and can set its own.
+        hers = self.json("GET", "/app-api/couple/pets", cookie=self.her)["moods"]
+        self.assertEqual((hers["partner"]["mood"], hers["me"]), (3, None))
+        self.assertEqual(self.json("POST", "/app-api/couple/pets/mood", {"mood": 2}, self.her),
+                         {"ok": True, "delivered": True})
+        mine = self.json("GET", "/app-api/couple/pets", cookie=self.me)["moods"]
+        self.assertEqual((mine["me"]["mood"], mine["partner"]["mood"]), (3, 2))
+        self.assertEqual(self.call("POST", "/app-api/couple/pets/mood", {"mood": 9}, self.her)[0], 400)
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/mood/9", device=KEY_A)[0], 400)
+        with patch("time.time", return_value=time.time() + 13 * 3600):   # a mood lasts twelve hours
+            self.assertIsNone(self.json("GET", "/app-api/couple/pets", cookie=self.me)["moods"]["me"])
+
+    def test_holding_hands(self):
+        self.assertEqual(self.pet(CODE_A, KEY_A, "hand/1"), "HAND 0\n")
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8], "hand")       # B is called
+        self.assertEqual(self.pet(CODE_A, KEY_A, "hand/1"), "HAND 0\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "hand/1"), "HAND 1\n")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "hand/1"), "HAND 1\n")
+        with patch("time.time", return_value=time.time() + 10):         # B's report went stale
+            self.assertEqual(self.pet(CODE_A, KEY_A, "hand/1"), "HAND 0\n")
+        # Letting go clears a call to hold hands that was not answered.
+        self.assertEqual(self.pet(CODE_B, KEY_B, "hand/0"), "HAND 1\n")
+        with patch("time.time", return_value=time.time() + 60):
+            self.assertEqual(self.pet(CODE_B, KEY_B, "hand/1"), "HAND 0\n")
+        self.assertEqual(self.pet_line(CODE_A, KEY_A)[8], "hand")
+        self.pet(CODE_B, KEY_B, "hand/0")
+        self.assertEqual(self.pet_line(CODE_A, KEY_A)[8], "none")
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/hand/2", device=KEY_A)[0], 400)
+
+    def test_a_drawing_becomes_a_photo_for_the_partner(self):
+        import struct
+        stroke = struct.pack("<BH", 2, 3) + struct.pack("<HHHHHH", 100, 100, 200, 120, 300, 300)
+        status, body, _ = self.call("POST", f"/api/devices/{CODE_A}/pet/drawing", b"BD\x01" + stroke, device=KEY_A)
+        self.assertEqual((status, body), (200, b"OK\n"))
+        version = self.line(self.album_lines(CODE_B, KEY_B), "NEXT").split()[1]
+        self.assertNotEqual(version, "0")
+        pixels = (app.ALBUM_DIR / f"{version}.rgb565").read_bytes()
+        at = lambda x, y: pixels[(y * 466 + x) * 2:(y * 466 + x) * 2 + 2]
+        self.assertEqual(at(10, 10), b"\x00\x00")              # black background
+        self.assertEqual(at(200, 120), bytes([0xF0, 0xFA]))      # pink #FF5E87 in RGB565 (0xFAF0)
+        self.assertEqual(at(250, 210), at(200, 120))             # the line between the points
+        photos = self.json("GET", "/app-api/couple/moments", cookie=self.her)["photos"]
+        self.assertEqual(photos[0]["sender"], "partner")
+        for bad in (b"BD\x02" + stroke, b"BD\x01" + struct.pack("<BH", 9, 1) + struct.pack("<HH", 1, 1),
+                    b"BD\x01" + struct.pack("<BH", 0, 1) + struct.pack("<HH", 466, 1), b"BD\x01",
+                    b"BD\x01" + stroke[:-2]):
+            self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/drawing", bad, device=KEY_A)[0], 400)
+
 if __name__ == "__main__":
     unittest.main()

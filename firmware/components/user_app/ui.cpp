@@ -12,7 +12,7 @@ namespace ui {
 
 lv_obj_t *clock_label, *battery_ring, *couple_pill, *couple_label, *couple_icon;
 lv_obj_t *notice, *notice_title, *notice_icon, *needs_layer, *care_hint;
-lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value, *background_value;
+lv_obj_t *settings_panel, *settings_list, *vibration_value, *background_value;
 lv_obj_t *care_panel, *care_name, *care_age, *care_status;
 lv_obj_t *memorial_panel, *memorial_title, *memorial_text;
 lv_obj_t *species_panel, *name_panel, *name_label, *name_gender, *letters_panel, *letters_name, *letters_letter,
@@ -406,33 +406,50 @@ void build_status(lv_obj_t *screen) {
 
 // ------------------------------------------------------------------- games
 
+lv_obj_t *games_pages[2];
+int games_page_shown;
+
 void build_games(lv_obj_t *screen) {
-    // Eight games on a ring, like the care screen; tap the middle to go back.
+    // Games on a ring, like the care screen, on two pages; tap the middle to go back.
     games_panel = panel(screen);
     action_on(games_panel, LV_EVENT_GESTURE_DOWN, Action::games_close);
     struct Game { const char *name; icons::Icon icon; Action id; };
-    static const Game games[] = {
+    static const Game first[] = {
         {"Угадайка", icons::Icon::ball, Action::game_guess}, {"Ловля", icons::Icon::bone, Action::game_catch},
         {"Пузыри", icons::Icon::bubbles, Action::game_bubbles}, {"Прыжки", icons::Icon::jump, Action::game_jump},
         {"Прятки", icons::Icon::plant, Action::game_hide}, {"Память", icons::Icon::memory, Action::game_memory},
-        {"Трюки", icons::Icon::paw, Action::game_train}, {"В гости", icons::Icon::house, Action::game_visit},
+        {"Трюки", icons::Icon::paw, Action::game_train}, {"Ещё", icons::Icon::games, Action::games_page},
     };
-    for (int i = 0; i < 8; ++i) {
-        const float angle = (-90 + 45 * i) * 0.0174533f;
-        const int x = static_cast<int>(std::lround(std::cos(angle) * care_radius));
-        const int y = static_cast<int>(std::lround(std::sin(angle) * care_radius));
-        lv_obj_t *button = round_button(games_panel, care_size, x, y - 8, games[i].id);
-        lv_obj_set_user_data(button, reinterpret_cast<void *>(static_cast<intptr_t>(games[i].icon)));
-        lv_obj_add_event_cb(button, [](lv_event_t *event) {
-            lv_obj_t *target = lv_event_get_current_target_obj(event);
-            lv_area_t area;
-            lv_obj_get_coords(target, &area);
-            icons::draw(lv_event_get_layer(event),
-                        static_cast<icons::Icon>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(target))),
-                        (area.x1 + area.x2 + 1) / 2.0f, (area.y1 + area.y2 + 1) / 2.0f, 44, surface_high);
-        }, LV_EVENT_DRAW_POST, nullptr);
-        lv_obj_t *caption = label(games_panel, games[i].name, &bibi_font_16, muted, 0);
-        lv_obj_align(caption, LV_ALIGN_CENTER, x, y + care_size / 2 + 4);
+    static const Game second[] = {
+        {"Рыбалка", icons::Icon::fish, Action::game_fishing}, {"Лабиринт", icons::Icon::maze, Action::game_maze},
+        {"Змейка", icons::Icon::snake, Action::game_snake}, {"В гости", icons::Icon::house, Action::game_visit},
+        {"Назад", icons::Icon::games, Action::games_page},
+    };
+    const Game *pages[2] = {first, second};
+    const int counts[2] = {8, 5};
+    for (int page = 0; page < 2; ++page) {
+        lv_obj_t *holder = box(games_panel);
+        lv_obj_set_size(holder, 466, 466);
+        lv_obj_center(holder);
+        games_pages[page] = holder;
+        for (int i = 0; i < counts[page]; ++i) {
+            const Game &game = pages[page][i];
+            const float angle = (-90 + 360.0f / counts[page] * i) * 0.0174533f;
+            const int x = static_cast<int>(std::lround(std::cos(angle) * care_radius));
+            const int y = static_cast<int>(std::lround(std::sin(angle) * care_radius));
+            lv_obj_t *button = round_button(holder, care_size, x, y - 8, game.id);
+            lv_obj_set_user_data(button, reinterpret_cast<void *>(static_cast<intptr_t>(game.icon)));
+            lv_obj_add_event_cb(button, [](lv_event_t *event) {
+                lv_obj_t *target = lv_event_get_current_target_obj(event);
+                lv_area_t area;
+                lv_obj_get_coords(target, &area);
+                icons::draw(lv_event_get_layer(event),
+                            static_cast<icons::Icon>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(target))),
+                            (area.x1 + area.x2 + 1) / 2.0f, (area.y1 + area.y2 + 1) / 2.0f, 44, surface_high);
+            }, LV_EVENT_DRAW_POST, nullptr);
+            lv_obj_t *caption = label(holder, game.name, &bibi_font_16, muted, 0);
+            lv_obj_align(caption, LV_ALIGN_CENTER, x, y + care_size / 2 + 4);
+        }
     }
     lv_obj_t *middle = lv_button_create(games_panel);
     lv_obj_remove_style_all(middle);
@@ -442,6 +459,7 @@ void build_games(lv_obj_t *screen) {
     label(middle, "Во что", &bibi_font_26, text, -26);
     label(middle, "играем?", &bibi_font_26, text, 6);
     label(middle, "Игры дают монеты", &bibi_font_16, icons::coin_color, 40);
+    show_games_page(0);
 }
 
 // The needs ring on the home screen: two short arcs on each side.
@@ -799,6 +817,11 @@ void build_memorial(lv_obj_t *screen) {
 
 }  // namespace
 
+void show_games_page(int page) {
+    games_page_shown = page < 0 ? 1 - games_page_shown : page;
+    for (int i = 0; i < 2; ++i) lv_obj_set_hidden(games_pages[i], i != games_page_shown);
+}
+
 void set_tree_ancestors(bool shown) {
     tree_ancestors_shown = shown;
     if (tree_lines) lv_obj_invalidate(tree_lines);
@@ -904,10 +927,8 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     lv_obj_set_flex_align(settings_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_ver(settings_list, (list_height - row_height) / 2, 0);
     lv_obj_set_style_pad_row(settings_list, 6, 0);
-    settings_row(settings_list, LV_SYMBOL_VOLUME_MAX, "Громкость", &volume_value, Action::volume);
     settings_row(settings_list, LV_SYMBOL_BELL, "Вибрация", &vibration_value, Action::vibration);
     settings_row(settings_list, LV_SYMBOL_IMAGE, "Фон", &background_value, Action::background);
-    settings_row(settings_list, LV_SYMBOL_AUDIO, "Проверить звук", nullptr, Action::sound_test);
     settings_row(settings_list, LV_SYMBOL_WIFI, "Wi-Fi", nullptr, Action::wifi_setup);
     settings_row(settings_list, LV_SYMBOL_HOME, "Мой Биби", nullptr, Action::my_bibi);
     settings_row(settings_list, LV_SYMBOL_CLOSE, "Отвязать", nullptr, Action::reset_open, danger);

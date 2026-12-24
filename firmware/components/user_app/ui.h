@@ -64,9 +64,7 @@ struct ShopView {
 };
 
 enum class Action : intptr_t {
-    volume,          // cycle the speaker volume
     vibration,       // cycle the vibration strength
-    sound_test,
     wifi_setup,
     my_bibi,
     reset_open,
@@ -86,6 +84,10 @@ enum class Action : intptr_t {
     game_jump,
     game_hide,
     game_memory,
+    game_fishing,
+    game_maze,
+    game_snake,
+    games_page,      // the games screen: the other page of games
     shop_prev,       // the shop: swipe or arrows
     shop_next,
     shop_buy,
@@ -156,7 +158,6 @@ extern lv_obj_t *care_hint;
 // Panels.
 extern lv_obj_t *settings_panel;
 extern lv_obj_t *settings_list;
-extern lv_obj_t *volume_value;
 extern lv_obj_t *vibration_value;
 extern lv_obj_t *background_value;
 extern lv_obj_t *care_panel;
@@ -165,6 +166,8 @@ extern lv_obj_t *care_age;
 extern lv_obj_t *care_status;
 extern lv_obj_t *status_panel;
 extern lv_obj_t *games_panel;
+// page 0 or 1 of the games ring; -1 turns to the other one.
+void show_games_page(int page);
 extern lv_obj_t *game_label;     // score line at the top of the home screen during a game
 extern lv_obj_t *game_arrows;    // "<  >" hint while a guess is expected
 extern lv_obj_t *shop_panel;

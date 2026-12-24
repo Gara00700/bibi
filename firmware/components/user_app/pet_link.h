@@ -31,7 +31,7 @@ struct FamilyNames {
     uint32_t ancestors[4];
 };
 
-enum class PetRequest : uint8_t { none, visit, propose, answer_yes, answer_no, gift, wave, score };
+enum class PetRequest : uint8_t { none, visit, propose, answer_yes, answer_no, gift, wave, score, mood };
 
 // --- for the application, with the LVGL lock held
 // The pet of this keychain; sent when it changes.
@@ -58,6 +58,16 @@ void pet_link_duel_start();
 void pet_link_duel_stop();
 bool pet_link_duel_running();
 
+// "Держу за руку": while the hand screen is open a task of its own tells the
+// server about once a second whether a finger is on the heart, and hands back
+// whether the partner holds too (bibi_hand_partner).
+void pet_link_hand_start();
+void pet_link_hand_set(bool holding);
+void pet_link_hand_stop();
+// A drawing for the partner's keychain (copied); sent with the next poll,
+// then bibi_drawing_sent() tells how it went. False while one is waiting.
+bool pet_link_send_drawing(const uint8_t *data, size_t size);
+
 // --- for the photo sync task, without the lock
 bool pet_link_parse(const char *line, PetStatus &status);
 // The PARTNER line after it.
@@ -77,3 +87,5 @@ void bibi_duel_alone();
 // This keychain's bones so far; done once its game is over.
 int bibi_duel_score(bool &done);
 void bibi_duel_partner(int caught, bool done);
+void bibi_hand_partner(bool holding);
+void bibi_drawing_sent(bool ok);

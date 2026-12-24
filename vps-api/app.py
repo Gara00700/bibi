@@ -14,6 +14,7 @@ from datetime import date as Date, datetime
 from zoneinfo import ZoneInfo
 from accounts import Accounts, COOKIE_NAME, SESSION_TTL
 import couple
+import drawing
 import pets
 
 
@@ -282,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
                     "togetherDays": couple.together_days(info["together_since"], day)})
         elif path == "pets":
             with ACCOUNTS.connect() as db:
-                self.json_response(200, pets.web_summary(db, info["id"], user["id"], today()))
+                self.json_response(200, pets.web_summary(db, info["id"], user["id"], today(), info["partner"]))
         elif path.startswith(("photo/", "thumb/")):
             kind, _, version = path.partition("/")
             if not self.photo_visible(info["id"], version):
@@ -412,6 +413,8 @@ class Handler(BaseHTTPRequestHandler):
                     owner = db.execute("SELECT owner FROM couples WHERE id=?", (couple_id,)).fetchone()[0]
                     couple.react(db, couple_id, version, holder if holder is not None else owner, reaction)
                 self.text("SENT\n")
+            elif kind == "pet" and value == "drawing":
+                self.drawing(couple_id, holder)
             elif kind == "pet":
                 self.pet_post(code, couple_id, value.split("/"))
             elif kind in ("delivered", "seen"):
@@ -426,6 +429,30 @@ class Handler(BaseHTTPRequestHandler):
                 self.text("OK\n")
             else:
                 self.error(404, "not_found")
+
+    def drawing(self, couple_id, holder):
+        """A drawing from the keychain: its strokes become a photo for the partner."""
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            length = -1
+        if not 0 < length <= drawing.MOST_BYTES:
+            self.error(400, "invalid_drawing")
+            return
+        strokes = drawing.parse(self.rfile.read(length))
+        if strokes is None:
+            self.error(400, "invalid_drawing")
+            return
+        with ACCOUNTS.connect() as db:
+            sender = holder if holder is not None else db.execute(
+                "SELECT owner FROM couples WHERE id=?", (couple_id,)).fetchone()[0]
+        try:
+            save_photo(drawing.render(strokes), couple_id, sender)
+        except (OSError, sqlite3.Error) as error:
+            self.log_error("Could not store a drawing (%s)", type(error).__name__)
+            self.error(503, "storage_error")
+            return
+        self.text("OK\n")
 
     def pet_post(self, code, couple_id, parts):
         """pet/me/<phase>/<stage>/<form>/<generation>[/<genes>[/<hex name>]], pet/visit/<genes>,
@@ -480,6 +507,10 @@ class Handler(BaseHTTPRequestHandler):
             elif (name == "duel" and len(args) == 2 and args[0] in ("score", "done") and SMALL.fullmatch(args[1])
                   and int(args[1]) <= 999):
                 reply = pets.duel_score(db, couple_id, code, int(args[1]), args[0] == "done")
+            elif name == "mood" and len(args) == 1 and numbers[0] <= pets.MOODS:
+                reply = pets.mood(db, couple_id, code, numbers[0])
+            elif name == "hand" and args in (["0"], ["1"]):
+                reply = pets.hand(db, couple_id, code, args == ["1"])
             elif name == "score" and len(args) == 1 and numbers[0] <= 999:
                 reply = pets.score(db, couple_id, code, numbers[0], today())
             elif name == "seen" and len(args) == 1:
@@ -611,6 +642,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.error(400, "no_partner")
                 else:
                     self.json_response(200, {"ok": False, "wait": refused})
+            elif path == "pets/mood":
+                value = data.get("mood")
+                if type(value) is not int or not 0 <= value <= pets.MOODS:
+                    self.error(400, "invalid_mood")
+                    return
+                with ACCOUNTS.connect() as db:
+                    refused = pets.web_mood(db, info["id"], user["id"], value)
+                self.json_response(200, {"ok": True, "delivered": refused is None})
             elif path == "pets/gift":
                 with ACCOUNTS.connect() as db:
                     refused = pets.web_gift(db, info["id"], user["id"], today())

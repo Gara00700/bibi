@@ -17,6 +17,7 @@
 #include "genes.h"
 #include "room.h"
 #include "minigames.h"
+#include "together.h"
 #include "lvgl.h"
 #include "pet.h"
 #include "photo_reactions.h"
@@ -161,7 +162,6 @@ int main(int argc, char **argv) {
             ui::hide_notice();
         }},
         {"settings", [] {
-            lv_label_set_text(ui::volume_value, "65%");
             lv_label_set_text(ui::vibration_value, "Средне");
             for (lv_obj_t *other : {ui::reset_panel, ui::pairing_panel, ui::wifi_panel, ui::update_panel,
                                     ui::welcome_panel, ui::care_panel, ui::memorial_panel, ui::status_panel,
@@ -486,13 +486,38 @@ int main(int argc, char **argv) {
             ui::set_tree_ancestors(false);
             for (int i = 0; i < 7; ++i) pet_portrait_hide(i);
         }},
+        {"together", [] {
+            static bool ready;
+            if (!ready) {
+                ready = true;
+                together_init(lv_screen_active(), TogetherHooks{});
+            }
+            together_open();
+            run("together-menu", 6, [](int) {});
+            PetLook partner = look(genes::Species::cat, 2);
+            together_open_hand(look(genes::Species::dog, 1), &partner);
+            run("together-hand", 6, [](int) {});
+            together_hand_partner(true);
+            run("together-hand-partner", 6, [](int) {});
+            together_open_mood();
+            run("together-mood", 6, [](int) {});
+            together_open_draw();
+            run("together-draw", 6, [](int) {});
+            together_close();
+        }},
         {"minigames", [] {
-            static const char *const names[] = {"game-train", "game-bubbles", "game-jump", "game-hide", "game-memory"};
-            for (int i = 0; i < 5; ++i) {
+            static const char *const names[] = {"game-train", "game-bubbles", "game-jump",  "game-hide",
+                                                "game-memory", "game-fishing", "game-maze", "game-snake"};
+            for (int i = 0; i < minigame_count; ++i) {
                 panel_scene(names[i], nullptr, 1);
                 minigame_start(static_cast<MiniGame>(i), look(genes::Species::fox, 1), i == 0 ? "Учим: сидеть" : "",
-                               nullptr, nullptr);
-                run(names[i], i == 1 ? 60 : 24, [](int) {});
+                               nullptr);
+                // Tilt games get a slow circular tilt, as if the keychain were swayed.
+                static int game_index;
+                game_index = i;
+                run(names[i], i == 1 || i >= 5 ? 60 : i == 3 ? 70 : 24, [](int f) {
+                    if (game_index >= 5) minigame_tilt(static_cast<int>(std::sin(f / 9.0) * 80), static_cast<int>(std::cos(f / 13.0) * 80));
+                });
                 minigame_stop();
             }
         }},
