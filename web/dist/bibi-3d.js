@@ -3,7 +3,7 @@
 (() => {
   const canvas = document.querySelector('#bibiModel');
   const stage = canvas.parentElement;
-  const hint = stage.nextElementSibling;
+  const hint = stage.nextElementSibling.querySelector('.product-hint');
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   let visible = false;
   let scene;
@@ -54,6 +54,7 @@
       attribute vec3 normal;
       uniform vec2 angle;
       uniform float aspect;
+      uniform float lift;
       varying vec3 surfaceNormal;
       varying vec2 uv;
       vec3 rotate(vec3 point) {
@@ -67,7 +68,7 @@
         surfaceNormal = rotate(normal);
         uv = vec2(.5 + position.x / 34.8, .5 - position.y / 34.8);
         float perspective = 1. + point.z / 260.;
-        gl_Position = vec4(point.x / (aspect * 36.), point.y / 36., point.z / 80., perspective);
+        gl_Position = vec4(point.x / (aspect * 36.), (point.y + lift) / 36., point.z / 80., perspective);
       }`);
     attach(gl.FRAGMENT_SHADER, `
       precision mediump float;
@@ -153,6 +154,7 @@
 
     const angle = gl.getUniformLocation(program, 'angle');
     const aspect = gl.getUniformLocation(program, 'aspect');
+    const lift = gl.getUniformLocation(program, 'lift');
     const color = gl.getUniformLocation(program, 'color');
     const screen = gl.getUniformLocation(program, 'screen');
     const shellCount = caseVertices.length / 6;
@@ -161,6 +163,11 @@
     let frame = 0;
     let interactive = false;
     let pointer;
+    let previousFrame = 0;
+    let elapsed = 0;
+    let orbitYaw = 0;
+    let orbitPitch = 0;
+    let orbitLift = 0;
 
     function draw(time) {
       frame = 0;
@@ -174,9 +181,18 @@
         canvas.height = height;
         gl.viewport(0, 0, width, height);
       }
-      const animate = !motion.matches && !interactive;
-      gl.uniform2f(angle, pitch, yaw + (animate ? Math.sin(time / 1600) * 0.12 : 0));
+      const paused = document.documentElement.dataset.motionPaused === 'true';
+      const animate = !paused && !motion.matches && !interactive;
+      if (animate && previousFrame) {
+        elapsed += Math.min(time - previousFrame, 34) / 1000;
+        orbitYaw = Math.sin(elapsed * .82) * .21;
+        orbitPitch = Math.sin(elapsed * .56) * .10;
+        orbitLift = Math.sin(elapsed * 1.18) * 1.65;
+      }
+      previousFrame = animate ? time : 0;
+      gl.uniform2f(angle, pitch + orbitPitch, yaw + orbitYaw);
       gl.uniform1f(aspect, width / height);
+      gl.uniform1f(lift, orbitLift);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.uniform1i(screen, 0);
       for (const material of materials) {
@@ -193,8 +209,9 @@
     }
     function rotate(dx, dy) {
       interactive = true;
-      yaw += dx;
-      pitch = Math.max(-1.35, Math.min(1.35, pitch + dy));
+      yaw += dx + orbitYaw;
+      pitch = Math.max(-1.35, Math.min(1.35, pitch + dy + orbitPitch));
+      orbitYaw = orbitPitch = orbitLift = 0;
       resume();
     }
 
@@ -215,7 +232,11 @@
       event.preventDefault();
       rotate(...directions[event.key]);
     });
-    motion.addEventListener('change', resume);
+    document.addEventListener('bibi-motion-change', () => {
+      previousFrame = 0;
+      if (motion.matches) orbitYaw = orbitPitch = orbitLift = 0;
+      resume();
+    });
     new ResizeObserver(resume).observe(stage);
     return { resume };
   }
