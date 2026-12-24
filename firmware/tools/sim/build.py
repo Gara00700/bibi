@@ -76,13 +76,17 @@ def to_images():
             round_image = Image.new("RGB", (466, 466), (24, 24, 28))
             round_image.paste(image, (0, 0), mask)
             frames.append(round_image)
-            raw.unlink()
+            # BIBI_SIM_KEEP_FRAMES=1 keeps the raw frames for tools that need every
+            # frame in full colour (the overview video).
+            if not os.environ.get("BIBI_SIM_KEEP_FRAMES"):
+                raw.unlink()
         if not frames:
             continue
         frames[len(frames) // 2].save(OUT / f"{folder.name}.png")
         frames[0].save(OUT / f"{folder.name}.gif", save_all=True, append_images=frames[1:],
                        duration=40, loop=0, optimize=False)
-        folder.rmdir()
+        if not os.environ.get("BIBI_SIM_KEEP_FRAMES"):
+            folder.rmdir()
         print(f"{folder.name}: {len(frames)} frames")
 
 
