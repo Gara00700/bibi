@@ -19,6 +19,7 @@
 #include "minigames.h"
 #include "together.h"
 #include "power_fx.h"
+#include "update_fx.h"
 #include "lvgl.h"
 #include "pet.h"
 #include "photo_reactions.h"
@@ -194,7 +195,6 @@ int main(int argc, char **argv) {
             panel_scene("wifi", ui::wifi_panel, 10);
         }},
         {"reset", [] { panel_scene("reset", ui::reset_panel, 10); }},
-        {"update", [] { ui::set_update_progress(62); panel_scene("update", ui::update_panel, 10); }},
         {"welcome", [] { ui::play_welcome(); panel_scene("welcome", ui::welcome_panel, 30); }},
         {"reactions", [] {
             static lv_obj_t *photo = nullptr;
@@ -486,6 +486,23 @@ int main(int argc, char **argv) {
             panel_scene("tree-grandparents", ui::tree_panel, 6);
             ui::set_tree_ancestors(false);
             for (int i = 0; i < 7; ++i) pet_portrait_hide(i);
+        }},
+        {"update", [] {
+            static bool ready;
+            if (!ready) {
+                ready = true;
+                update_fx_init(ui::update_panel);
+            }
+            panel_scene("update", ui::update_panel, 1);
+            update_fx_start(static_cast<int>(genes::Species::dog));
+            update_fx_active(true);
+            run("update", 90, [](int f) {
+                const int percent = f < 70 ? f * 100 / 70 : 100;
+                ui::set_update_progress(percent);
+                update_fx_progress(percent);
+            });
+            update_fx_stop();
+            lv_obj_set_hidden(ui::update_panel, true);
         }},
         {"power", [] {
             static bool ready;

@@ -12,7 +12,7 @@ namespace ui {
 
 lv_obj_t *clock_label, *battery_ring, *couple_pill, *couple_label, *couple_icon;
 lv_obj_t *notice, *notice_title, *notice_icon, *needs_layer, *care_hint;
-lv_obj_t *settings_panel, *settings_list, *vibration_value, *background_value;
+lv_obj_t *settings_panel, *settings_list, *vibration_value, *background_value, *update_value;
 lv_obj_t *care_panel, *care_name, *care_age, *care_status;
 lv_obj_t *memorial_panel, *memorial_title, *memorial_text;
 lv_obj_t *species_panel, *name_panel, *name_label, *name_gender, *letters_panel, *letters_name, *letters_letter,
@@ -932,6 +932,7 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     settings_row(settings_list, LV_SYMBOL_IMAGE, "Фон", &background_value, Action::background);
     settings_row(settings_list, LV_SYMBOL_WIFI, "Wi-Fi", nullptr, Action::wifi_setup);
     settings_row(settings_list, LV_SYMBOL_HOME, "Мой Биби", nullptr, Action::my_bibi);
+    settings_row(settings_list, LV_SYMBOL_REFRESH, "Обновление", &update_value, Action::update_check);
     settings_row(settings_list, LV_SYMBOL_CLOSE, "Отвязать", nullptr, Action::reset_open, danger);
     lv_obj_add_event_cb(settings_list, settings_scrolled, LV_EVENT_SCROLL, nullptr);
     label(settings_panel, "PWR — назад", &bibi_font_16, muted, 192);
@@ -996,12 +997,10 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     lv_obj_set_style_arc_color(update_ring, lv_color_hex(accent), LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(update_ring, true, LV_PART_INDICATOR);
     lv_obj_set_clickable(update_ring, false);
-    lv_obj_t *download = disk(update_panel, 64, accent_soft);
-    lv_obj_align(download, LV_ALIGN_CENTER, 0, -82);
-    symbol(download, LV_SYMBOL_DOWNLOAD, &lv_font_montserrat_26, accent);
-    label(update_panel, "Обновляем Биби", &bibi_font_26, text, -20);
-    update_label = label(update_panel, "0%", &bibi_font_26, accent, 22);
-    update_hint = label(update_panel, "Не выключай Биби", &bibi_font_16, muted, 62);
+    // The pet in a hard hat with gears and falling data: update_fx.cpp.
+    label(update_panel, "Обновляем Биби", &bibi_font_20, text, -178);
+    update_label = label(update_panel, "0%", &bibi_font_26, accent, 96);
+    update_hint = label(update_panel, "Не выключай Биби", &bibi_font_16, muted, 132);
 
     // Welcome after pairing.
     welcome_panel = panel(screen);
