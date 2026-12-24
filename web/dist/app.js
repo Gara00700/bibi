@@ -882,6 +882,9 @@ function showStep(step) {
   app.inert = true;
   registration.classList.add('open');
   registration.setAttribute('aria-hidden', 'false');
+  registration.classList.toggle('landing', step === 'welcome');
+  if (registration.dataset.step && registration.dataset.step !== step) registration.scrollTop = 0;
+  registration.dataset.step = step;
   $$('.step').forEach(item => item.classList.toggle('active', item.dataset.registerStep === step));
 }
 
@@ -965,6 +968,7 @@ async function joinInvite() {
 }
 
 $('#startRegistration').addEventListener('click', () => showAccount('register'));
+$('[data-create-account]').addEventListener('click', () => showAccount('register'));
 $('#existingAccount').addEventListener('click', () => showAccount('login'));
 $('#switchAccountMode').addEventListener('click', () => showAccount(accountMode === 'register' ? 'login' : 'register'));
 $('#accountBack').addEventListener('click', () => showStep('welcome'));
