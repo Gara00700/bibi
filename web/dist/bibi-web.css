@@ -70,7 +70,7 @@
   isolation: isolate;
   aspect-ratio: 1;
   background:
-    radial-gradient(ellipse at 50% 49%, #6b438f 0%, #432b62 25%, #241936 52%, transparent 73%);
+    radial-gradient(ellipse at 50% 49%, #734964 0%, #493049 25%, #27192f 52%, transparent 73%);
 }
 .product-stage::before, .product-stage::after {
   content: "";

@@ -63,11 +63,11 @@
         return vec3(c * pitch.x + d * pitch.z, pitch.y, -d * pitch.x + c * pitch.z);
       }
       void main() {
-        vec3 point = rotate(position - vec3(0., 4., 12.));
+        vec3 point = rotate(position - vec3(0., 2.8, 11.8));
         surfaceNormal = rotate(normal);
         uv = vec2(.5 + position.x / 34.8, .5 - position.y / 34.8);
         float perspective = 1. + point.z / 260.;
-        gl_Position = vec4(point.x / (aspect * 42.), point.y / 42., point.z / 80., perspective);
+        gl_Position = vec4(point.x / (aspect * 36.), point.y / 36., point.z / 80., perspective);
       }`);
     attach(gl.FRAGMENT_SHADER, `
       precision mediump float;
@@ -81,7 +81,10 @@
         float key = max(0., dot(n, normalize(vec3(-.6,.8,-1.))));
         float edge = max(0., dot(n, normalize(vec3(1.,-.3,.5))));
         float rim = pow(1. - abs(n.z), 2.);
-        vec3 plastic = color * (.43 + key * .68) + vec3(.24,.12,.32) * (edge + rim * .4);
+        float faceGlow = (1. - smoothstep(.1, 1.1, distance(uv, vec2(.23, .18)))) * .12;
+        float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898,78.233))) * 43758.5453) * .026;
+        vec3 plastic = color * (.49 + key * .59 + faceGlow - grain)
+          + vec3(.23,.12,.22) * (edge + rim * .4);
         if (screen) {
           float border = smoothstep(.405, .49, length(uv - .5));
           float gloss = smoothstep(.12, .95, uv.x - uv.y + .45) * .17;
@@ -102,9 +105,24 @@
       }),
       image.decode(),
     ]);
-    const frontCount = new DataView(mesh).getUint32(0, true);
-    const packed = new Int16Array(mesh, 4);
-    if (packed.length % 18 || frontCount * 6 >= packed.length) throw new Error('Invalid model');
+    const materials = [
+      { color: [.95, .65, .76] },
+      { color: [.88, .53, .68] },
+      { color: [.43, .22, .37] },
+      { color: [.51, .28, .68] },
+      { color: [.10, .055, .15] },
+    ];
+    const header = new DataView(mesh);
+    let offset = 0;
+    for (const [index, material] of materials.entries()) {
+      material.start = offset;
+      material.count = header.getUint32(index * 4, true);
+      offset += material.count;
+    }
+    const packed = new Int16Array(mesh, materials.length * 4);
+    if (packed.length !== offset * 6 || materials.some(({ count }) => count % 3 || !count)) {
+      throw new Error('Invalid model');
+    }
     const caseVertices = Float32Array.from(packed, (value, index) => value / (index % 6 < 3 ? 100 : 32767));
     const screenVertices = [];
     function glassVertex(angle, radius) {
@@ -138,7 +156,7 @@
     const color = gl.getUniformLocation(program, 'color');
     const screen = gl.getUniformLocation(program, 'screen');
     const shellCount = caseVertices.length / 6;
-    let yaw = 0.34;
+    let yaw = 0.48;
     let pitch = -0.15;
     let frame = 0;
     let interactive = false;
@@ -161,10 +179,10 @@
       gl.uniform1f(aspect, width / height);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.uniform1i(screen, 0);
-      gl.uniform3f(color, .72, .51, .87);
-      gl.drawArrays(gl.TRIANGLES, 0, frontCount);
-      gl.uniform3f(color, .39, .24, .58);
-      gl.drawArrays(gl.TRIANGLES, frontCount, shellCount - frontCount);
+      for (const material of materials) {
+        gl.uniform3fv(color, material.color);
+        gl.drawArrays(gl.TRIANGLES, material.start, material.count);
+      }
       gl.uniform1i(screen, 1);
       gl.drawArrays(gl.TRIANGLES, shellCount, screenVertices.length / 6);
       if (animate) resume();
