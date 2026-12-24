@@ -56,7 +56,7 @@
     const seconds = elapsed / 1000;
     const mobile = width < 760;
     const horizon = height * (mobile ? .19 : .37);
-    const origin = width * (mobile ? .51 : .60);
+    const origin = width * .50;
     const unit = Math.min(width, 1240);
     context.clearRect(0, 0, width, height);
 
