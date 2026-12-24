@@ -53,6 +53,7 @@ void show_only(lv_obj_t *panel) {
     for (lv_obj_t *other : {menu_panel, hand_panel, draw_panel, mood_panel})
         lv_obj_set_hidden(other, other != panel);
     if (panel) lv_obj_move_foreground(panel);
+    if (panel == menu_panel || panel == mood_panel) ui::pop_in(panel);
 }
 
 // A round button with an icon drawn in it and a caption below.

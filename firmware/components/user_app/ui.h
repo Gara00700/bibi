@@ -168,6 +168,10 @@ extern lv_obj_t *status_panel;
 extern lv_obj_t *games_panel;
 // page 0 or 1 of the games ring; -1 turns to the other one.
 void show_games_page(int page);
+// Springs the buttons of a ring panel out from the middle.
+void pop_in(lv_obj_t *panel);
+// A short word that rises over the pet and fades ("+5").
+void float_text(lv_obj_t *screen, const char *text, uint32_t color);
 extern lv_obj_t *game_label;     // score line at the top of the home screen during a game
 extern lv_obj_t *game_arrows;    // "<  >" hint while a guess is expected
 extern lv_obj_t *shop_panel;

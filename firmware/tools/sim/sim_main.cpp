@@ -18,6 +18,7 @@
 #include "room.h"
 #include "minigames.h"
 #include "together.h"
+#include "power_fx.h"
 #include "lvgl.h"
 #include "pet.h"
 #include "photo_reactions.h"
@@ -485,6 +486,37 @@ int main(int argc, char **argv) {
             panel_scene("tree-grandparents", ui::tree_panel, 6);
             ui::set_tree_ancestors(false);
             for (int i = 0; i < 7; ++i) pet_portrait_hide(i);
+        }},
+        {"power", [] {
+            static bool ready;
+            if (!ready) {
+                ready = true;
+                power_fx_init(lv_screen_active());
+            }
+            power_fx_plugged(64);
+            run("power-plugged", 110, [](int) {});
+            power_fx_full();
+            run("power-full", 60, [](int) {});
+            power_fx_low(12);
+            run("power-low", 60, [](int) {});
+            power_fx_unplugged(80);
+            run("power-unplugged", 40, [](int) {});
+            power_fx_hide();
+            power_fx_home(true, 64, true);
+            run("power-home-charging", 40, [](int) {});
+            power_fx_home(false, 8, true);
+            run("power-home-low", 40, [](int) {});
+            power_fx_home(false, 80, false);
+        }},
+        {"popin", [] {
+            panel_scene("popin-care", ui::care_panel, 1);
+            ui::pop_in(ui::care_panel);
+            run("popin-care", 14, [](int) {});
+            panel_scene("popin-games", ui::games_panel, 1);
+            ui::pop_in(ui::games_panel);
+            run("popin-games", 14, [](int) {});
+            ui::float_text(lv_screen_active(), "+12", 0xFFC94D);
+            run("float-coins", 40, [](int) {});
         }},
         {"together", [] {
             static bool ready;

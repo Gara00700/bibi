@@ -820,6 +820,7 @@ void build_memorial(lv_obj_t *screen) {
 void show_games_page(int page) {
     games_page_shown = page < 0 ? 1 - games_page_shown : page;
     for (int i = 0; i < 2; ++i) lv_obj_set_hidden(games_pages[i], i != games_page_shown);
+    if (page < 0) pop_in(games_pages[games_page_shown]);
 }
 
 void set_tree_ancestors(bool shown) {
@@ -1056,7 +1057,93 @@ void show_notice(const char *title, const lv_image_dsc_t *icon, bool heart) {
     lv_anim_start(&rise);
 }
 
-void hide_notice() { lv_obj_set_hidden(notice, true); }
+void hide_notice() {
+    if (lv_obj_is_hidden(notice)) return;
+    // Slides down a little and goes.
+    lv_anim_t fall;
+    lv_anim_init(&fall);
+    lv_anim_set_var(&fall, notice);
+    lv_anim_set_values(&fall, 0, 24);
+    lv_anim_set_duration(&fall, 220);
+    lv_anim_set_path_cb(&fall, lv_anim_path_ease_in);
+    lv_anim_set_exec_cb(&fall, [](void *object, int32_t y) {
+        lv_obj_set_style_translate_y(static_cast<lv_obj_t *>(object), y, 0);
+    });
+    lv_anim_set_completed_cb(&fall, [](lv_anim_t *anim) {
+        lv_obj_t *object = static_cast<lv_obj_t *>(anim->var);
+        lv_obj_set_hidden(object, true);
+        lv_obj_set_style_translate_y(object, 0, 0);
+    });
+    lv_anim_start(&fall);
+}
+
+void pop_in(lv_obj_t *panel) {
+    // The buttons of a ring start near the middle and spring out to their places.
+    lv_obj_update_layout(panel);
+    lv_area_t box;
+    lv_obj_get_coords(panel, &box);
+    const int cx = (box.x1 + box.x2) / 2, cy = (box.y1 + box.y2) / 2;
+    const uint32_t count = lv_obj_get_child_count(panel);
+    int order = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        lv_obj_t *child = lv_obj_get_child(panel, static_cast<int32_t>(i));
+        if (lv_obj_is_hidden(child)) continue;
+        if (lv_obj_get_width(child) >= 400 && lv_obj_get_height(child) >= 400) {
+            pop_in(child);  // a page holding a ring of its own
+            continue;
+        }
+        lv_area_t area;
+        lv_obj_get_coords(child, &area);
+        const int dx = (area.x1 + area.x2) / 2 - cx, dy = (area.y1 + area.y2) / 2 - cy;
+        if (std::abs(dx) + std::abs(dy) < 60) continue;  // the words in the middle stay
+        lv_anim_t out;
+        lv_anim_init(&out);
+        lv_anim_set_var(&out, child);
+        lv_anim_set_user_data(&out, reinterpret_cast<void *>(static_cast<intptr_t>((dx & 0xFFFF) << 16 | (dy & 0xFFFF))));
+        lv_anim_set_values(&out, 0, 1000);
+        lv_anim_set_duration(&out, 300);
+        lv_anim_set_delay(&out, static_cast<uint32_t>(order++ * 14));
+        lv_anim_set_path_cb(&out, lv_anim_path_overshoot);
+        lv_anim_set_custom_exec_cb(&out, [](lv_anim_t *anim, int32_t value) {
+            const auto packed = static_cast<int32_t>(reinterpret_cast<intptr_t>(lv_anim_get_user_data(anim)));
+            const int dx = static_cast<int16_t>(packed >> 16), dy = static_cast<int16_t>(packed & 0xFFFF);
+            auto *object = static_cast<lv_obj_t *>(anim->var);
+            const int left = 1000 - value;
+            lv_obj_set_style_translate_x(object, -dx * left * 55 / 100000, 0);
+            lv_obj_set_style_translate_y(object, -dy * left * 55 / 100000, 0);
+        });
+        // Start pulled in, before the first frame.
+        lv_obj_set_style_translate_x(child, -dx * 55 / 100, 0);
+        lv_obj_set_style_translate_y(child, -dy * 55 / 100, 0);
+        lv_anim_start(&out);
+    }
+}
+
+void float_text(lv_obj_t *screen, const char *text, uint32_t color) {
+    // A word that rises from above the pet and fades, like "+5" for coins.
+    static lv_obj_t *word;
+    if (!word) {
+        word = label(screen, "", &bibi_font_26, color, -120);
+        lv_obj_set_clickable(word, false);
+    }
+    lv_label_set_text(word, text);
+    lv_obj_set_style_text_color(word, lv_color_hex(color), 0);
+    lv_obj_set_hidden(word, false);
+    lv_obj_move_foreground(word);
+    lv_anim_t rise;
+    lv_anim_init(&rise);
+    lv_anim_set_var(&rise, word);
+    lv_anim_set_values(&rise, 0, 1000);
+    lv_anim_set_duration(&rise, 1300);
+    lv_anim_set_path_cb(&rise, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&rise, [](void *object, int32_t value) {
+        auto *label_object = static_cast<lv_obj_t *>(object);
+        lv_obj_set_style_translate_y(label_object, -value * 40 / 1000, 0);
+        lv_obj_set_style_text_opa(label_object, static_cast<lv_opa_t>(value < 600 ? 255 : 255 * (1000 - value) / 400), 0);
+    });
+    lv_anim_set_completed_cb(&rise, [](lv_anim_t *anim) { lv_obj_set_hidden(static_cast<lv_obj_t *>(anim->var), true); });
+    lv_anim_start(&rise);
+}
 
 void set_update_progress(int percent) {
     lv_arc_set_value(update_ring, LV_CLAMP(0, percent, 100));

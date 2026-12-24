@@ -28,6 +28,8 @@
 #include "goals.h"
 #include "minigames.h"
 #include "together.h"
+#include "power_fx.h"
+#include "driver/usb_serial_jtag.h"
 #include "pet_link.h"
 #include "icons.h"
 #include "esp_timer.h"
@@ -302,7 +304,8 @@ static int lipo_percent(int millivolts) {
     return 100;
 }
 
-static int battery_percent() {
+// The cell voltage in millivolts, -1 when the ADC fails.
+static int battery_millivolts() {
     int total_mv = 0;
     for (int i = 0; i < 8; ++i) {
         int raw = 0;
@@ -312,7 +315,12 @@ static int battery_percent() {
         total_mv += millivolts;
     }
     // The ADC sees half of the cell voltage through the board divider.
-    return lipo_percent((total_mv / 8) * 2);
+    return (total_mv / 8) * 2;
+}
+
+static int battery_percent() {
+    const int millivolts = battery_millivolts();
+    return millivolts < 0 ? -1 : lipo_percent(millivolts);
 }
 
 static void update_battery(uint32_t now) {
@@ -324,8 +332,11 @@ static void update_battery(uint32_t now) {
     }
 }
 
+static uint32_t brightness_changed_at;  // the screen's draw moves the cell voltage
+
 static void set_brightness(uint8_t brightness) {
     if (brightness == screen_brightness) return;
+    brightness_changed_at = lv_tick_get();
     Lcd_SetBacklight(brightness);
     screen_brightness = brightness;
 }
@@ -401,6 +412,106 @@ static uint8_t awake_brightness() {
     // A sleeping puppy dims the screen; with the light off it is nearly dark.
     if (!pet_sleeping()) return 255;
     return tama_state.light_on ? 170 : 35;
+}
+
+// ------------------------------------------------------------------ power
+// The board tells nothing about the charger, so charging shows in the cell
+// voltage: plugging in lifts it by 100 mV or more within a second or two, and
+// it stays up; unplugging drops it the same way. A step right after the screen
+// changed brightness is ignored, and a step must last 4 s to count. A keychain
+// on a computer's USB port is also seen through the USB serial link.
+constexpr int charge_step_mv = 70;    // a jump within 3 s that starts a check
+constexpr int charge_hold_mv = 50;    // still this far after 4 s: confirmed
+constexpr int charge_full_mv = 4170;  // charging and this high: full
+static bool charging;
+static int mv_history[4], mv_samples;
+static int step_dir, step_base;
+static uint32_t step_at;
+static bool low_warned, critical_warned, full_shown;
+static int pending_low = -1;
+
+static bool fx_allowed() {
+    return !photo_sync_is_open() && !settings_open && !pairing_open && !wifi_setup_open && !wifi_startup_wait &&
+           !reset_open && !update_open && !catch_game_running() && !minigame_running();
+}
+
+static void wake_for(uint32_t now) {
+    last_activity = now;
+    if (screen_asleep) {
+        screen_asleep = false;
+        waking_up = true;
+        wake_started = now;
+        wake_brightness = 0;
+    }
+}
+
+static void set_charging(bool on, int percent) {
+    if (on == charging) return;
+    charging = on;
+    const uint32_t now = lv_tick_get();
+    if (on) {
+        low_warned = critical_warned = full_shown = false;
+        pending_low = -1;
+        if (fx_allowed()) {
+            wake_for(now);
+            power_fx_plugged(percent);
+            haptics_pulse();
+            if (pet_alive() && !tama_state.asleep) force_emotion(PetMood::excited, 4200);
+        } else {
+            say("Заряжаемся!");
+        }
+    } else if (!screen_asleep && fx_allowed()) {
+        power_fx_unplugged(percent);
+    }
+}
+
+static void power_tick(lv_timer_t *) {
+    const uint32_t now = lv_tick_get();
+    const int mv = battery_millivolts();
+    if (mv < 0) return;
+    for (int i = 0; i < 3; ++i) mv_history[i] = mv_history[i + 1];
+    mv_history[3] = mv;
+    if (mv_samples < 4) ++mv_samples;
+    const int oldest = mv_history[0];
+    const bool usb = usb_serial_jtag_is_connected();
+    const bool quiet = now - brightness_changed_at > 3000;
+    if (!step_dir && quiet && mv_samples >= 4) {
+        if (!charging && mv - oldest >= charge_step_mv) step_dir = 1;
+        else if (charging && !usb && oldest - mv >= charge_step_mv) step_dir = -1;
+        if (step_dir) {
+            step_base = oldest;
+            step_at = now;
+        }
+    }
+    const int percent = lipo_percent(mv);
+    if (step_dir && now - step_at >= 4000) {
+        if (step_dir > 0 && mv - step_base >= charge_hold_mv) set_charging(true, percent);
+        if (step_dir < 0 && step_base - mv >= charge_hold_mv) set_charging(false, percent);
+        step_dir = 0;
+    }
+    if (usb && !charging) set_charging(true, percent);
+    if (charging && mv >= charge_full_mv && !full_shown) {
+        full_shown = true;
+        if (!screen_asleep && fx_allowed() && !pet_panel_open()) power_fx_full();
+    }
+    if (!charging) {
+        // A warning at 15 % and again at 5 %, shown when the screen is on.
+        if (percent >= 25) low_warned = critical_warned = false;
+        if (percent <= 15 && !low_warned) {
+            low_warned = true;
+            pending_low = percent;
+        }
+        if (percent <= 5 && !critical_warned) {
+            critical_warned = low_warned = true;
+            pending_low = percent;
+        }
+    }
+    if (pending_low >= 0 && !screen_asleep && fx_allowed() && !pet_panel_open() && !power_fx_showing()) {
+        power_fx_low(pending_low);
+        if (pet_alive() && !tama_state.asleep) force_emotion(PetMood::sleepy, 3200);
+        pending_low = -1;
+    }
+    power_fx_home(charging, battery_shown, !screen_asleep && fx_allowed() && !pet_panel_open() && !power_fx_showing());
 }
 
 static void animate_pet(lv_timer_t *) {
@@ -1079,6 +1190,7 @@ static void show_pet_panel(lv_obj_t *panel) {
     if (!tree_open)
         for (int slot = 0; slot < 7; ++slot) pet_portrait_hide(slot);
     if (panel) lv_obj_move_foreground(panel);
+    if (panel == ui::care_panel || panel == ui::games_panel) ui::pop_in(panel);
     last_activity = lv_tick_get();
     tracking_touch = false;
     pet_release_look();
@@ -1130,6 +1242,11 @@ static void earn(int coins) {
     if (coins <= 0) return;
     shop::earn(wallet, coins);
     save_wallet();
+    if (!screen_asleep) {
+        char text[16];
+        std::snprintf(text, sizeof(text), "+%d", coins);
+        ui::float_text(lv_obj_get_screen(ui::care_panel), text, icons::coin_color);
+    }
 }
 
 static void game_result(bool won, int coins, const char *text) {
@@ -3429,6 +3546,8 @@ void user_ui_init(void) {
     ui::build_panels(screen, BIBI_WEB_URL);
     catch_game_init(screen);
     minigames_init(screen);
+    power_fx_init(screen);
+    lv_timer_create(power_tick, 1000, nullptr);
     lv_obj_add_event_cb(ui::settings_list, [](lv_event_t *) { last_activity = lv_tick_get(); },
                         LV_EVENT_SCROLL, nullptr);
     lv_obj_add_event_cb(update_panel, bibi_touch, LV_EVENT_PRESSED, nullptr);
