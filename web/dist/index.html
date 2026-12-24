@@ -30,6 +30,7 @@
 
         <div class="quick">
           <button class="primary wide" id="openPhoto"><span aria-hidden="true">+</span> Отправить фото</button>
+          <button class="secondary wide" id="openDrawing"><span aria-hidden="true">✏️</span> Нарисовать на брелок</button>
           <button class="tile love" id="thinkingOfYou"><span aria-hidden="true">♥</span>Думаю о тебе</button>
           <button class="tile" data-care="feed"><span aria-hidden="true">🍓</span>Угостить</button>
           <button class="tile" data-care="play"><span aria-hidden="true">🎾</span>Поиграть</button>
@@ -67,6 +68,15 @@
             <h3>Прошлые поколения</h3>
             <ol id="historyList"></ol>
           </div>
+        </article>
+        <article class="card" id="moodCard">
+          <h2>Настроение</h2>
+          <div class="moods-now">
+            <span><b id="moodMine">—</b><small>ты</small></span>
+            <span><b id="moodPartner">—</b><small id="moodPartnerLabel">вторая половинка</small></span>
+          </div>
+          <div class="mood-choice" id="moodChoice" role="group" aria-label="Твоё настроение"></div>
+          <p class="muted small">Питомец на брелоке второй половинки покажет его весь день.</p>
         </article>
         <article class="card" id="loveCard" hidden>
           <h2>Любовь</h2>
@@ -136,6 +146,19 @@
       <button data-tab="dates"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="4"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><b>Даты</b></button>
       <button data-tab="devices"><svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="7"/><path d="M12 3v3"/><circle cx="12" cy="13" r="2"/></svg><b>Брелоки</b></button>
     </nav>
+  </div>
+
+  <div class="sheet-backdrop" id="drawSheet" aria-hidden="true">
+    <section class="sheet drawing" role="dialog" aria-modal="true" aria-labelledby="drawTitle">
+      <button class="sheet-close" data-close aria-label="Закрыть">×</button>
+      <h2 id="drawTitle">Рисунок на брелок</h2>
+      <canvas id="drawCanvas" width="466" height="466" aria-label="Холст: рисуй пальцем"></canvas>
+      <div class="palette" id="drawPalette" role="group" aria-label="Цвет"></div>
+      <div class="buttons row">
+        <button class="secondary" id="drawClear">Стереть</button>
+        <button class="primary" id="drawSend">Отправить</button>
+      </div>
+    </section>
   </div>
 
   <div class="sheet-backdrop" id="photoSheet" aria-hidden="true">

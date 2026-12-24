@@ -78,7 +78,8 @@ void finish() {
 
 void tick(lv_timer_t *) {
     const uint32_t now = lv_tick_get();
-    const float dt = (now - last_tick) / 1000.0f;
+    // A slow frame must not let a bone fall through the bowl.
+    const float dt = LV_MIN(60u, now - last_tick) / 1000.0f;
     last_tick = now;
     const uint32_t elapsed = now - started;
     if (elapsed >= length_ms) {

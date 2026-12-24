@@ -18,6 +18,10 @@ CARE_KINDS = 24             # tama::Care values 0..23
 GENES_LIMIT = 1 << 28       # genes::pack fits in 28 bits (bit 27: a long body)
 NAME_BYTES = 24             # UTF-8 bytes of a pet name
 GIFT_KINDS = 27             # shop::Item values
+MOODS = 8                   # together.h: mood_count; 1..8, 0 clears
+MOOD_FRESH = 12 * 3600      # a mood shows for twelve hours
+HAND_FRESH = 3.5            # seconds a "holding" report lasts
+HAND_TELL_EVERY = 30        # the partner is called to hold hands at most this often
 WAVE_EVERY = 120            # seconds between two "I miss you" waves of one keychain
 TEAM_BONUS = 10             # coins when both played "Ловля" the same day
 ADULT = 3                   # tama::Stage::adult
@@ -59,6 +63,9 @@ def initialize(db):
         );
         CREATE TABLE IF NOT EXISTS pet_team_days (couple_id INTEGER NOT NULL, day TEXT NOT NULL,
                                                   PRIMARY KEY(couple_id, day));
+        CREATE TABLE IF NOT EXISTS pet_hands (device TEXT PRIMARY KEY, holding INTEGER NOT NULL, at REAL NOT NULL,
+                                              told REAL);
+        CREATE TABLE IF NOT EXISTS pet_moods (person TEXT PRIMARY KEY, mood INTEGER NOT NULL, at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS pet_web_gifts (user INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY(user, day));
         CREATE TABLE IF NOT EXISTS pet_duels (
             couple_id INTEGER PRIMARY KEY, host TEXT NOT NULL, guest TEXT, seed INTEGER NOT NULL,
@@ -295,7 +302,7 @@ def score(db, couple_id, code, caught, day):
 
 # ----------------------------------------------------------- the web app
 
-def web_summary(db, couple_id, user_id, day):
+def web_summary(db, couple_id, user_id, day, partner_id=None):
     """The couple's pets for the web app: each keychain's pet by who carries it,
     the love meter, the family of a married couple and today's "Ловля"."""
     row = _couple(db, couple_id)
@@ -305,6 +312,7 @@ def web_summary(db, couple_id, user_id, day):
               "team": {"me": -1, "partner": -1,
                        "bonus": db.execute("SELECT 1 FROM pet_team_days WHERE couple_id=? AND day=?",
                                            (couple_id, day)).fetchone() is not None}}
+    result["moods"] = {"me": _mood(db, f"u{user_id}"), "partner": _mood(db, f"u{partner_id}") if partner_id else None}
     for device in devices:
         who = None if device["holder"] is None else "me" if device["holder"] == user_id else "partner"
         if who and device["code"] in scores:
@@ -416,3 +424,61 @@ def web_gift(db, couple_id, user_id, day):
         return "tomorrow"
     _notify(db, devices, "gift", WEB_GIFT)
     return None
+
+
+# ------------------------------------------------- moods and holding hands
+
+def _person(db, code):
+    """Who carries a keychain, for moods: the account, or the keychain itself."""
+    row = db.execute("SELECT holder FROM devices WHERE code=?", (code,)).fetchone()
+    return f"u{row[0]}" if row and row[0] is not None else f"d{code}"
+
+
+def _mood(db, person):
+    row = db.execute("SELECT mood, at FROM pet_moods WHERE person=?", (person,)).fetchone()
+    if not row or not row["mood"] or time.time() - row["at"] > MOOD_FRESH:
+        return None
+    return {"mood": row["mood"], "at": row["at"]}
+
+
+def _set_mood(db, person, mood, partners):
+    db.execute("INSERT OR REPLACE INTO pet_moods VALUES (?,?,?)", (person, mood, int(time.time())))
+    if mood:
+        _notify(db, partners, "mood", mood)
+
+
+def mood(db, couple_id, code, value):
+    """How the keychain's person feels; the partner's keychains show it."""
+    partners = _partners(db, couple_id, code)
+    if not partners:
+        return "NO no_partner\n"
+    _set_mood(db, _person(db, code), value, partners)
+    return "OK\n"
+
+
+def web_mood(db, couple_id, user_id, value):
+    devices = [code for code, holder in db.execute(
+        "SELECT code, holder FROM devices WHERE couple_id=? ORDER BY code", (couple_id,)) if holder != user_id]
+    _set_mood(db, f"u{user_id}", value, devices)
+    return None if devices else "no_partner"
+
+
+def hand(db, couple_id, code, holding):
+    """A finger on the heart of this keychain (or not). Replies HAND <1 while the
+    partner holds too>. The first hold calls the partner's keychain."""
+    now = time.time()
+    partners = _partners(db, couple_id, code)
+    row = db.execute("SELECT told FROM pet_hands WHERE device=?", (code,)).fetchone()
+    told = row["told"] if row else None
+    db.execute("INSERT OR REPLACE INTO pet_hands VALUES (?,?,?,?)", (code, int(holding), now, told))
+    theirs = any(r["holding"] and now - r["at"] < HAND_FRESH for r in db.execute(
+        f"SELECT holding, at FROM pet_hands WHERE device IN ({','.join('?' * len(partners))})", partners)) \
+        if partners else False
+    if holding and not theirs and partners and (told is None or now - told > HAND_TELL_EVERY):
+        _notify(db, partners, "hand")
+        db.execute("UPDATE pet_hands SET told=? WHERE device=?", (now, code))
+    if not holding and partners:
+        # Let go: the call to hold hands is over.
+        db.execute(f"DELETE FROM pet_events WHERE kind='hand' AND device IN ({','.join('?' * len(partners))})",
+                   partners)
+    return f"HAND {int(theirs)}\n"

@@ -2,6 +2,7 @@
 
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "esp_log.h"
@@ -214,6 +215,8 @@ bool pet_link_parse_partner(const char *line, PetStatus &status) {
     return from_hex(hex, status.partner_name, sizeof(status.partner_name));
 }
 
+void pet_link_upload_drawing();
+
 void pet_link_run(const PetStatus &status) {
     // What to do, decided under the lock; the requests run without it.
     Profile profile;
@@ -248,6 +251,7 @@ void pet_link_run(const PetStatus &status) {
             lvgl_unlock();
         }
     }
+    pet_link_upload_drawing();
     if (ack) {
         std::snprintf(path, sizeof(path), "pet/seen/%" PRIu32, ack);
         if (call(path, true, reply, sizeof(reply)) && lvgl_lock(1000)) {
@@ -277,6 +281,7 @@ void pet_link_run(const PetStatus &status) {
             case PetRequest::gift: std::snprintf(path, sizeof(path), "pet/gift/%" PRIu32, ask_arg); break;
             case PetRequest::wave: std::snprintf(path, sizeof(path), "pet/wave"); break;
             case PetRequest::score: std::snprintf(path, sizeof(path), "pet/score/%" PRIu32, ask_arg); break;
+            case PetRequest::mood: std::snprintf(path, sizeof(path), "pet/mood/%" PRIu32, ask_arg); break;
             default: std::snprintf(path, sizeof(path), "pet/answer/no"); break;
         }
         const bool ok = call(path, true, reply, sizeof(reply));
@@ -390,7 +395,7 @@ void duel_task(void *) {
         duel_task_handle = nullptr;
         lvgl_unlock();
     }
-    vTaskDelete(nullptr);
+    vTaskDeleteWithCaps(nullptr);
 }
 
 }  // namespace
@@ -398,8 +403,9 @@ void duel_task(void *) {
 void pet_link_duel_start() {
     if (duel_task_handle) return;
     duel = Duel::joining;
-    // One more TLS connection at a time: the stack matches the photo sync task.
-    if (xTaskCreatePinnedToCore(duel_task, "bibi_duel", 8192, nullptr, 4, &duel_task_handle, 0) != pdPASS) {
+    // The stack lives in PSRAM: internal memory is short once the screens are built.
+    if (xTaskCreatePinnedToCoreWithCaps(duel_task, "bibi_duel", 8192, nullptr, 4, &duel_task_handle, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         duel = Duel::off;
         duel_task_handle = nullptr;
         bibi_duel_alone();
@@ -412,3 +418,101 @@ void pet_link_duel_stop() {
 }
 
 bool pet_link_duel_running() { return duel != Duel::off; }
+
+// ------------------------------------------------- "Держу за руку"
+
+namespace {
+
+enum class Hand : uint8_t { off, on, stopping };
+Hand hand = Hand::off;           // with the LVGL lock
+bool hand_holding;               // with the LVGL lock
+TaskHandle_t hand_task_handle;   // with the LVGL lock
+
+void hand_task(void *) {
+    char answer[32];
+    for (;;) {
+        Hand state = Hand::off;
+        bool holding = false;
+        if (lvgl_lock(1000)) {
+            state = hand;
+            holding = hand_holding && hand == Hand::on;
+            lvgl_unlock();
+        }
+        if (state == Hand::off) break;
+        const bool ok = call(holding ? "pet/hand/1" : "pet/hand/0", true, answer, sizeof(answer));
+        int theirs = 0;
+        const bool parsed = ok && std::sscanf(answer, "HAND %d", &theirs) == 1;
+        if (lvgl_lock(1000)) {
+            if (hand == Hand::on && parsed) bibi_hand_partner(theirs != 0);
+            lvgl_unlock();
+        }
+        if (state == Hand::stopping) break;  // "0" was the last word
+        vTaskDelay(pdMS_TO_TICKS(holding ? 600 : 1500));
+    }
+    if (lvgl_lock(1000)) {
+        hand = Hand::off;
+        hand_task_handle = nullptr;
+        lvgl_unlock();
+    }
+    vTaskDeleteWithCaps(nullptr);
+}
+
+// The drawing waiting for the sync task.
+uint8_t *drawing;
+size_t drawing_size;
+bool drawing_waiting;   // with the LVGL lock
+
+}  // namespace
+
+void pet_link_hand_start() {
+    hand_holding = false;
+    if (hand_task_handle) {
+        hand = Hand::on;
+        return;
+    }
+    hand = Hand::on;
+    if (xTaskCreatePinnedToCoreWithCaps(hand_task, "bibi_hand", 8192, nullptr, 4, &hand_task_handle, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        hand = Hand::off;
+        hand_task_handle = nullptr;
+    }
+}
+
+void pet_link_hand_set(bool holding) { hand_holding = holding; }
+
+void pet_link_hand_stop() {
+    hand_holding = false;
+    if (hand == Hand::on) hand = Hand::stopping;
+}
+
+bool pet_link_send_drawing(const uint8_t *data, size_t size) {
+    if (drawing_waiting || !size || size > 16384) return false;
+    std::free(drawing);
+    drawing = static_cast<uint8_t *>(std::malloc(size));
+    if (!drawing) return false;
+    std::memcpy(drawing, data, size);
+    drawing_size = size;
+    drawing_waiting = true;
+    return true;
+}
+
+// Called by pet_link_run() on the sync task.
+void pet_link_upload_drawing() {
+    bool waiting = false;
+    if (lvgl_lock(1000)) {
+        waiting = drawing_waiting;
+        lvgl_unlock();
+    }
+    if (!waiting) return;
+    char answer[32];
+    size_t received = 0;
+    const bool ok = bibi_device_send("pet/drawing", drawing, drawing_size, answer, sizeof(answer), received) &&
+                    std::strncmp(answer, "OK", 2) == 0;
+    if (lvgl_lock(1000)) {
+        drawing_waiting = false;
+        std::free(drawing);
+        drawing = nullptr;
+        bibi_drawing_sent(ok);
+        lvgl_unlock();
+    }
+}

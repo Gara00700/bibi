@@ -482,6 +482,40 @@ void draw(lv_layer_t *layer, Icon icon, float cx, float cy, float size, uint32_t
             heart(Brush{b.layer, b.cx - 0.24f * b.s, b.cy + 0.2f * b.s, b.s * 0.4f, b.opa});
             heart(Brush{b.layer, b.cx + 0.24f * b.s, b.cy + 0.2f * b.s, b.s * 0.4f, b.opa});
             break;
+        case Icon::fish:
+            b.oval(-0.04f, 0, 0.56f, 0.32f, 0x8FB8FF);
+            b.triangle(0.2f, 0, 0.42f, -0.18f, 0.42f, 0.18f, 0x6E95E8);
+            b.oval(-0.18f, -0.04f, 0.07f, 0.07f, 0x1C1418);
+            break;
+        case Icon::maze:
+            b.oval(0, 0, 0.76f, 0.76f, 0xC9935E, LV_OPA_COVER, 0.1f);
+            b.oval(0, 0, 0.62f, 0.62f, 0x231B18, LV_OPA_COVER, 0.07f);
+            b.line(-0.16f, -0.31f, -0.16f, 0.12f, 0.06f, 0xC9935E);
+            b.line(0.14f, 0.31f, 0.14f, -0.12f, 0.06f, 0xC9935E);
+            b.oval(-0.24f, 0.2f, 0.12f, 0.12f, 0xFF8A5B);
+            break;
+        case Icon::snake:
+            b.ring(-0.1f, 0.06f, 0.22f, 0.12f, 0x7DDBA3, 90, 360);
+            b.oval(0.12f, -0.18f, 0.2f, 0.18f, 0x7DDBA3);
+            b.oval(0.15f, -0.2f, 0.05f, 0.05f, 0x1C1418);
+            break;
+        case Icon::hand:
+            b.oval(0, 0.1f, 0.42f, 0.44f, 0xFFC9A8, LV_OPA_COVER, 0.16f);
+            for (int i = 0; i < 4; ++i) b.oval(-0.15f + i * 0.1f, -0.2f, 0.09f, 0.3f, 0xFFC9A8);
+            b.oval(-0.26f, 0.06f, 0.24f, 0.1f, 0xFFC9A8);
+            heart(Brush{b.layer, b.cx + 0.02f * b.s, b.cy + 0.12f * b.s, b.s * 0.22f, b.opa});
+            break;
+        case Icon::pencil:
+            b.line(-0.26f, 0.26f, 0.22f, -0.22f, 0.16f, 0xFFD95A);
+            b.triangle(-0.34f, 0.34f, -0.3f, 0.18f, -0.18f, 0.3f, 0xFFE9D0);
+            b.line(0.18f, -0.18f, 0.26f, -0.26f, 0.16f, 0xFF8A8A);
+            break;
+        case Icon::mood:
+            b.oval(0, 0, 0.62f, 0.62f, 0xFFD95A);
+            b.oval(-0.11f, -0.07f, 0.08f, 0.1f, 0x2A1C24);
+            b.oval(0.11f, -0.07f, 0.08f, 0.1f, 0x2A1C24);
+            b.ring(0, 0.02f, 0.16f, 0.05f, 0x2A1C24, 20, 160);
+            break;
         case Icon::santa_hat:
             b.triangle(-0.3f, 0.22f, 0.3f, 0.22f, 0.2f, -0.34f, 0xE84A5F);
             b.triangle(0.06f, -0.1f, 0.2f, -0.34f, 0.34f, -0.04f, 0xC7364C);

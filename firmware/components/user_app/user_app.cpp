@@ -27,6 +27,7 @@
 #include "room.h"
 #include "goals.h"
 #include "minigames.h"
+#include "together.h"
 #include "pet_link.h"
 #include "icons.h"
 #include "esp_timer.h"
@@ -84,43 +85,9 @@ static uint32_t secret_step_at;
 static bool face_down;
 static uint32_t face_down_since;
 
-enum BibiSound {
-    SOUND_TOUCH = 0,
-    SOUND_HAPPY,
-    SOUND_SURPRISE,
-    SOUND_ANGRY,
-    SOUND_SLEEP,
-    SOUND_SECRET,
-    SOUND_CURIOUS,
-    SOUND_TEST,
-    SOUND_EAT,
-    SOUND_REFUSE,
-    SOUND_SAD,
-    SOUND_SPLASH,
-    SOUND_POP,
-    SOUND_JUMP,
-    SOUND_POINT,
-    SOUND_MISS,
-    SOUND_WIN,
-    SOUND_LOSE,
-    SOUND_PAD0,  // .. SOUND_PAD3: the four notes of "Память"
-    SOUND_PAD1,
-    SOUND_PAD2,
-    SOUND_PAD3,
-    SOUND_TICK,
-    SOUND_FOUND,
-    SOUND_COIN,
-    SOUND_GIFT,
-    SOUND_WAVE,
-    SOUND_TRICK,
-};
-
-void start_bibi_sound(int sound);
-
-static void force_emotion(PetMood mood, uint32_t duration_ms, int sound = -1) {
+static void force_emotion(PetMood mood, uint32_t duration_ms) {
     pet_show(mood, duration_ms);
     next_moment = lv_tick_get() + duration_ms + lv_rand(4000, 8000);
-    if (sound >= 0) start_bibi_sound(sound);
 }
 
 // ------------------------------------------------------------------ the pet
@@ -152,6 +119,14 @@ static int gift_item = -1;     // waiting for the server to take the gift
 static goals::Progress pet_goals;
 static int pending_steps;      // counted by bmi160_tick, added once in a while
 static uint32_t last_wave;
+// The partner's mood, 1..mood_count (0 none), and when it came (wall clock).
+struct PartnerMood {
+    uint8_t mood;
+    int64_t at;
+};
+static PartnerMood partner_mood;
+
+static void send_wave(bool loud);
 static int album_page;
 static album::Album pet_album;
 // The name of this keychain's own pet, and the names of the couple's family.
@@ -178,7 +153,8 @@ static GuessGame guess;
 // Any pet screen or game that covers the puppy.
 static bool pet_panel_open() {
     return care_open || status_open || games_open || shop_open || proposal_open || wedding_open || species_open ||
-           naming_open || passport_open || album_open || tree_open || catch_game_running() || minigame_running();
+           naming_open || passport_open || album_open || tree_open || catch_game_running() || minigame_running() ||
+           together_open_now();
 }
 static lv_timer_t *couple_notice_timer;
 static void tama_refresh();
@@ -261,6 +237,7 @@ static void load_tama() {
     if (!load_blob("name", own_name, sizeof(own_name))) own_name[0] = '\0';
     own_name[sizeof(own_name) - 1] = '\0';
     if (!married || !load_blob("fnames", &family_names, sizeof(family_names))) family_names = {};
+    if (!load_blob("pmood", &partner_mood, sizeof(partner_mood)) || partner_mood.mood > mood_count) partner_mood = {};
     family_names.pet[sizeof(family_names.pet) - 1] = '\0';
     const bool loaded = load_blob("state", &tama_state, sizeof(tama_state)) && tama::valid(tama_state);
     // 2026-01-01 when nothing is known; a new egg does not age anyway.
@@ -414,7 +391,6 @@ static uint32_t wifi_startup_time;
 static char wifi_setup_password[9];
 static bool wifi_qr_is_url;
 static bool wifi_qr_visible;
-static int volume = 65;
 static bool update_open;
 static std::atomic_bool ui_resting{false};
 static constexpr gpio_num_t settings_key = GPIO_NUM_17; // PWR sense; GPIO18 holds power.
@@ -466,8 +442,6 @@ static void animate_pet(lv_timer_t *) {
     pet_update(now, sleep);
 }
 
-void start_speaker_test();
-
 static void open_care();
 static void open_species();
 static const char *pet_line(const char *both);
@@ -475,6 +449,7 @@ static void remember_pet();
 static void hatch_egg();
 static void guess_tap(int x);
 static void end_guess(bool counted);
+static void open_together();
 
 static void bibi_touch(lv_event_t *event) {
     if (update_open) {
@@ -494,6 +469,14 @@ static void bibi_touch(lv_event_t *event) {
         }
         return;
     }
+    if (code == LV_EVENT_GESTURE_DOWN) {
+        // Swipe down opens "Вместе": hand, drawing, mood, "I miss you".
+        if (!screen_asleep && !guess.active && !pet_panel_open() && tama_state.phase != tama::Phase::dead) {
+            gesture_used = true;
+            open_together();
+        }
+        return;
+    }
     if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING &&
         code != LV_EVENT_RELEASED && code != LV_EVENT_PRESS_LOST) return;
     const uint32_t now = lv_tick_get();
@@ -501,7 +484,6 @@ static void bibi_touch(lv_event_t *event) {
         touch_pressed_at = now;
         hold_handled = false;
         gesture_used = false;
-        if (!pet_sleeping()) start_bibi_sound(SOUND_TOUCH);
     }
 
     last_activity = now;
@@ -536,7 +518,7 @@ static void bibi_touch(lv_event_t *event) {
         } else {
             // Stroking: a little fun, counted at most every 30 seconds.
             apply_care(tama::Care::pet);
-            force_emotion(PetMood::happy, 1500, SOUND_HAPPY);
+            force_emotion(PetMood::happy, 1500);
             tama_refresh();
         }
     }
@@ -556,17 +538,17 @@ static void bibi_touch(lv_event_t *event) {
         } else if (pet_is_want(point.x, point.y)) {
             open_care();
         } else if (now - last_tap_at < 430) {
-            force_emotion(PetMood::excited, 1700, SOUND_HAPPY);
+            force_emotion(PetMood::excited, 1700);
             last_tap_at = 0;
             // A double tap also tells the partner's pet "I miss you".
-            if (partner_genes && now - last_wave > 120000 && pet_link_request(PetRequest::wave, 0)) last_wave = now;
+            send_wave(false);
         } else {
             last_tap_at = now;
             if (pet_is_nose(point.x, point.y)) pet_show(PetMood::boop, 900);
             if (secret_step == 3 && now - secret_step_at < 3500) {
                 secret_step = 0;
                 apply_care(tama::Care::pet);
-                force_emotion(PetMood::love, 2800, SOUND_SECRET);
+                force_emotion(PetMood::love, 2800);
             }
         }
     }
@@ -721,6 +703,13 @@ static void bmi160_tick(lv_timer_t *) {
         last_activity = now;
         return;
     }
+    if (minigame_running()) {
+        // The tilt games read it; the pet does not react to shakes meanwhile.
+        if (minigame_uses_tilt())
+            minigame_tilt(LV_CLAMP(-100, -tilt_x * 100 / 7000, 100), LV_CLAMP(-100, tilt_y * 100 / 7000, 100));
+        last_activity = now;
+        return;
+    }
     if (guess.active) return;
 
     if (jerk > 23000 && now - last_shake > 1700 && tama_state.phase != tama::Phase::dead && !pet_panel_open() &&
@@ -744,7 +733,7 @@ static void bmi160_tick(lv_timer_t *) {
             }
             pet_shake(100);
             force_emotion(too_much || tama_state.asleep ? PetMood::grumpy : PetMood::dizzy,
-                          too_much ? 4000 : 2400, SOUND_ANGRY);
+                          too_much ? 4000 : 2400);
         }
         last_activity = now;
         tracking_touch = false;
@@ -761,7 +750,7 @@ static void bmi160_tick(lv_timer_t *) {
         static_cast<int32_t>(shake_until - now) <= 0) {
         last_pickup = now;
         last_activity = now;
-        force_emotion(PetMood::surprised, 1250, SOUND_SURPRISE);
+        force_emotion(PetMood::surprised, 1250);
         pet_shake(35);
         if (screen_asleep) {
             screen_asleep = false;
@@ -781,7 +770,6 @@ static void bmi160_tick(lv_timer_t *) {
     if (now_face_down && !face_down && !face_down_since) face_down_since = now;
     if (now_face_down && !face_down && now - face_down_since > 650) {
         face_down = true;
-        start_bibi_sound(SOUND_SLEEP);
         set_brightness(0);
         screen_asleep = true;
         waking_up = false;
@@ -793,7 +781,7 @@ static void bmi160_tick(lv_timer_t *) {
         wake_started = now;
         wake_brightness = 0;
         last_activity = now;
-        if (reacts) force_emotion(PetMood::surprised, 1100, SOUND_SURPRISE);
+        if (reacts) force_emotion(PetMood::surprised, 1100);
     } else if (!now_face_down) face_down_since = 0;
 
     // Secret gesture: left -> right -> left, then tap the screen.
@@ -806,7 +794,7 @@ static void bmi160_tick(lv_timer_t *) {
         secret_step_at = now;
         previous_side = side;
         if (secret_step < 3 && now - last_pickup > 900) {
-            if (reacts) force_emotion(PetMood::curious, 650, SOUND_CURIOUS);
+            if (reacts) force_emotion(PetMood::curious, 650);
             last_pickup = now;
         }
     } else if (!side) previous_side = 0;
@@ -1134,7 +1122,7 @@ static void refusal(tama::Result result, tama::Care care) {
                       result == Result::nothing ? "Тут чисто" :
                       result == Result::naughty ? pet_line("{n} капризничает") : nullptr;
     force_emotion(result == Result::too_tired ? PetMood::sleepy :
-                  result == Result::naughty ? PetMood::naughty : PetMood::refuse, 1600, SOUND_REFUSE);
+                  result == Result::naughty ? PetMood::naughty : PetMood::refuse, 1600);
     if (why) say(why);
 }
 
@@ -1152,7 +1140,7 @@ static void game_result(bool won, int coins, const char *text) {
     earn(coins);
     last_activity = lv_tick_get();
     start_awake_cycle(last_activity);
-    force_emotion(won ? PetMood::excited : PetMood::sad, 2200, won ? SOUND_WIN : SOUND_LOSE);
+    force_emotion(won ? PetMood::excited : PetMood::sad, 2200);
     say(text);
     tama_refresh();
 }
@@ -1207,7 +1195,7 @@ static void guess_tap(int x) {
     const bool right = chosen == looked;
     if (right) ++guess.wins;
     ++guess.round;
-    force_emotion(right ? PetMood::happy : PetMood::sad, 1100, right ? SOUND_POINT : SOUND_MISS);
+    force_emotion(right ? PetMood::happy : PetMood::sad, 1100);
     lv_label_set_text_fmt(ui::game_label, "%d : %d", guess.wins, guess.round - guess.wins);
     guess.next_at = lv_tick_get() + 1400;
 }
@@ -1248,7 +1236,7 @@ static void play_catch(uint32_t seed) {
             std::snprintf(text, sizeof(text), won ? "Поймал %d! +%d монет" : "Поймал %d, +%d монет", caught, coins);
         game_result(won, coins, text);
         if (partner_genes || partner_form >= 0) pet_link_request(PetRequest::score, static_cast<uint32_t>(caught));
-    }, [] { start_bibi_sound(SOUND_POINT); }, seed);
+    }, nullptr, seed);
 }
 
 // Leaves the game, and the partner's keychain if it was waiting for it.
@@ -1275,7 +1263,6 @@ static void start_catch() {
 
 void bibi_duel_go(uint32_t seed, uint32_t delay_ms) {
     if (!catch_game_waiting()) return;
-    start_bibi_sound(SOUND_HAPPY);
     static uint32_t shared_seed;
     shared_seed = seed ? seed : 1;
     lv_timer_t *later = lv_timer_create([](lv_timer_t *) {
@@ -1295,6 +1282,118 @@ int bibi_duel_score(bool &done) {
     return duel_state.over ? duel_state.caught : catch_game_caught();
 }
 
+// ---------------------------------------------------------- together
+
+// "I miss you" to the partner's pet, at most every two minutes.
+static void send_wave(bool loud) {
+    const uint32_t now = lv_tick_get();
+    if (!partner_genes) {
+        if (loud) say("У половинки пока нет питомца");
+        return;
+    }
+    if (last_wave && now - last_wave < 120000) {
+        if (loud) say("Скучаю уже летит. Чуть позже");
+        return;
+    }
+    if (pet_link_request(PetRequest::wave, 0)) last_wave = now;
+}
+
+
+static lv_timer_t *heartbeat_timer;
+
+static void heartbeat(bool on) {
+    if (!heartbeat_timer) {
+        // Two quick pulses a second, like a heartbeat.
+        heartbeat_timer = lv_timer_create([](lv_timer_t *) {
+            haptics_pulse();
+            lv_timer_t *second = lv_timer_create([](lv_timer_t *) { haptics_pulse(); }, 180, nullptr);
+            lv_timer_set_repeat_count(second, 1);
+        }, 1000, nullptr);
+    }
+    if (on) {
+        lv_timer_reset(heartbeat_timer);
+        lv_timer_resume(heartbeat_timer);
+    } else {
+        lv_timer_pause(heartbeat_timer);
+    }
+}
+
+static bool partner_holds;
+
+void bibi_hand_partner(bool holding) {
+    partner_holds = holding;
+    together_hand_partner(holding);
+    heartbeat(holding && together_holding());
+}
+
+static void open_hand() {
+    PetLook partner = grown_look(partner_genes);
+    together_open_hand(look_of(tama_state), partner_genes ? &partner : nullptr);
+    partner_holds = false;
+    pet_link_hand_start();
+    set_brightness(255);
+}
+
+static void close_together() {
+    together_close();
+    pet_link_hand_stop();
+    heartbeat(false);
+}
+
+void bibi_drawing_sent(bool ok) {
+    if (!together_open_now()) {
+        say(ok ? "Рисунок доставлен половинке" : "Рисунок не ушёл. Нет связи");
+        return;
+    }
+    together_say(ok ? "Рисунок летит к половинке!" : "Не получилось. Попробуй ещё");
+    if (ok) {
+        lv_timer_t *later = lv_timer_create([](lv_timer_t *) {
+            if (together_open_now()) close_together();
+        }, 1400, nullptr);
+        lv_timer_set_repeat_count(later, 1);
+    }
+}
+
+static void open_together() {
+    close_care();
+    TogetherHooks hooks = {};
+    static bool ready;
+    if (!ready) {
+        ready = true;
+        hooks.hand = [](bool holding) {
+            pet_link_hand_set(holding);
+            heartbeat(holding && partner_holds);
+        };
+        hooks.send_drawing = [](const uint8_t *data, size_t size) {
+            if (!partner_genes && partner_form < 0) {
+                together_say("Сначала нужен брелок половинки");
+                return;
+            }
+            together_say(pet_link_send_drawing(data, size) ? "Отправляем..." : "Прошлый рисунок ещё летит");
+        };
+        hooks.mood = [](int mood) {
+            if (pet_link_request(PetRequest::mood, static_cast<uint32_t>(mood))) {
+                close_together();
+                force_emotion(mood_pet(mood), 2400);
+                char text[64];
+                std::snprintf(text, sizeof(text), "Половинка узнает: «%s»", mood_word(mood));
+                say(text);
+            } else {
+                together_say("Подожди секунду");
+            }
+        };
+        hooks.wave = [] {
+            close_together();
+            send_wave(true);
+        };
+        hooks.open_hand = open_hand;
+        hooks.touched = [] { last_activity = lv_tick_get(); };
+        together_init(lv_obj_get_screen(ui::care_panel), hooks);
+    }
+    together_open();
+    set_brightness(255);
+}
+
 void bibi_duel_partner(int caught, bool done) {
     duel_state.partner = caught;
     if (catch_game_running() && !catch_game_waiting()) catch_game_partner(caught, done);
@@ -1307,12 +1406,13 @@ static void open_games() {
         refusal(check, tama::Care::game_lost);
         return;
     }
+    ui::show_games_page(0);
     show_pet_panel(ui::games_panel);
 }
 
 // ------------------------------------------------------------------- shop
 
-static void call_attention(const char *text, int sound);
+static void call_attention(const char *text);
 
 static void refresh_shop() {
     using shop::Item;
@@ -1403,14 +1503,12 @@ static void shop_turn(int step) {
     const shop::Kind kind = shop::info(static_cast<shop::Item>(shop_page)).kind;
     do shop_page = (shop_page + step + shop::item_count) % shop::item_count;
     while (shop::info(static_cast<shop::Item>(shop_page)).kind != kind);
-    start_bibi_sound(SOUND_TOUCH);
     refresh_shop();
 }
 
 static void shop_next_section() {
     const int kind = static_cast<int>(shop::info(static_cast<shop::Item>(shop_page)).kind);
     shop_page = static_cast<int>(shop::first_of(static_cast<shop::Kind>((kind + 1) % shop::category_count)));
-    start_bibi_sound(SOUND_TOUCH);
     refresh_shop();
 }
 
@@ -1431,14 +1529,11 @@ static void shop_buy() {
         case shop::Buy::done:
             save_wallet();
             haptics_pulse();
-            start_bibi_sound(SOUND_HAPPY);
             break;
         case shop::Buy::too_poor:
-            start_bibi_sound(SOUND_REFUSE);
             say("Не хватает монет. Сыграй в игры");
             break;
         default:
-            start_bibi_sound(SOUND_REFUSE);
             break;
     }
     refresh_shop();
@@ -1455,7 +1550,6 @@ static void shop_use() {
         shop::wear(wallet, item);
         save_wallet();
         pet_set_wear(wallet.worn == shop::nothing_worn ? -1 : wallet.worn);
-        start_bibi_sound(SOUND_HAPPY);
         refresh_shop();
         return;
     }
@@ -1468,7 +1562,6 @@ static void shop_use() {
         if (!shop::has(wallet, item) ||
             apply_care(item == shop::Item::heart_egg ? tama::Care::heart_egg : tama::Care::rare_egg) !=
                 tama::Result::done) {
-            start_bibi_sound(SOUND_REFUSE);
             return;
         }
         shop::take(wallet, item);
@@ -1476,7 +1569,7 @@ static void shop_use() {
         save_tama();
         close_care();
         tama_refresh();
-        force_emotion(PetMood::excited, 2400, SOUND_SECRET);
+        force_emotion(PetMood::excited, 2400);
         say("Яйцо засияло! Кто же вылупится?");
         return;
     }
@@ -1485,7 +1578,6 @@ static void shop_use() {
         else shop::place(wallet, item);
         save_wallet();
         update_room();
-        start_bibi_sound(SOUND_HAPPY);
         refresh_shop();
         return;
     }
@@ -1502,10 +1594,10 @@ static void shop_use() {
     save_wallet();
     save_tama();
     if (info.care == tama::Care::vitamins) {
-        force_emotion(PetMood::healed, 2600, SOUND_SECRET);
+        force_emotion(PetMood::healed, 2600);
     } else {
         pet_prop(info.care == tama::Care::steak ? PetProp::bowl : PetProp::bone, 2800);
-        force_emotion(PetMood::eating, 2800, SOUND_EAT);
+        force_emotion(PetMood::eating, 2800);
     }
     char text[40];
     std::snprintf(text, sizeof(text), "Ням! %s", info.name);
@@ -1536,7 +1628,7 @@ static void show_guest(uint32_t genes, const char *text) {
     guest_shown = true;
     guest_started = lv_tick_get();
     guest_until = guest_started + 6500;
-    call_attention(text, SOUND_HAPPY);
+    call_attention(text);
     force_emotion(PetMood::love, 6000);
 }
 
@@ -1592,7 +1684,7 @@ static void open_proposal(uint32_t form) {
     lv_label_set_text(ui::proposal_text, text);
     show_pet_panel(ui::proposal_panel);
     pet_portrait_show(0, ui::proposal_panel, grown_look(form), 233, 340, 0.6f, true);
-    call_attention("Предложение!", SOUND_SECRET);
+    call_attention("Предложение!");
     set_brightness(255);
 }
 
@@ -1627,7 +1719,7 @@ static void open_wedding(const PetLook &ours, uint32_t theirs) {
     // The proposer's ring is used up; both get a wedding gift.
     shop::take(wallet, shop::Item::ring);
     earn(50);
-    call_attention("Свадьба!", SOUND_SECRET);
+    call_attention("Свадьба!");
     set_brightness(255);
 }
 
@@ -1656,8 +1748,24 @@ void bibi_pet_status(const PetStatus &status) {
     if (std::strcmp(kind, "wedding") == 0) {
         close_care();
         open_wedding(married ? grown_look(couple_family.header.mother) : look_of(tama_state), status.partner_genes);
+    } else if (std::strcmp(kind, "hand") == 0 && together_open_now()) {
+        // Already together on screen: the live task shows it.
     } else if (pet_panel_open()) {
         return;  // after the open screen closes
+    } else if (std::strcmp(kind, "hand") == 0) {
+        call_attention("Половинка держит тебя за руку");
+        if (tama_state.phase != tama::Phase::dead) {
+            open_together();
+            open_hand();
+        }
+    } else if (std::strcmp(kind, "mood") == 0 && status.arg >= 1 && status.arg <= mood_count) {
+        partner_mood.mood = static_cast<uint8_t>(status.arg);
+        partner_mood.at = wall_now();
+        save_blob("pmood", &partner_mood, sizeof(partner_mood));
+        char text[64];
+        std::snprintf(text, sizeof(text), "Настроение половинки: %s", mood_word(status.arg));
+        call_attention(text);
+        if (pet_alive() && !tama_state.asleep) force_emotion(mood_pet(status.arg), 3000);
     } else if (std::strcmp(kind, "visit") == 0) {
         char text[64];
         std::snprintf(text, sizeof(text), "В гости пришёл %s", partner_pet_name(status.arg));
@@ -1679,24 +1787,24 @@ void bibi_pet_status(const PetStatus &status) {
         save_wallet();
         char text[64];
         std::snprintf(text, sizeof(text), "Подарок от %s: %s", partner_pet_name(partner_genes), info.name);
-        call_attention(text, SOUND_GIFT);
+        call_attention(text);
         force_emotion(PetMood::excited, 2600);
     } else if (std::strcmp(kind, "wave") == 0) {
         char text[64];
         std::snprintf(text, sizeof(text), "%s скучает по тебе", partner_pet_name(partner_genes));
-        call_attention(text, SOUND_WAVE);
+        call_attention(text);
         force_emotion(PetMood::love, 3000);
     } else if (std::strcmp(kind, "duel") == 0) {
         // The partner opened "Ловля" together: join when the pet can play.
-        call_attention("Половинка зовёт в «Ловлю»!", SOUND_CURIOUS);
+        call_attention("Половинка зовёт в «Ловлю»!");
         if (play_check() == tama::Result::done && !pet_link_duel_running()) start_catch();
     } else if (std::strcmp(kind, "team") == 0) {
         earn(10);
         char text[64];
         std::snprintf(text, sizeof(text), "Командная ловля: %u! +10 монет", static_cast<unsigned>(status.arg));
-        call_attention(text, SOUND_WIN);
+        call_attention(text);
     } else if (std::strcmp(kind, "declined") == 0) {
-        call_attention("Предложение отклонили", SOUND_SAD);
+        call_attention("Предложение отклонили");
         force_emotion(PetMood::sad, 2500);
     }
     handled_pet_event = status.event;
@@ -1705,7 +1813,8 @@ void bibi_pet_status(const PetStatus &status) {
 
 void bibi_pet_reply(PetRequest request, const char *reply) {
     if (request == PetRequest::gift && (!reply || std::strncmp(reply, "OK", 2) != 0)) gift_item = -1;
-    if (request == PetRequest::score || (request == PetRequest::wave && !reply)) return;  // quiet ones
+    if (request == PetRequest::score || request == PetRequest::mood || (request == PetRequest::wave && !reply))
+        return;  // quiet ones
     if (!reply) {
         say("Нет связи с сервером");
         return;
@@ -1763,7 +1872,7 @@ void bibi_pet_reply(PetRequest request, const char *reply) {
             if (std::strncmp(reply, "OK", 2) == 0) say("Твой питомец передал: скучаю!");
             break;
         case PetRequest::propose:
-            call_attention("Предложение отправлено!", SOUND_SECRET);
+            call_attention("Предложение отправлено!");
             force_emotion(PetMood::love, 3000);
             break;
         default:
@@ -1838,14 +1947,14 @@ static void do_care(ui::CareButton button) {
         switch (care) {
             case Care::meal:
                 pet_prop(PetProp::bowl, 3200);
-                force_emotion(PetMood::eating, 3200, SOUND_EAT);
+                force_emotion(PetMood::eating, 3200);
                 break;
             case Care::treat:
                 pet_prop(PetProp::bone, 2400);
-                force_emotion(PetMood::eating, 2400, SOUND_EAT);
+                force_emotion(PetMood::eating, 2400);
                 break;
             case Care::wash:
-                force_emotion(PetMood::bath, 3200, SOUND_SPLASH);
+                force_emotion(PetMood::bath, 3200);
                 // The bath leaves bubbles to pop: «Пузыри» starts after it.
                 if (result == Result::done) {
                     say("Сколько пузырей! Лопай!");
@@ -1857,22 +1966,21 @@ static void do_care(ui::CareButton button) {
                 }
                 break;
             case Care::flush:
-                force_emotion(PetMood::happy, 1500, SOUND_SPLASH);
+                force_emotion(PetMood::happy, 1500);
                 say("Чисто!");
                 break;
             case Care::sleep:
-                start_bibi_sound(SOUND_SLEEP);
                 say(was_asleep ? "Свет выключен" : "Спокойной ночи");
                 break;
             case Care::wake:
-                force_emotion(PetMood::surprised, 1300, SOUND_SURPRISE);
+                force_emotion(PetMood::surprised, 1300);
                 break;
             case Care::heal:
-                force_emotion(PetMood::healed, 2800, SOUND_SECRET);
+                force_emotion(PetMood::healed, 2800);
                 if (result == Result::still_sick) say("Нужно ещё лекарство");
                 break;
             case Care::scold:
-                force_emotion(PetMood::sad, 1800, SOUND_REFUSE);
+                force_emotion(PetMood::sad, 1800);
                 say(result == Result::unfair ? "За что?" : pet_line("{n} понял|{n} поняла"));
                 break;
             default:
@@ -1897,7 +2005,6 @@ static void choose_species(int species) {
     show_pet_panel(nullptr);
     start_awake_cycle(lv_tick_get());
     tama_refresh();
-    start_bibi_sound(SOUND_CURIOUS);
     say("Постучи по яйцу");
 }
 
@@ -1988,14 +2095,13 @@ static void name_action(ui::Action id) {
             show_pet_panel(nullptr);
             start_awake_cycle(lv_tick_get());
             tama_refresh();
-            force_emotion(PetMood::excited, 3000, SOUND_SECRET);
+            force_emotion(PetMood::excited, 3000);
             say(pet_line("Привет! Я {n}"));
             return;
         }
         default:
             break;
     }
-    start_bibi_sound(SOUND_TOUCH);
     show_name_draft();
 }
 
@@ -2257,19 +2363,13 @@ static const char *pet_voice() {
 // Shows a learned trick.
 static void show_trick(int trick) {
     static const PetMood moods[] = {PetMood::happy, PetMood::boop, PetMood::playing, PetMood::excited};
-    force_emotion(moods[trick], 2200, SOUND_TRICK);
+    force_emotion(moods[trick], 2200);
     char text[48];
     if (trick == 3) std::snprintf(text, sizeof(text), "%s %s", pet_name(), pet_voice());
     else if (trick == 1) std::snprintf(text, sizeof(text), "%s", pet_line("{n} даёт лапу"));
     else if (trick == 2) std::snprintf(text, sizeof(text), "%s", pet_line("{n} кружится!"));
     else std::snprintf(text, sizeof(text), "%s", pet_line("{n} сидит, умница|{n} сидит, умничка"));
     say(text);
-}
-
-static void minigame_sound(GameSound kind) {
-    static const int sounds[] = {SOUND_POP,   SOUND_JUMP, SOUND_POINT, SOUND_MISS, SOUND_MISS, SOUND_FOUND,
-                                 SOUND_TICK,  SOUND_PAD0, SOUND_PAD1,  SOUND_PAD2, SOUND_PAD3};
-    start_bibi_sound(sounds[static_cast<int>(kind)]);
 }
 
 static int training_trick = -1;
@@ -2284,7 +2384,7 @@ static void minigame_done(MiniGame game, int score, bool won) {
         last_activity = lv_tick_get();
         start_awake_cycle(last_activity);
         if (!won || trick < 0) {
-            force_emotion(PetMood::sad, 1800, SOUND_REFUSE);
+            force_emotion(PetMood::sad, 1800);
             std::snprintf(text, sizeof(text), "%d из 5. Позанимаемся ещё", score);
             say(text);
             tama_refresh();
@@ -2300,16 +2400,15 @@ static void minigame_done(MiniGame game, int score, bool won) {
         } else {
             std::snprintf(text, sizeof(text), "Хороший урок: %d из %d, +3 монеты", tama_state.tricks[trick],
                           tama::lessons_per_trick);
-            force_emotion(PetMood::excited, 2000, SOUND_SECRET);
+            force_emotion(PetMood::excited, 2000);
         }
         say(text);
         tama_refresh();
         return;
     }
     const int coins = LV_MIN(15, score / 2 + (won ? 5 : 0));
-    static const char *const names[] = {"", "Пузыри", "Прыжки", "Прятки", "Память"};
     std::snprintf(text, sizeof(text), won ? "%s: %d, победа! +%d монет" : "%s: %d, +%d монет",
-                  names[static_cast<int>(game)], score, coins);
+                  minigame_name(game), score, coins);
     game_result(won, coins, text);
 }
 
@@ -2337,12 +2436,21 @@ static void start_minigame(MiniGame game) {
         }
         std::snprintf(subtitle, sizeof(subtitle), "Учим: %s", trick_names[training_trick]);
     }
-    minigame_start(game, look_of(tama_state), subtitle, minigame_done, minigame_sound);
+    minigame_start(game, look_of(tama_state), subtitle, minigame_done);
     set_brightness(255);
 }
 
 // Once a minute: holidays, birthdays and achievements.
 static void life_tick() {
+    static int minutes;
+    ++minutes;
+    if (partner_mood.mood && wall_now() - partner_mood.at < 12 * 3600 && minutes % 5 == 0 && !screen_asleep &&
+        !pet_panel_open() && pet_alive() && !tama_state.asleep) {
+        char text[64];
+        std::snprintf(text, sizeof(text), "Половинка: %s", mood_word(partner_mood.mood));
+        say(text);
+        force_emotion(mood_pet(partner_mood.mood), 2200);
+    }
     const time_t now = time(nullptr);
     if (now > 1700000000) {
         const time_t local = now + 3 * 3600;
@@ -2373,7 +2481,7 @@ static void life_tick() {
                 save_wallet();
                 text = "С днём влюблённых! Сердечное яйцо и +30 монет";
             }
-            call_attention(text, SOUND_SECRET);
+            call_attention(text);
             force_emotion(PetMood::love, 3000);
         }
     }
@@ -2385,7 +2493,7 @@ static void life_tick() {
         save_wallet();
         char text[64];
         std::snprintf(text, sizeof(text), "У %s день рождения! Торт в сумке", pet_name());
-        call_attention(text, SOUND_SECRET);
+        call_attention(text);
         force_emotion(PetMood::excited, 3000);
     }
     goals::Facts facts = {};
@@ -2422,7 +2530,7 @@ static void life_tick() {
         char text[72];
         std::snprintf(text, sizeof(text), goal == goals::Goal::collector ? "Достижение: %s! +%d и редкое яйцо" :
                       "Достижение: %s! +%d", goals::name(goal), coins);
-        call_attention(text, SOUND_WIN);
+        call_attention(text);
     }
     save_goals();
 }
@@ -2443,7 +2551,7 @@ static void walk_tick() {
             char text[64];
             std::snprintf(text, sizeof(text), "Прогулка! Шагов сегодня: %u", static_cast<unsigned>(pet_goals.steps_today));
             say(text);
-            force_emotion(PetMood::happy, 1800, coins ? SOUND_COIN : SOUND_HAPPY);
+            force_emotion(PetMood::happy, 1800);
         }
     }
 }
@@ -2456,7 +2564,7 @@ static void hatch_egg() {
     save_album();
     for (bool &alarm : alarmed) alarm = false;
     tama_refresh();
-    force_emotion(PetMood::excited, 3000, SOUND_SECRET);
+    force_emotion(PetMood::excited, 3000);
     // A pet of its own is named every time; the couple's when it has no name yet.
     if (!married || !family_names.pet[0]) open_naming();
     else say(pet_line("Привет! Я {n}"));
@@ -2468,12 +2576,11 @@ static void start_new_egg() {
     egg_taps = 0;
     save_tama();
     tama_refresh();
-    start_bibi_sound(SOUND_CURIOUS);
     say("Постучи по яйцу");
 }
 
 // Wakes the screen for something the puppy needs right now.
-static void call_attention(const char *text, int sound) {
+static void call_attention(const char *text) {
     const uint32_t now = lv_tick_get();
     last_activity = now;
     if (screen_asleep) {
@@ -2483,7 +2590,6 @@ static void call_attention(const char *text, int sound) {
         wake_brightness = 0;
     }
     haptics_pulse();
-    start_bibi_sound(sound);
     say(text);
 }
 
@@ -2520,8 +2626,7 @@ static void tama_tick(lv_timer_t *) {
         close_care();
         tama_refresh();
         call_attention(tama_state.death == tama::Death::old_age ? pet_line("{n} прожил долгую жизнь|{n} прожила долгую жизнь")
-                                                                : pet_line("{n} ушёл на радугу|{n} ушла на радугу"),
-                       SOUND_SAD);
+                                                                : pet_line("{n} ушёл на радугу|{n} ушла на радугу"));
         return;
     }
     if (pet_alive()) {
@@ -2543,7 +2648,7 @@ static void tama_tick(lv_timer_t *) {
                 std::snprintf(text, sizeof(text), "%s", pet_line("{n}: шёрстка заиграла новыми красками!"));
             tama_refresh();
             if (!quiet) {
-                call_attention(text, SOUND_SECRET);
+                call_attention(text);
                 force_emotion(PetMood::excited, 3000);
             }
         }
@@ -2556,15 +2661,15 @@ static void tama_tick(lv_timer_t *) {
             const float low = need == tama::Need::health ? tama::sick_below : tama::low_below;
             if (!alarmed[i] && value < low && !(need == tama::Need::energy && tama_state.asleep)) {
                 alarmed[i] = true;
-                if (!quiet) call_attention(pet_line(alarms[i]), SOUND_SAD);
+                if (!quiet) call_attention(pet_line(alarms[i]));
             } else if (alarmed[i] && value > low + 10) {
                 alarmed[i] = false;
             }
         }
         if (!quiet) {
-            if (tama_state.misbehaving && !was_naughty) call_attention(pet_line("{n} капризничает"), SOUND_CURIOUS);
+            if (tama_state.misbehaving && !was_naughty) call_attention(pet_line("{n} капризничает"));
             else if (tama::calling(tama_state) && tama_state.asleep && !was_dark_wanted)
-                call_attention(pet_line("{n} уснул. Выключи свет|{n} уснула. Выключи свет"), SOUND_SLEEP);
+                call_attention(pet_line("{n} уснул. Выключи свет|{n} уснула. Выключи свет"));
             else if (tama_state.poops > poops && !screen_asleep) say(pet_line("{n} накакал|{n} накакала"));
         }
     }
@@ -2602,13 +2707,13 @@ static void environment_tick(lv_timer_t *) {
     if (first || now - last_environment_reaction < 60000 || photo_sync_is_open() || settings_open || care_open ||
         !pet_alive() || tama_state.asleep) return;
     if (temperature >= 28.0) {
-        force_emotion(PetMood::hot, 3000, SOUND_SLEEP);
+        force_emotion(PetMood::hot, 3000);
         last_environment_reaction = now;
     } else if (temperature <= 18.0) {
-        force_emotion(PetMood::cold, 3000, SOUND_SURPRISE);
+        force_emotion(PetMood::cold, 3000);
         last_environment_reaction = now;
     } else if (humidity >= 70.0 || std::fabs(temperature - previous_temperature) >= 2.0) {
-        force_emotion(PetMood::curious, 1500, SOUND_CURIOUS);
+        force_emotion(PetMood::curious, 1500);
         last_environment_reaction = now;
     }
 }
@@ -2646,7 +2751,6 @@ void user_app_init(void) {
     ESP_LOGI("BMI160", "Self-test: %s", bmi160_ok ? "ОК" : "FAILED");
 }
 
-void set_speaker_volume(int value);
 static void show_activation_screen();
 static void refresh_settings_values();
 
@@ -2800,6 +2904,16 @@ static void settings_tick(lv_timer_t *) {
         if (toggle && wedding_open) close_wedding();
         return;
     }
+    if (together_open_now()) {
+        // PWR closes; a quiet while too, unless a finger is on the heart.
+        if (toggle) close_together();
+        else if (now - last_activity >= idle_timeout_ms && !together_holding()) {
+            close_together();
+            screen_asleep = true;
+            set_brightness(0);
+        }
+        return;
+    }
     if (care_open || status_open || games_open || shop_open || passport_open || album_open || tree_open) {
         // PWR or a quiet while closes the pet screens.
         if (toggle) close_care();
@@ -2879,7 +2993,6 @@ static void photo_button_tick(lv_timer_t *) {
 }
 
 static void refresh_settings_values() {
-    lv_label_set_text_fmt(ui::volume_value, "%d%%", volume);
     static const char *const levels[] = {"Выкл", "Слабо", "Средне", "Сильно"};
     lv_label_set_text(ui::vibration_value, haptics_available() ? levels[haptics_level()] : "Нет вибромотора");
     lv_label_set_text(ui::background_value, wallet.dark ? "Тёмный, бережёт батарею" : "Комната");
@@ -2905,20 +3018,11 @@ static void show_activation_screen() {
 void ui::action(ui::Action id) {
     last_activity = lv_tick_get();
     switch (id) {
-        case ui::Action::volume:
-            volume = volume >= 100 ? 0 : (volume / 25 + 1) * 25;
-            set_speaker_volume(volume);
-            refresh_settings_values();
-            start_speaker_test();
-            break;
         case ui::Action::vibration:
             if (!haptics_available()) break;
             haptics_set_level((haptics_level() + 1) % 4);
             refresh_settings_values();
             haptics_pulse();
-            break;
-        case ui::Action::sound_test:
-            start_speaker_test();
             break;
         case ui::Action::wifi_setup:
             open_wifi_setup();
@@ -2977,7 +3081,6 @@ void ui::action(ui::Action id) {
         case ui::Action::album_prev:
         case ui::Action::album_next:
             album_page = (album_page + (id == ui::Action::album_next ? 1 : 5)) % 6;
-            start_bibi_sound(SOUND_TOUCH);
             show_album();
             break;
         case ui::Action::album_close:
@@ -3020,6 +3123,18 @@ void ui::action(ui::Action id) {
             break;
         case ui::Action::game_memory:
             start_minigame(MiniGame::memory);
+            break;
+        case ui::Action::game_fishing:
+            start_minigame(MiniGame::fishing);
+            break;
+        case ui::Action::game_maze:
+            start_minigame(MiniGame::maze);
+            break;
+        case ui::Action::game_snake:
+            start_minigame(MiniGame::snake);
+            break;
+        case ui::Action::games_page:
+            ui::show_games_page(-1);
             break;
         case ui::Action::new_egg:
             start_new_egg();
@@ -3216,7 +3331,7 @@ bool bibi_couple_notify(const char *kind, int together) {
     screen_asleep = false;
     set_brightness(255);
     start_awake_cycle(now);
-    if (dog) force_emotion(PetMood::excited, 3800, SOUND_CURIOUS);
+    if (dog) force_emotion(PetMood::excited, 3800);
     else if (std::strcmp(kind, "date") == 0) pet_show(PetMood::excited, 3600);
     else pet_show(PetMood::love, 3600);
     ui::show_notice(title, icon, heart);

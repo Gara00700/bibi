@@ -276,6 +276,7 @@ async function loadPets() {
       ? 'Сердце полное! Взрослые питомцы могут пожениться — нужно кольцо из магазина на брелоке.'
       : 'Ходите в гости с брелоков: каждый визит добавляет сердечко. Не чаще раза в три часа.';
   }
+  renderMoods(data.moods);
   const team = data.team;
   $('#teamMe').textContent = team.me >= 0 ? team.me : '—';
   $('#teamPartner').textContent = team.partner >= 0 ? team.partner : '—';
@@ -390,6 +391,115 @@ $('#petGift').addEventListener('click', async () => {
     }
   } catch (error) {
     toast(error.message === 'no_partner' ? 'Сначала нужен брелок второй половинки' : 'Не получилось. Попробуй ещё раз.');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// ------------------------------------------------------------------ moods
+
+// together.cpp on the keychain: mood_word(), in this order, 1..8.
+const MOODS = [['Радуюсь', '😊'], ['Люблю', '😍'], ['Скучаю', '🥺'], ['Нет сил', '😴'],
+  ['Грущу', '😢'], ['Злюсь', '😠'], ['Много дел', '💼'], ['Болею', '🤒']];
+const moodText = mood => mood ? `${MOODS[mood.mood - 1][1]} ${MOODS[mood.mood - 1][0]}` : '—';
+
+function renderMoods(moods) {
+  $('#moodMine').textContent = moodText(moods?.me);
+  $('#moodPartner').textContent = moodText(moods?.partner);
+  $('#moodPartnerLabel').textContent = state.partnerName || 'вторая половинка';
+  $('#moodChoice').replaceChildren(...MOODS.map(([word, emoji], i) => {
+    const button = document.createElement('button');
+    const face = document.createElement('span');
+    face.textContent = emoji;
+    button.append(face, word);
+    button.classList.toggle('chosen', moods?.me?.mood === i + 1);
+    button.addEventListener('click', async () => {
+      try {
+        const result = await request('couple/pets/mood', { mood: i + 1 });
+        toast(result.delivered ? `Половинка узнает: «${word}»` : 'Сохранили. Брелока половинки пока нет');
+        petsKey = '';
+        loadPets();
+      } catch (_) {
+        toast('Не получилось. Попробуй ещё раз.');
+      }
+    });
+    return button;
+  }));
+}
+
+// ---------------------------------------------------------------- drawing
+
+// The keychain's palette (together.cpp), so a drawing looks the same on both.
+const DRAW_COLORS = ['#FFF4EA', '#FF8A5B', '#FF5E87', '#FFD95A', '#7DDBA3', '#8FB8FF'];
+const drawSheet = $('#drawSheet');
+const drawCanvas = $('#drawCanvas');
+const drawContext = drawCanvas.getContext('2d');
+let drawColor = DRAW_COLORS[1], drawLast = null, drawDirty = false;
+
+function clearDrawing() {
+  drawContext.fillStyle = '#000';
+  drawContext.fillRect(0, 0, SIDE, SIDE);
+  drawDirty = false;
+}
+
+function drawPoint(event) {
+  const box = drawCanvas.getBoundingClientRect();
+  return [(event.clientX - box.left) * SIDE / box.width, (event.clientY - box.top) * SIDE / box.height];
+}
+
+function drawTo(point) {
+  drawContext.strokeStyle = drawColor;
+  drawContext.lineWidth = 8;
+  drawContext.lineCap = drawContext.lineJoin = 'round';
+  drawContext.beginPath();
+  drawContext.moveTo(...(drawLast || point));
+  drawContext.lineTo(point[0] + (drawLast ? 0 : 0.1), point[1]);
+  drawContext.stroke();
+  drawLast = point;
+  drawDirty = true;
+}
+
+drawCanvas.addEventListener('pointerdown', event => {
+  drawCanvas.setPointerCapture(event.pointerId);
+  drawLast = null;
+  drawTo(drawPoint(event));
+});
+drawCanvas.addEventListener('pointermove', event => { if (drawLast) drawTo(drawPoint(event)); });
+['pointerup', 'pointercancel'].forEach(name => drawCanvas.addEventListener(name, () => { drawLast = null; }));
+
+$('#drawPalette').replaceChildren(...DRAW_COLORS.map(color => {
+  const button = document.createElement('button');
+  button.style.background = color;
+  button.setAttribute('aria-label', 'Цвет');
+  button.classList.toggle('chosen', color === drawColor);
+  button.addEventListener('click', () => {
+    drawColor = color;
+    $$('#drawPalette button').forEach(other => other.classList.toggle('chosen', other === button));
+  });
+  return button;
+}));
+
+$('#openDrawing').addEventListener('click', () => { clearDrawing(); openSheet(drawSheet); });
+$('#drawClear').addEventListener('click', clearDrawing);
+$('#drawSend').addEventListener('click', async () => {
+  if (!drawDirty) {
+    toast('Сначала нарисуй что-нибудь');
+    return;
+  }
+  const button = $('#drawSend');
+  button.disabled = true;
+  try {
+    // The same path as a photo: the drawing arrives on the partner's keychain.
+    const response = await fetch('/app-api/couple/photo', {
+      method: 'POST', headers: { 'content-type': 'application/x-bibi-rgb565' },
+      body: await photoToRgb565(drawCanvas.toDataURL('image/png')),
+    });
+    if (!response.ok) throw new Error(String(response.status));
+    closeSheet(drawSheet);
+    toast('Рисунок летит на брелок');
+    setScreen('album');
+  } catch (_) {
+    toast('Не удалось отправить рисунок');
   } finally {
     button.disabled = false;
   }

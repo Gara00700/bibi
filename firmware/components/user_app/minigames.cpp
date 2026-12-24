@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <initializer_list>
 
 #include "bibi_fonts.h"
 #include "icons.h"
@@ -25,31 +26,65 @@ lv_timer_t *timer;
 
 MiniGame game;
 minigame_done_cb on_done;
-minigame_sound_cb on_sound;
 PetLook game_look;
 uint32_t started, last_tick, phase_at;
 int score, tries;
 bool waiting;   // for the player's tap
+float tilt_x, tilt_y;
 
 // Jump
 float runner_y, runner_v;
 float speed;
-// Hide
+// Hide: three things in three places; the pet is under `hidden_at` (a thing).
+constexpr int slot_x[3] = {103, 233, 363};
 int hidden_at, round_number;
+int place_of[3];             // which place each thing stands in
+int swaps_left, swap_a, swap_b;
+enum class HidePhase : uint8_t { show, swap, guess, reveal } hide_phase;
 // Memory
 uint8_t sequence[32];
 int sequence_length, shown, entered;
 bool playing_back;
-
-void sound(GameSound kind) {
-    if (on_sound) on_sound(kind);
-}
+int lit_pad = -1;
+uint32_t unlight_at;
+// Fishing
+lv_obj_t *water, *line, *hook, *boat;
+constexpr int fish_count = 4;
+struct Fish {
+    lv_obj_t *object, *body, *tail;
+    float x, y, speed;
+    bool boot, swimming;
+    uint32_t back_at;
+};
+Fish fish[fish_count];
+float hook_x = center, hook_y = 280;
+// Maze: a grid of cells with walls, made fresh for each of three levels.
+constexpr int maze_n = 7, maze_cell = 40, maze_origin = center - maze_n * maze_cell / 2, ball_r = 10;
+lv_obj_t *maze_box, *ball;
+bool wall_east[maze_n][maze_n], wall_south[maze_n][maze_n];
+float ball_x, ball_y, ball_vx, ball_vy;
+// Snake
+constexpr int snake_n = 12, snake_cell = 24, snake_origin = center - snake_n * snake_cell / 2;
+constexpr int snake_most = snake_n * snake_n;
+lv_obj_t *snake_box;
+uint8_t snake_x[snake_most], snake_y[snake_most];
+int snake_len, snake_dx, snake_dy, want_dx, want_dy, food_x, food_y;
+uint32_t next_step;
 
 lv_obj_t *plain(lv_obj_t *parent) {
     lv_obj_t *object = lv_obj_create(parent);
     lv_obj_remove_style_all(object);
     lv_obj_set_clickable(object, false);
     lv_obj_set_scrollable(object, false);
+    return object;
+}
+
+lv_obj_t *blob(lv_obj_t *parent, int w, int h, uint32_t color, int radius = LV_RADIUS_CIRCLE) {
+    lv_obj_t *object = plain(parent);
+    lv_obj_set_size(object, w, h);
+    lv_obj_set_style_radius(object, radius, 0);
+    lv_obj_set_style_bg_color(object, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(object, LV_OPA_COVER, 0);
     return object;
 }
 
@@ -96,37 +131,23 @@ void finish(bool counted) {
         case MiniGame::jump: won = score >= 8; break;
         case MiniGame::hide: won = score >= 3; break;
         case MiniGame::memory: won = score >= 5; break;
+        case MiniGame::fishing: won = score >= 8; break;
+        case MiniGame::maze: won = score >= 2; break;
+        case MiniGame::snake: won = score >= 8; break;
     }
     on_done(game, score, won);
 }
 
-uint32_t last_second;
-
-// Also ticks once a second through the last three seconds.
 void time_left(uint32_t elapsed, uint32_t length) {
     lv_arc_set_value(time_ring, static_cast<int32_t>(100 - LV_MIN(elapsed, length) * 100 / length));
-    const uint32_t left = elapsed < length ? (length - elapsed + 999) / 1000 : 0;
-    if (left >= 1 && left <= 3 && left != last_second) sound(GameSound::tick);
-    last_second = left;
 }
 
-// ---------------------------------------------------------- the games
+// ---------------------------------------------------------- memory
 
 void pad_lit(int pad, bool lit) {
     for (int i = 0; i < 4; ++i)
         lv_obj_set_style_arc_opa(pads[i], i == pad && lit ? LV_OPA_COVER : LV_OPA_40, LV_PART_MAIN);
-}
-
-void next_hide_round() {
-    hidden_at = std::rand() % 3;
-    waiting = true;
-    pet_portrait_hide(portrait_slot);
-    lv_label_set_text_fmt(hint_label, "Раунд %d из 5: где спрятался?", round_number + 1);
-}
-
-void next_train_try() {
-    waiting = true;
-    phase_at = lv_tick_get();
+    lit_pad = lit ? pad : -1;
 }
 
 void start_playback() {
@@ -137,9 +158,349 @@ void start_playback() {
     lv_label_set_text(hint_label, "Смотри и запоминай");
 }
 
+// ---------------------------------------------------------- hide
+
+void place_things(float t) {
+    for (int thing = 0; thing < 3; ++thing) {
+        float x = slot_x[place_of[thing]], y = 250;
+        if (hide_phase == HidePhase::swap && (thing == swap_a || thing == swap_b)) {
+            // The two things trade places along little arcs, one over, one under.
+            const int from = slot_x[place_of[thing]], to = slot_x[place_of[thing == swap_a ? swap_b : swap_a]];
+            x = from + (to - from) * t;
+            y += (thing == swap_a ? -1 : 1) * std::sin(t * 3.14159f) * 34;
+        }
+        lv_obj_set_pos(spots[thing], static_cast<int>(x) - 55, static_cast<int>(y));
+    }
+}
+
+uint32_t swap_ms() { return static_cast<uint32_t>(LV_MAX(260, 520 - round_number * 60)); }
+
+void next_swap() {
+    swap_a = std::rand() % 3;
+    swap_b = (swap_a + 1 + std::rand() % 2) % 3;
+    phase_at = lv_tick_get();
+}
+
+void next_hide_round() {
+    for (int i = 0; i < 3; ++i) place_of[i] = i;
+    hidden_at = std::rand() % 3;
+    hide_phase = HidePhase::show;
+    waiting = false;
+    phase_at = lv_tick_get();
+    place_things(0);
+    // The pet peeks out next to its hiding place first, then the things swap.
+    pet_portrait_show(portrait_slot, panel_obj, game_look, slot_x[hidden_at], 250, 0.3f, false);
+    lv_label_set_text_fmt(hint_label, "Раунд %d из 5: следи за питомцем", round_number + 1);
+}
+
+// ---------------------------------------------------------- fishing
+
+void respawn_fish(Fish &f, uint32_t now) {
+    f.boot = std::rand() % 5 == 0;
+    f.y = 200 + std::rand() % 190;
+    const bool from_left = std::rand() % 2;
+    f.x = from_left ? -30.0f : side + 30.0f;
+    f.speed = (f.boot ? 40 + std::rand() % 20 : 70 + std::rand() % 70 + (now - started) / 600.0f) * (from_left ? 1 : -1);
+    f.swimming = true;
+    static const uint32_t colors[] = {0xFFB45B, 0x8FB8FF, 0xFF8A8A, 0x7DDBA3, 0xC3A6EF};
+    const uint32_t color = f.boot ? 0x6B5A50 : colors[std::rand() % 5];
+    lv_obj_set_style_bg_color(f.body, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_color(f.tail, lv_color_hex(color), 0);
+    lv_obj_set_style_radius(f.body, f.boot ? 8 : LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_size(f.body, f.boot ? 34 : 44, f.boot ? 30 : 24);
+    lv_obj_set_hidden(f.tail, f.boot);
+    // The tail trails behind.
+    lv_obj_set_pos(f.body, 8, 2);
+    lv_obj_set_pos(f.tail, f.speed > 0 ? 0 : 46, 6);
+    lv_obj_set_hidden(f.object, false);
+}
+
+void tick_fishing(uint32_t now, uint32_t elapsed, float dt) {
+    constexpr uint32_t length = 30000;
+    time_left(elapsed, length);
+    if (elapsed >= length) {
+        finish(true);
+        return;
+    }
+    // The hook follows the tilt and stays inside the round screen.
+    float tx = center + tilt_x * 1.8f, ty = 285 + tilt_y * 1.4f;
+    ty = LV_CLAMP(185.0f, ty, 410.0f);
+    const float dx = tx - center, dy = ty - center, far = std::hypot(dx, dy);
+    if (far > 196) {
+        tx = center + dx * 196 / far;
+        ty = center + dy * 196 / far;
+    }
+    const float follow = std::fmin(1.0f, dt * 6);
+    hook_x += (tx - hook_x) * follow;
+    hook_y += (ty - hook_y) * follow;
+    const int hx = static_cast<int>(hook_x), hy = static_cast<int>(hook_y);
+    lv_obj_set_pos(hook, hx - 9, hy - 9);
+    lv_obj_set_pos(line, hx - 1, 148);
+    lv_obj_set_height(line, LV_MAX(1, hy - 148));
+    lv_obj_set_pos(boat, hx - 42, 140);
+    pet_portrait_move(portrait_slot, hx, 146);
+    for (Fish &f : fish) {
+        if (!f.swimming) {
+            if (static_cast<int32_t>(now - f.back_at) >= 0) respawn_fish(f, now);
+            continue;
+        }
+        f.x += f.speed * dt;
+        f.y += std::sin(now / 300.0f + f.speed) * 6 * dt;
+        if (f.x < -60 || f.x > side + 60) {
+            f.swimming = false;
+            f.back_at = now + 300 + std::rand() % 900;
+            lv_obj_set_hidden(f.object, true);
+            continue;
+        }
+        if (std::hypot(f.x - hook_x, f.y - hook_y) < 26) {
+            f.swimming = false;
+            f.back_at = now + 700;
+            lv_obj_set_hidden(f.object, true);
+            if (f.boot) {
+                score = LV_MAX(0, score - 1);
+                lv_label_set_text(hint_label, "Ботинок! Минус одна");
+            } else {
+                ++score;
+                lv_label_set_text(hint_label, "Поймали!");
+            }
+            show_score();
+            continue;
+        }
+        lv_obj_set_pos(f.object, static_cast<int>(f.x) - 30, static_cast<int>(f.y) - 14);
+    }
+}
+
+// ---------------------------------------------------------- maze
+
+void make_maze() {
+    // Depth-first carving from the top left: every cell is reachable.
+    bool seen[maze_n][maze_n] = {};
+    for (int r = 0; r < maze_n; ++r)
+        for (int c = 0; c < maze_n; ++c) wall_east[r][c] = wall_south[r][c] = true;
+    int stack_r[maze_n * maze_n], stack_c[maze_n * maze_n], depth = 0;
+    stack_r[0] = stack_c[0] = 0;
+    seen[0][0] = true;
+    depth = 1;
+    while (depth) {
+        const int r = stack_r[depth - 1], c = stack_c[depth - 1];
+        int options[4], count = 0;
+        if (r > 0 && !seen[r - 1][c]) options[count++] = 0;
+        if (c < maze_n - 1 && !seen[r][c + 1]) options[count++] = 1;
+        if (r < maze_n - 1 && !seen[r + 1][c]) options[count++] = 2;
+        if (c > 0 && !seen[r][c - 1]) options[count++] = 3;
+        if (!count) {
+            --depth;
+            continue;
+        }
+        const int way = options[std::rand() % count];
+        const int nr = r + (way == 2) - (way == 0), nc = c + (way == 1) - (way == 3);
+        if (way == 0) wall_south[nr][c] = false;
+        if (way == 1) wall_east[r][c] = false;
+        if (way == 2) wall_south[r][c] = false;
+        if (way == 3) wall_east[r][nc] = false;
+        seen[nr][nc] = true;
+        stack_r[depth] = nr;
+        stack_c[depth] = nc;
+        ++depth;
+    }
+    ball_x = ball_y = maze_origin + maze_cell / 2.0f;
+    ball_vx = ball_vy = 0;
+    lv_obj_invalidate(maze_box);
+}
+
+bool blocks_x(int r, int c, int towards) {
+    // A wall on the east (towards > 0) or west side of cell (r, c).
+    if (r < 0 || r >= maze_n) return false;
+    if (towards > 0) return c >= maze_n - 1 || wall_east[r][c];
+    return c <= 0 || wall_east[r][c - 1];
+}
+
+bool blocks_y(int r, int c, int towards) {
+    if (c < 0 || c >= maze_n) return false;
+    if (towards > 0) return r >= maze_n - 1 || wall_south[r][c];
+    return r <= 0 || wall_south[r - 1][c];
+}
+
+int cell_of(float v) { return LV_CLAMP(0, static_cast<int>((v - maze_origin) / maze_cell), maze_n - 1); }
+
+void roll_ball(float dt) {
+    constexpr float accel = 900, most = 260;
+    ball_vx += tilt_x / 100.0f * accel * dt;
+    ball_vy += tilt_y / 100.0f * accel * dt;
+    const float drag = std::fmax(0.0f, 1 - 2.2f * dt);
+    ball_vx = LV_CLAMP(-most, ball_vx * drag, most);
+    ball_vy = LV_CLAMP(-most, ball_vy * drag, most);
+    // Small steps, so the ball never jumps through a wall.
+    const int steps = 1 + static_cast<int>(std::fmax(std::fabs(ball_vx), std::fabs(ball_vy)) * dt / 3);
+    const float ds = dt / steps;
+    for (int i = 0; i < steps; ++i) {
+        const int c = cell_of(ball_x), r1 = cell_of(ball_y - ball_r + 1), r2 = cell_of(ball_y + ball_r - 1);
+        float nx = ball_x + ball_vx * ds;
+        const float right = maze_origin + (c + 1) * maze_cell, left = maze_origin + c * maze_cell;
+        if (ball_vx > 0 && nx + ball_r > right && (blocks_x(r1, c, 1) || blocks_x(r2, c, 1))) {
+            nx = right - ball_r;
+            ball_vx *= -0.2f;
+        } else if (ball_vx < 0 && nx - ball_r < left && (blocks_x(r1, c, -1) || blocks_x(r2, c, -1))) {
+            nx = left + ball_r;
+            ball_vx *= -0.2f;
+        }
+        ball_x = nx;
+        const int r = cell_of(ball_y), c1 = cell_of(ball_x - ball_r + 1), c2 = cell_of(ball_x + ball_r - 1);
+        float ny = ball_y + ball_vy * ds;
+        const float bottom = maze_origin + (r + 1) * maze_cell, top = maze_origin + r * maze_cell;
+        if (ball_vy > 0 && ny + ball_r > bottom && (blocks_y(r, c1, 1) || blocks_y(r, c2, 1))) {
+            ny = bottom - ball_r;
+            ball_vy *= -0.2f;
+        } else if (ball_vy < 0 && ny - ball_r < top && (blocks_y(r, c1, -1) || blocks_y(r, c2, -1))) {
+            ny = top + ball_r;
+            ball_vy *= -0.2f;
+        }
+        ball_y = ny;
+    }
+    lv_obj_set_pos(ball, static_cast<int>(ball_x) - ball_r - 1, static_cast<int>(ball_y) - ball_r - 1);
+}
+
+void tick_maze(uint32_t elapsed, float dt) {
+    constexpr uint32_t length = 60000;
+    time_left(elapsed, length);
+    if (elapsed >= length) {
+        finish(true);
+        return;
+    }
+    roll_ball(dt);
+    const float goal = maze_origin + (maze_n - 0.5f) * maze_cell;
+    if (std::hypot(ball_x - goal, ball_y - goal) < 16) {
+        ++score;
+        show_score();
+        if (score >= 3) {
+            finish(true);
+            return;
+        }
+        lv_label_set_text_fmt(hint_label, "Лабиринт %d из 3", score + 1);
+        make_maze();
+    }
+}
+
+void draw_maze(lv_event_t *event) {
+    lv_layer_t *layer = lv_event_get_layer(event);
+    lv_draw_line_dsc_t dsc;
+    lv_draw_line_dsc_init(&dsc);
+    dsc.color = lv_color_hex(0xC9935E);
+    dsc.width = 4;
+    dsc.round_start = dsc.round_end = 1;
+    auto wall = [&](int x1, int y1, int x2, int y2) {
+        dsc.p1 = {static_cast<lv_value_precise_t>(x1), static_cast<lv_value_precise_t>(y1)};
+        dsc.p2 = {static_cast<lv_value_precise_t>(x2), static_cast<lv_value_precise_t>(y2)};
+        lv_draw_line(layer, &dsc);
+    };
+    const int o = maze_origin, e = maze_origin + maze_n * maze_cell;
+    wall(o, o, e, o);
+    wall(o, o, o, e);
+    for (int r = 0; r < maze_n; ++r)
+        for (int c = 0; c < maze_n; ++c) {
+            const int x = o + c * maze_cell, y = o + r * maze_cell;
+            if (wall_east[r][c]) wall(x + maze_cell, y, x + maze_cell, y + maze_cell);
+            if (wall_south[r][c]) wall(x, y + maze_cell, x + maze_cell, y + maze_cell);
+        }
+    const float goal = o + (maze_n - 0.5f) * maze_cell;
+    icons::draw(layer, icons::Icon::bone, goal, goal, 30, ui::background);
+}
+
+// ---------------------------------------------------------- snake
+
+void place_food() {
+    for (int tries_left = 400; tries_left > 0; --tries_left) {
+        const int x = std::rand() % snake_n, y = std::rand() % snake_n;
+        bool taken = false;
+        for (int i = 0; i < snake_len && !taken; ++i) taken = snake_x[i] == x && snake_y[i] == y;
+        if (!taken) {
+            food_x = x;
+            food_y = y;
+            return;
+        }
+    }
+}
+
+void steer(int dx, int dy) {
+    // Never straight back into itself.
+    if (dx == -snake_dx && dy == -snake_dy) return;
+    want_dx = dx;
+    want_dy = dy;
+}
+
+void tick_snake(uint32_t now) {
+    if (std::fabs(tilt_x) > std::fabs(tilt_y) && std::fabs(tilt_x) > 28) steer(tilt_x > 0 ? 1 : -1, 0);
+    else if (std::fabs(tilt_y) > 28) steer(0, tilt_y > 0 ? 1 : -1);
+    if (static_cast<int32_t>(now - next_step) < 0) return;
+    next_step = now + static_cast<uint32_t>(LV_MAX(110, 260 - score * 10));
+    snake_dx = want_dx;
+    snake_dy = want_dy;
+    const int hx = snake_x[0] + snake_dx, hy = snake_y[0] + snake_dy;
+    bool crash = hx < 0 || hy < 0 || hx >= snake_n || hy >= snake_n;
+    const bool eats = hx == food_x && hy == food_y;
+    // The tail moves away this step unless the snake grows.
+    for (int i = 0; i < snake_len - (eats ? 0 : 1) && !crash; ++i) crash = snake_x[i] == hx && snake_y[i] == hy;
+    if (crash) {
+        lv_label_set_text(hint_label, "Ой! Врезалась");
+        finish(true);
+        return;
+    }
+    if (eats && snake_len < snake_most) ++snake_len;
+    for (int i = snake_len - 1; i > 0; --i) {
+        snake_x[i] = snake_x[i - 1];
+        snake_y[i] = snake_y[i - 1];
+    }
+    snake_x[0] = static_cast<uint8_t>(hx);
+    snake_y[0] = static_cast<uint8_t>(hy);
+    if (eats) {
+        ++score;
+        show_score();
+        place_food();
+    }
+    lv_obj_invalidate(snake_box);
+}
+
+void draw_snake(lv_event_t *event) {
+    lv_layer_t *layer = lv_event_get_layer(event);
+    lv_draw_rect_dsc_t rect;
+    lv_draw_rect_dsc_init(&rect);
+    const int o = snake_origin, e = snake_origin + snake_n * snake_cell;
+    // The field.
+    rect.bg_color = lv_color_hex(ui::surface);
+    rect.bg_opa = LV_OPA_COVER;
+    rect.radius = 14;
+    rect.border_color = lv_color_hex(ui::surface_high);
+    rect.border_width = 3;
+    lv_area_t area = {o - 4, o - 4, e + 3, e + 3};
+    lv_draw_rect(layer, &rect, &area);
+    rect.border_width = 0;
+    for (int i = snake_len - 1; i >= 0; --i) {
+        const int x = o + snake_x[i] * snake_cell, y = o + snake_y[i] * snake_cell;
+        rect.bg_color = lv_color_hex(i == 0 ? ui::accent : 0xFFE3C9);
+        rect.radius = i == 0 ? 9 : 7;
+        area = {x + 2, y + 2, x + snake_cell - 3, y + snake_cell - 3};
+        lv_draw_rect(layer, &rect, &area);
+    }
+    // Eyes on the head, looking where it goes.
+    rect.bg_color = lv_color_hex(0x2A1C24);
+    rect.radius = LV_RADIUS_CIRCLE;
+    const int hx = o + snake_x[0] * snake_cell + snake_cell / 2 + snake_dx * 4,
+              hy = o + snake_y[0] * snake_cell + snake_cell / 2 + snake_dy * 4;
+    for (int s = -1; s <= 1; s += 2) {
+        const int ex = hx + (snake_dy ? s * 5 : 0), ey = hy + (snake_dx ? s * 5 : 0);
+        area = {ex - 2, ey - 2, ex + 2, ey + 2};
+        lv_draw_rect(layer, &rect, &area);
+    }
+    icons::draw(layer, icons::Icon::bone, o + food_x * snake_cell + snake_cell / 2.0f,
+                o + food_y * snake_cell + snake_cell / 2.0f, snake_cell + 4, ui::surface);
+}
+
+// ---------------------------------------------------------- the games
+
 void tick(lv_timer_t *) {
     const uint32_t now = lv_tick_get();
-    const float dt = LV_MIN(100u, now - last_tick) / 1000.0f;
+    // A slow frame must not let things jump through each other.
+    const float dt = LV_MIN(60u, now - last_tick) / 1000.0f;
     last_tick = now;
     const uint32_t elapsed = now - started;
     switch (game) {
@@ -152,7 +513,8 @@ void tick(lv_timer_t *) {
                         finish(true);
                         return;
                     }
-                    next_train_try();
+                    waiting = true;
+                    phase_at = now;
                 }
                 break;
             }
@@ -160,7 +522,6 @@ void tick(lv_timer_t *) {
                 waiting = false;
                 ++tries;
                 phase_at = now;
-                sound(GameSound::miss);
                 lv_label_set_text(hint_label, "Мимо! Жми, когда круги совпадут");
                 break;
             }
@@ -211,15 +572,15 @@ void tick(lv_timer_t *) {
             for (int i = 0; i < log_count; ++i) {
                 const float before = log_x[i];
                 log_x[i] -= speed * dt;
+                // Bumping is checked before the point, so a crash never scores.
+                if (std::fabs(log_x[i] - 140) < 34 && runner_y > -44) {
+                    lv_label_set_text(hint_label, "Бум! Споткнулся о бревно");
+                    finish(true);
+                    return;
+                }
                 if (before >= 140 && log_x[i] < 140) {
                     ++score;
                     show_score();
-                    sound(GameSound::point);
-                }
-                if (std::fabs(log_x[i] - 140) < 34 && runner_y > -44) {
-                    sound(GameSound::crash);
-                    finish(true);  // bumped into a log
-                    return;
                 }
                 if (log_x[i] < -40) {
                     const float other = log_x[1 - i];
@@ -230,22 +591,56 @@ void tick(lv_timer_t *) {
             break;
         }
         case MiniGame::hide:
-            if (!waiting && now - phase_at > 1100) {
-                if (++round_number >= 5) {
-                    finish(true);
-                    return;
+            switch (hide_phase) {
+                case HidePhase::show:
+                    if (now - phase_at > 1100) {
+                        pet_portrait_hide(portrait_slot);
+                        hide_phase = HidePhase::swap;
+                        swaps_left = 2 + round_number;
+                        lv_label_set_text(hint_label, "Следи, где питомец!");
+                        next_swap();
+                    }
+                    break;
+                case HidePhase::swap: {
+                    const float t = LV_MIN(1.0f, (now - phase_at) / static_cast<float>(swap_ms()));
+                    place_things(t);
+                    if (t >= 1) {
+                        const int a = place_of[swap_a];
+                        place_of[swap_a] = place_of[swap_b];
+                        place_of[swap_b] = a;
+                        if (--swaps_left > 0) {
+                            next_swap();
+                        } else {
+                            hide_phase = HidePhase::guess;
+                            place_things(0);
+                            waiting = true;
+                            lv_label_set_text(hint_label, "Где спрятался? Коснись");
+                        }
+                    }
+                    break;
                 }
-                next_hide_round();
+                case HidePhase::guess:
+                    break;
+                case HidePhase::reveal:
+                    if (now - phase_at > 1200) {
+                        if (++round_number >= 5) {
+                            finish(true);
+                            return;
+                        }
+                        next_hide_round();
+                    }
+                    break;
             }
             break;
         case MiniGame::memory:
+            // A pad pressed by the player goes dark again after a moment.
+            if (!playing_back && lit_pad >= 0 && static_cast<int32_t>(now - unlight_at) >= 0) pad_lit(-1, false);
             if (!playing_back || static_cast<int32_t>(now - phase_at) < 0) break;
             if (shown < sequence_length * 2) {
                 // Even steps light a pad, odd ones turn it off.
                 const int pad = sequence[shown / 2];
                 const bool on = shown % 2 == 0;
                 pad_lit(pad, on);
-                if (on) sound(static_cast<GameSound>(static_cast<int>(GameSound::pad0) + pad));
                 phase_at = now + (on ? 450 : 200);
                 ++shown;
             } else {
@@ -253,6 +648,15 @@ void tick(lv_timer_t *) {
                 pad_lit(-1, false);
                 lv_label_set_text(hint_label, "Повтори!");
             }
+            break;
+        case MiniGame::fishing:
+            tick_fishing(now, elapsed, dt);
+            break;
+        case MiniGame::maze:
+            tick_maze(elapsed, dt);
+            break;
+        case MiniGame::snake:
+            tick_snake(now);
             break;
     }
 }
@@ -272,7 +676,6 @@ void pressed(lv_event_t *) {
             const bool hit = std::abs(size - lv_obj_get_width(target_ring)) <= 28;
             if (hit) ++score;
             show_score();
-            sound(hit ? GameSound::point : GameSound::miss);
             lv_label_set_text(hint_label, hit ? "Умница!" : "Чуть-чуть не так");
             break;
         }
@@ -283,44 +686,39 @@ void pressed(lv_event_t *) {
                     lv_obj_set_hidden(bubbles[i], true);
                     ++score;
                     show_score();
-                    sound(GameSound::pop);
                     break;
                 }
             }
             break;
         case MiniGame::jump:
-            if (runner_y >= 0) {
-                runner_v = -640;
-                sound(GameSound::jump);
-            }
+            if (runner_y >= 0) runner_v = -640;
             break;
         case MiniGame::hide: {
-            if (!waiting) break;
-            const int chosen = point.x < 168 ? 0 : point.x < 298 ? 1 : 2;
+            if (!waiting || hide_phase != HidePhase::guess) break;
+            const int place = point.x < 168 ? 0 : point.x < 298 ? 1 : 2;
             waiting = false;
+            hide_phase = HidePhase::reveal;
             phase_at = now;
-            const bool found = chosen == hidden_at;
+            const bool found = place_of[hidden_at] == place;
             if (found) ++score;
             show_score();
-            sound(found ? GameSound::found : GameSound::miss);
             lv_label_set_text(hint_label, found ? "Нашёлся!" : "Не тут!");
-            pet_portrait_show(portrait_slot, panel_obj, game_look, 103 + hidden_at * 130, 270, 0.32f, found);
+            pet_portrait_show(portrait_slot, panel_obj, game_look, slot_x[place_of[hidden_at]], 250, 0.3f, found);
             break;
         }
         case MiniGame::memory: {
             if (playing_back) break;
             const float dx = point.x - center, dy = point.y - center;
-            const float distance = std::hypot(dx, dy);
-            if (distance < 80) break;
+            if (std::hypot(dx, dy) < 80) break;
             // Pads: 0 top right, 1 bottom right, 2 bottom left, 3 top left.
             const int pad = dx >= 0 ? (dy < 0 ? 0 : 1) : (dy >= 0 ? 2 : 3);
             pad_lit(pad, true);
+            unlight_at = now + 250;
             if (pad != sequence[entered]) {
-                sound(GameSound::crash);
+                lv_label_set_text(hint_label, "Ошибка!");
                 finish(true);
                 return;
             }
-            sound(static_cast<GameSound>(static_cast<int>(GameSound::pad0) + pad));
             if (++entered >= sequence_length) {
                 score = sequence_length;
                 show_score();
@@ -330,6 +728,18 @@ void pressed(lv_event_t *) {
             }
             break;
         }
+        case MiniGame::snake: {
+            // A tap steers too: towards the tap, along the longer way.
+            const int hx = snake_origin + snake_x[0] * snake_cell + snake_cell / 2;
+            const int hy = snake_origin + snake_y[0] * snake_cell + snake_cell / 2;
+            const int dx = point.x - hx, dy = point.y - hy;
+            if (std::abs(dx) > std::abs(dy)) steer(dx > 0 ? 1 : -1, 0);
+            else steer(0, dy > 0 ? 1 : -1);
+            break;
+        }
+        case MiniGame::fishing:
+        case MiniGame::maze:
+            break;
     }
 }
 
@@ -346,6 +756,34 @@ void minigames_init(lv_obj_t *screen) {
     lv_obj_set_style_bg_opa(panel_obj, LV_OPA_COVER, 0);
     lv_obj_add_event_cb(panel_obj, pressed, LV_EVENT_PRESSED, nullptr);
     lv_obj_set_hidden(panel_obj, true);
+
+    // Fishing: the pond under everything else.
+    water = blob(panel_obj, side, side - 150, 0x173A57, 0);
+    lv_obj_set_pos(water, 0, 150);
+    line = blob(panel_obj, 2, 100, 0xE6EEFF, 0);
+    boat = blob(panel_obj, 84, 16, 0x9A6440, 8);
+    hook = plain(panel_obj);
+    lv_obj_set_size(hook, 18, 18);
+    lv_obj_set_style_radius(hook, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_color(hook, lv_color_hex(ui::accent), 0);
+    lv_obj_set_style_border_width(hook, 4, 0);
+    lv_obj_set_style_border_opa(hook, LV_OPA_COVER, 0);
+    for (Fish &f : fish) {
+        f.object = plain(panel_obj);
+        lv_obj_set_size(f.object, 62, 30);
+        f.tail = blob(f.object, 16, 18, 0xFFB45B);
+        f.body = blob(f.object, 44, 24, 0xFFB45B);
+    }
+    // Maze and snake draw themselves.
+    maze_box = plain(panel_obj);
+    lv_obj_set_size(maze_box, side, side);
+    lv_obj_add_event_cb(maze_box, draw_maze, LV_EVENT_DRAW_MAIN, nullptr);
+    ball = blob(panel_obj, ball_r * 2 + 2, ball_r * 2 + 2, ui::accent);
+    lv_obj_set_style_border_color(ball, lv_color_hex(0xFFE3C9), 0);
+    lv_obj_set_style_border_width(ball, 3, 0);
+    snake_box = plain(panel_obj);
+    lv_obj_set_size(snake_box, side, side);
+    lv_obj_add_event_cb(snake_box, draw_snake, LV_EVENT_DRAW_MAIN, nullptr);
 
     time_ring = lv_arc_create(panel_obj);
     lv_obj_remove_style_all(time_ring);
@@ -412,36 +850,39 @@ void minigames_init(lv_obj_t *screen) {
         lv_obj_set_style_border_width(log, 4, 0);
     }
     static const icons::Icon hiding[] = {icons::Icon::plant, icons::Icon::toys, icons::Icon::bed};
-    for (int i = 0; i < 3; ++i) {
-        spots[i] = sprite(hiding[i], 110);
-        lv_obj_set_pos(spots[i], 103 + i * 130 - 55, 250);
-    }
+    for (int i = 0; i < 3; ++i) spots[i] = sprite(hiding[i], 110);
     timer = lv_timer_create(tick, 30, nullptr);
     lv_timer_pause(timer);
 }
 
-void minigame_start(MiniGame which, const PetLook &look, const char *subtitle, minigame_done_cb done,
-                    minigame_sound_cb sound_cb) {
+const char *minigame_name(MiniGame which) {
+    static const char *const names[minigame_count] = {"Дрессировка", "Пузыри", "Прыжки", "Прятки",
+                                                      "Память",      "Рыбалка", "Лабиринт", "Змейка"};
+    return names[static_cast<int>(which) % minigame_count];
+}
+
+void minigame_start(MiniGame which, const PetLook &look, const char *subtitle, minigame_done_cb done) {
     game = which;
     game_look = look;
     on_done = done;
-    on_sound = sound_cb;
     score = tries = round_number = 0;
-    last_second = 0;
     waiting = playing_back = false;
+    tilt_x = tilt_y = 0;
     started = last_tick = phase_at = lv_tick_get();
-    static const char *const titles[] = {"Дрессировка", "Пузыри", "Прыжки", "Прятки", "Память"};
-    lv_label_set_text(title_label, subtitle && subtitle[0] ? subtitle : titles[static_cast<int>(which)]);
-    const bool timed = which == MiniGame::bubbles || which == MiniGame::jump;
+    lv_label_set_text(title_label, subtitle && subtitle[0] ? subtitle : minigame_name(which));
+    const bool timed = which == MiniGame::bubbles || which == MiniGame::jump || which == MiniGame::fishing ||
+                       which == MiniGame::maze;
     lv_obj_set_hidden(time_ring, !timed);
     lv_arc_set_value(time_ring, 100);
     for (lv_obj_t *pad : pads) lv_obj_set_hidden(pad, which != MiniGame::memory);
     lv_obj_set_hidden(ground, which != MiniGame::jump);
-    // "Память" keeps its words inside the ring of pads.
+    // "Память" keeps its words inside the ring of pads; the maze and the snake
+    // keep theirs above and below the field.
     const bool inside = which == MiniGame::memory;
-    lv_obj_align(title_label, LV_ALIGN_CENTER, 0, inside ? -44 : -186);
-    lv_obj_align(score_label, LV_ALIGN_CENTER, 0, inside ? -6 : -150);
-    lv_obj_align(hint_label, LV_ALIGN_CENTER, 0, inside ? 40 : 150);
+    const bool field = which == MiniGame::maze || which == MiniGame::snake;
+    lv_obj_align(title_label, LV_ALIGN_CENTER, 0, inside ? -44 : field ? -196 : -186);
+    lv_obj_align(score_label, LV_ALIGN_CENTER, 0, inside ? -6 : field ? -168 : -150);
+    lv_obj_align(hint_label, LV_ALIGN_CENTER, 0, inside ? 40 : field ? 174 : 150);
     lv_obj_set_style_max_width(hint_label, inside ? 220 : 300, 0);
     lv_obj_set_hidden(target_ring, which != MiniGame::train);
     lv_obj_set_hidden(moving_ring, which != MiniGame::train);
@@ -451,12 +892,22 @@ void minigame_start(MiniGame which, const PetLook &look, const char *subtitle, m
         log_x[i] = side + 60 + i * 280;
     }
     for (lv_obj_t *spot : spots) lv_obj_set_hidden(spot, which != MiniGame::hide);
+    const bool fishing = which == MiniGame::fishing;
+    for (lv_obj_t *part : {water, line, hook, boat}) lv_obj_set_hidden(part, !fishing);
+    for (Fish &f : fish) {
+        f.swimming = false;
+        f.back_at = started + 400 + std::rand() % 1600;
+        lv_obj_set_hidden(f.object, true);
+    }
+    lv_obj_set_hidden(maze_box, which != MiniGame::maze);
+    lv_obj_set_hidden(ball, which != MiniGame::maze);
+    lv_obj_set_hidden(snake_box, which != MiniGame::snake);
     pet_portrait_hide(portrait_slot);
     switch (which) {
         case MiniGame::train:
             lv_label_set_text(hint_label, "Жми, когда круги совпадут");
             pet_portrait_show(portrait_slot, panel_obj, look, center, 300, 0.42f, false);
-            next_train_try();
+            waiting = true;
             break;
         case MiniGame::bubbles:
             lv_label_set_text(hint_label, "Лопай пузыри!");
@@ -475,6 +926,29 @@ void minigame_start(MiniGame which, const PetLook &look, const char *subtitle, m
             pad_lit(-1, false);
             start_playback();
             break;
+        case MiniGame::fishing:
+            hook_x = center;
+            hook_y = 285;
+            lv_label_set_text(hint_label, "Наклоняй брелок к рыбкам");
+            pet_portrait_show(portrait_slot, panel_obj, look, center, 146, 0.2f, false);
+            break;
+        case MiniGame::maze:
+            lv_label_set_text(hint_label, "Кати шарик к косточке");
+            make_maze();
+            break;
+        case MiniGame::snake:
+            snake_len = 3;
+            for (int i = 0; i < snake_len; ++i) {
+                snake_x[i] = static_cast<uint8_t>(snake_n / 2 - i);
+                snake_y[i] = snake_n / 2;
+            }
+            snake_dx = want_dx = 1;
+            snake_dy = want_dy = 0;
+            next_step = started + 700;
+            place_food();
+            lv_label_set_text(hint_label, "Наклоняй или касайся");
+            lv_obj_invalidate(snake_box);
+            break;
     }
     show_score();
     lv_obj_set_hidden(panel_obj, false);
@@ -484,6 +958,15 @@ void minigame_start(MiniGame which, const PetLook &look, const char *subtitle, m
 }
 
 bool minigame_running() { return panel_obj && !lv_obj_is_hidden(panel_obj); }
+
+void minigame_tilt(int x, int y) {
+    tilt_x = LV_CLAMP(-100, x, 100);
+    tilt_y = LV_CLAMP(-100, y, 100);
+}
+
+bool minigame_uses_tilt() {
+    return minigame_running() && (game == MiniGame::fishing || game == MiniGame::maze || game == MiniGame::snake);
+}
 
 void minigame_stop() {
     if (minigame_running()) finish(false);
