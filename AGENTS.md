@@ -28,6 +28,7 @@
 | Предпросмотр экрана на компьютере | `firmware/tools/sim/build.py` (PNG и GIF в `firmware/tools/sim/out/`) |
 | Веб-интерфейс | `web/dist/index.html`, `web/dist/styles.css`, `web/dist/app.js`; питомец на сайте — `web/dist/pet.js` (повторяет раскраску `pet.cpp` и гены `genes.cpp`: меняя их, меняй и его), детали — `pet-art.bin`/`pet-art.json` из `make_pet_art.py` |
 | «Вместе»: рука, рисунок, настроение | экраны — `together.cpp`, связка — `open_together()` в `user_app.cpp`, обмен — `pet_link.cpp` (задача «Руки», отправка рисунка), сервер — `pets.py` (`hand`, `mood`) и `drawing.py` |
+| Заряд и его анимации | определение зарядки и низкого заряда — `power_tick` в `user_app.cpp` (пороги `charge_step_mv`, `charge_hold_mv`, `charge_full_mv`), заставки и искра на дуге — `power_fx.cpp` |
 | Звук | динамика на брелоке нет: звуки не добавляй, обратная связь — экран и вибрация (`haptics.cpp`) |
 | Сервер и тесты | `vps-api/` |
 
