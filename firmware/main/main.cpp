@@ -7,10 +7,7 @@
 #include "user_config.h"
 #include <stdio.h>
 
-#include "lv_demos.h"
 #include "lvgl.h"
-
-static const char *TAG = "esp32_1_32";
 
 extern "C" void app_main(void) {
     user_app_init();

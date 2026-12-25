@@ -165,6 +165,8 @@ int main(int argc, char **argv) {
         }},
         {"settings", [] {
             lv_label_set_text(ui::vibration_value, "Средне");
+            lv_label_set_text(ui::background_value, "Комната");
+            lv_label_set_text(ui::near_value, "Половинка рядом");
             for (lv_obj_t *other : {ui::reset_panel, ui::pairing_panel, ui::wifi_panel, ui::update_panel,
                                     ui::welcome_panel, ui::care_panel, ui::memorial_panel, ui::status_panel,
                                     ui::games_panel})
@@ -172,7 +174,7 @@ int main(int argc, char **argv) {
             lv_obj_set_hidden(ui::settings_panel, false);
             lv_obj_move_foreground(ui::settings_panel);
             lv_obj_update_layout(ui::settings_panel);
-            ui::scroll_settings_to(1, false);
+            ui::scroll_settings_to(2, false);
             panel_scene("settings", ui::settings_panel, 10);
         }},
         {"pairing", [] {
