@@ -31,7 +31,7 @@ struct FamilyNames {
     uint32_t ancestors[4];
 };
 
-enum class PetRequest : uint8_t { none, visit, propose, answer_yes, answer_no, gift, wave, score, mood };
+enum class PetRequest : uint8_t { none, visit, propose, answer_yes, answer_no, gift, wave, score, mood, meet };
 
 // --- for the application, with the LVGL lock held
 // The pet of this keychain; sent when it changes.

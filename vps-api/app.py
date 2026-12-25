@@ -342,6 +342,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.error(404, "no_family")
             else:
                 self.text(lines)
+        elif action == "pet/near":
+            with ACCOUNTS.connect() as db:
+                self.text(pets.near(db, couple_id, code, today()))
         elif action == "photo" or action.startswith("photo/"):
             with ALBUM_LOCK:
                 version = action.removeprefix("photo").removeprefix("/")
@@ -457,7 +460,8 @@ class Handler(BaseHTTPRequestHandler):
     def pet_post(self, code, couple_id, parts):
         """pet/me/<phase>/<stage>/<form>/<generation>[/<genes>[/<hex name>]], pet/visit/<genes>,
         pet/propose/<genes>[/<mother>/<father>], pet/answer/yes/<genes>[/<mother>/<father>], pet/answer/no, pet/act/<care>/<time>,
-        pet/seen/<event>, pet/name/<hex name> (the shared pet), pet/duel/join|leave, pet/duel/score|done/<n>."""
+        pet/seen/<event>, pet/name/<hex name> (the shared pet), pet/duel/join|leave, pet/duel/score|done/<n>,
+        pet/near/meet."""
         name, args = parts[0], parts[1:]
         text = None
         if name in ("me", "name") and args and not SMALL.fullmatch(args[-1]) and (name == "name" or len(args) == 6):
@@ -466,7 +470,7 @@ class Handler(BaseHTTPRequestHandler):
             if text is None:
                 self.error(400, "invalid_name")
                 return
-        if not all(SMALL.fullmatch(arg) for arg in args if not (name in ("answer", "duel") and arg == args[0])):
+        if not all(SMALL.fullmatch(arg) for arg in args if not (name in ("answer", "duel", "near") and arg == args[0])):
             self.error(400, "invalid_pet")
             return
         numbers = [int(arg) for arg in args if arg.isdecimal()]
@@ -498,6 +502,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
             elif name == "gift" and len(args) == 1 and numbers[0] < pets.GIFT_KINDS:
                 reply = pets.gift(db, couple_id, code, numbers[0])
+            elif name == "near" and args == ["meet"]:
+                reply = pets.meet(db, couple_id, code)
             elif name == "wave" and not args:
                 reply = pets.wave(db, couple_id, code)
             elif name == "duel" and args == ["join"]:

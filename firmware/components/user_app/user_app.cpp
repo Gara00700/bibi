@@ -32,6 +32,7 @@
 #include "update_fx.h"
 #include "driver/usb_serial_jtag.h"
 #include "pet_link.h"
+#include "near.h"
 #include "icons.h"
 #include "esp_timer.h"
 #include "catch_game.h"
@@ -241,6 +242,8 @@ static void load_tama() {
     own_name[sizeof(own_name) - 1] = '\0';
     if (!married || !load_blob("fnames", &family_names, sizeof(family_names))) family_names = {};
     if (!load_blob("pmood", &partner_mood, sizeof(partner_mood)) || partner_mood.mood > mood_count) partner_mood = {};
+    uint8_t near_off = 0;
+    if (load_blob("nearoff", &near_off, sizeof(near_off))) near_enable(!near_off);
     family_names.pet[sizeof(family_names.pet) - 1] = '\0';
     const bool loaded = load_blob("state", &tama_state, sizeof(tama_state)) && tama::valid(tama_state);
     // 2026-01-01 when nothing is known; a new egg does not age anyway.
@@ -467,7 +470,10 @@ static void set_charging(bool on, int percent) {
     }
 }
 
+static void near_ui_tick();
+
 static void power_tick(lv_timer_t *) {
+    near_ui_tick();
     const uint32_t now = lv_tick_get();
     const int mv = battery_millivolts();
     if (mv < 0) return;
@@ -1738,9 +1744,10 @@ static void hide_guest() {
     pet_set_offset(0);
 }
 
-static void show_guest(uint32_t genes, const char *text) {
+static void show_guest(uint32_t genes, const char *text, bool loud = true) {
     if (!genes || !genes::valid(genes) || !pet_alive() || pet_panel_open()) {
-        say(text);
+        if (loud) call_attention(text);
+        else say(text);
         return;
     }
     pet_set_offset(-92);
@@ -1748,7 +1755,8 @@ static void show_guest(uint32_t genes, const char *text) {
     guest_shown = true;
     guest_started = lv_tick_get();
     guest_until = guest_started + 6500;
-    call_attention(text);
+    if (loud) call_attention(text);
+    else say(text);
     force_emotion(PetMood::love, 6000);
 }
 
@@ -1782,6 +1790,47 @@ static void start_visit() {
     }
     if (!pet_link_request(PetRequest::visit, tama_state.genes)) return;
     say(pet_line("{n} собирается в гости..."));
+}
+
+// «Рядом» (near.cpp): the partner's keychain is a few steps away.
+static bool near_here;
+static uint32_t near_left_at, near_guest_at;
+static bool near_met, meet_pending;
+constexpr uint32_t near_again_ms = 20 * 60 * 1000;   // apart this long: the next one is a new meeting
+constexpr uint32_t near_guest_ms = 15 * 60 * 1000;   // the partner's pet drops by while near
+
+static void greet_partner(bool meeting) {
+    near_guest_at = lv_tick_get();
+    char text[64];
+    if (meeting) std::snprintf(text, sizeof(text), "Половинка рядом!");
+    else std::snprintf(text, sizeof(text), "%s рядом", married ? "Половинка" : partner_pet_name(partner_genes));
+    if (!married && partner_genes) {
+        show_guest(partner_genes, text, meeting);
+    } else {
+        if (meeting) call_attention(text);
+        else say(text);
+        if (pet_alive() && !tama_state.asleep) force_emotion(PetMood::love, meeting ? 6000 : 3000);
+    }
+}
+
+static void near_ui_tick() {
+    if (photo_pairing_locked() || wifi_setup_open) return;
+    const uint32_t now = lv_tick_get();
+    const bool here = near_partner_here();
+    if (here && !near_here) {
+        near_here = true;
+        if (!near_met || now - near_left_at >= near_again_ms) {
+            near_met = true;
+            meet_pending = true;
+            greet_partner(true);
+        }
+    } else if (!here && near_here) {
+        near_here = false;
+        near_left_at = now;
+    }
+    if (meet_pending && pet_link_request(PetRequest::meet, 0)) meet_pending = false;
+    if (here && !screen_asleep && !pet_panel_open() && !settings_open && now - near_guest_at >= near_guest_ms)
+        greet_partner(false);
 }
 
 static void propose() {
@@ -1933,6 +1982,19 @@ void bibi_pet_status(const PetStatus &status) {
 
 void bibi_pet_reply(PetRequest request, const char *reply) {
     if (request == PetRequest::gift && (!reply || std::strncmp(reply, "OK", 2) != 0)) gift_item = -1;
+    if (request == PetRequest::meet) {
+        unsigned long value = 0;
+        if (!reply || std::sscanf(reply, "MET %lu", &value) != 1) return;  // already counted, or no network: quiet
+        if (!married) love = static_cast<int>(value);
+        if (pet_alive() && !tama_state.asleep) apply_care(tama::Care::visit);
+        save_tama();
+        earn(shop::meet_reward);
+        char text[64];
+        if (married) std::snprintf(text, sizeof(text), "Встреча! +%d монет", shop::meet_reward);
+        else std::snprintf(text, sizeof(text), "Встреча! Симпатия %d из 4", love);
+        say(text);
+        return;
+    }
     if (request == PetRequest::score || request == PetRequest::mood || (request == PetRequest::wave && !reply))
         return;  // quiet ones
     if (!reply) {
@@ -3169,6 +3231,8 @@ static void refresh_settings_values() {
     static const char *const levels[] = {"Выкл", "Слабо", "Средне", "Сильно"};
     lv_label_set_text(ui::vibration_value, haptics_available() ? levels[haptics_level()] : "Нет вибромотора");
     lv_label_set_text(ui::background_value, wallet.dark ? "Тёмный, бережёт батарею" : "Комната");
+    lv_label_set_text(ui::near_value, !near_enabled() ? "Выкл, бережёт батарею" :
+                                      near_partner_here() ? "Половинка рядом" : "Ищем половинку");
     if (!update_asked) lv_label_set_text_fmt(ui::update_value, "Сборка %d, проверить", BIBI_FIRMWARE_BUILD);
 }
 
@@ -3345,6 +3409,13 @@ void ui::action(ui::Action id) {
         case ui::Action::shop_category:
             shop_next_section();
             break;
+        case ui::Action::near_toggle: {
+            near_enable(!near_enabled());
+            const uint8_t near_off = near_enabled() ? 0 : 1;
+            save_blob("nearoff", &near_off, sizeof(near_off));
+            refresh_settings_values();
+            break;
+        }
         case ui::Action::background:
             wallet.dark = !wallet.dark;
             save_wallet();

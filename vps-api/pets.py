@@ -8,6 +8,8 @@ compute themselves from the same list of care actions kept here. The server
 does not know the rules; it only orders the actions and gives each a time.
 """
 
+import hashlib
+import hmac
 import secrets
 import time
 
@@ -28,6 +30,7 @@ ADULT = 3                   # tama::Stage::adult
 ALIVE = 1                   # tama::Phase::alive
 FORMS = 10                  # tama::form_count
 ACTIONS_PER_PAGE = 200
+MEET_EVERY = 3 * 3600       # a meeting nearby counts once per three hours
 
 
 def initialize(db):
@@ -67,6 +70,9 @@ def initialize(db):
                                               told REAL);
         CREATE TABLE IF NOT EXISTS pet_moods (person TEXT PRIMARY KEY, mood INTEGER NOT NULL, at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS pet_web_gifts (user INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY(user, day));
+        CREATE TABLE IF NOT EXISTS pet_near (couple_id INTEGER PRIMARY KEY, secret BLOB NOT NULL,
+                                             met_at INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS pet_meets (device TEXT PRIMARY KEY, at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS pet_duels (
             couple_id INTEGER PRIMARY KEY, host TEXT NOT NULL, guest TEXT, seed INTEGER NOT NULL,
             created REAL NOT NULL, starts REAL, host_score INTEGER NOT NULL DEFAULT 0,
@@ -284,6 +290,52 @@ def wave(db, couple_id, code):
     db.execute("INSERT OR REPLACE INTO pet_waves VALUES (?,?)", (code, now))
     _notify(db, partners, "wave")
     return "OK\n"
+
+
+def _near_secret(db, couple_id):
+    db.execute("INSERT OR IGNORE INTO pet_near(couple_id, secret) VALUES (?,?)",
+               (couple_id, secrets.token_bytes(16)))
+    return db.execute("SELECT secret FROM pet_near WHERE couple_id=?", (couple_id,)).fetchone()[0]
+
+
+def near_token(secret, device, day):
+    """Six bytes a keychain sends over Bluetooth on this Moscow day. Only its
+    partner knows them, and they change every day, so strangers can neither
+    recognise nor follow a keychain."""
+    return hmac.new(secret, f"{device}/{day}".encode(), hashlib.sha256).hexdigest()[:12]
+
+
+def near(db, couple_id, code, day):
+    """NEAR <token of this keychain> <token of the partner's>."""
+    partners = _partners(db, couple_id, code)
+    if not partners:
+        return "NO no_partner\n"
+    secret = _near_secret(db, couple_id)
+    return f"NEAR {near_token(secret, code, day)} {near_token(secret, partners[0], day)}\n"
+
+
+def meet(db, couple_id, code):
+    """Both keychains saw each other over Bluetooth. Each one is rewarded once in
+    three hours (MET <love>, or WAIT <seconds>); the couple gets one heart of
+    love per meeting, not two, until the wedding."""
+    partners = _partners(db, couple_id, code)
+    if not partners:
+        return "NO no_partner\n"
+    now = int(time.time())
+    last = db.execute("SELECT at FROM pet_meets WHERE device=?", (code,)).fetchone()
+    if last and now - last[0] < MEET_EVERY:
+        return f"WAIT {MEET_EVERY - (now - last[0])}\n"
+    db.execute("INSERT OR REPLACE INTO pet_meets VALUES (?,?)", (code, now))
+    _near_secret(db, couple_id)
+    row = _couple(db, couple_id)
+    love = row["love"]
+    met_at = db.execute("SELECT met_at FROM pet_near WHERE couple_id=?", (couple_id,)).fetchone()[0]
+    if now - met_at >= MEET_EVERY:
+        db.execute("UPDATE pet_near SET met_at=? WHERE couple_id=?", (now, couple_id))
+        if not row["family"]:
+            love = min(LOVE_FULL, love + 1)
+            db.execute("UPDATE pet_couples SET love=? WHERE couple_id=?", (love, couple_id))
+    return f"MET {love}\n"
 
 
 def score(db, couple_id, code, caught, day):

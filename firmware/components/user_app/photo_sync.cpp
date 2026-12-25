@@ -1,5 +1,6 @@
 #include "bibi_fonts.h"
 #include "photo_sync.h"
+#include "near.h"
 #include "bibi_ota.h"
 #include "bibi_server.h"
 #include "bibi_wifi.h"
@@ -122,6 +123,7 @@ static const ble_uuid128_t status_uuid = BLE_UUID128_INIT(
 
 static std::atomic_bool ble_synced{false};
 static std::atomic<uint16_t> ble_connection{BLE_HS_CONN_HANDLE_NONE};
+static std::atomic_bool setup_advertising{false};  // the Wi-Fi setup's advertising, not «Рядом» (near.cpp)
 
 static bool copy_mbuf(struct os_mbuf *om, char *dst, size_t capacity) {
     const uint16_t length = OS_MBUF_PKTLEN(om);
@@ -208,9 +210,11 @@ static void ble_advertise() {
     rc = ble_gap_adv_start(own_addr_type, nullptr, BLE_HS_FOREVER, &params, gap_event, nullptr);
     if (rc != 0) ESP_LOGE(TAG, "BLE advertising start failed: %d", rc);
     else ESP_LOGI(TAG, "Bluetooth Wi-Fi setup open as %s", bibi_device_code());
+    setup_advertising = rc == 0;
 }
 
 static int gap_event(ble_gap_event *event, void *) {
+    if (event->type == BLE_GAP_EVENT_CONNECT || event->type == BLE_GAP_EVENT_ADV_COMPLETE) setup_advertising = false;
     if (event->type == BLE_GAP_EVENT_CONNECT) {
         ble_connection = event->connect.status == 0 ? event->connect.conn_handle : BLE_HS_CONN_HANDLE_NONE;
     } else if (event->type == BLE_GAP_EVENT_DISCONNECT) {
@@ -227,10 +231,12 @@ static void ble_update() {
     const bool wanted = bibi_wifi_setup_active();
     const uint16_t connection = ble_connection;
     if (wanted) {
+        // «Рядом» stops its own advertising within a second of the setup opening.
         if (connection == BLE_HS_CONN_HANDLE_NONE && !ble_gap_adv_active()) ble_advertise();
         return;
     }
-    if (ble_gap_adv_active()) {
+    if (setup_advertising) {
+        setup_advertising = false;
         ble_gap_adv_stop();
         ESP_LOGI(TAG, "Bluetooth Wi-Fi setup closed");
     }
@@ -246,6 +252,7 @@ static void ble_update() {
 static void ble_synced_cb() {
     ble_hs_util_ensure_addr(0);
     if (ble_hs_id_infer_auto(0, &own_addr_type) == 0) ble_synced = true;
+    near_ble_start();
 }
 
 static void ble_host_task(void *) {

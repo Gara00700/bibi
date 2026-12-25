@@ -12,7 +12,7 @@ namespace ui {
 
 lv_obj_t *clock_label, *battery_ring, *couple_pill, *couple_label, *couple_icon;
 lv_obj_t *notice, *notice_title, *notice_icon, *needs_layer, *care_hint;
-lv_obj_t *settings_panel, *settings_list, *vibration_value, *background_value, *update_value;
+lv_obj_t *settings_panel, *settings_list, *vibration_value, *background_value, *near_value, *update_value;
 lv_obj_t *care_panel, *care_name, *care_age, *care_status;
 lv_obj_t *memorial_panel, *memorial_title, *memorial_text;
 lv_obj_t *species_panel, *name_panel, *name_label, *name_gender, *letters_panel, *letters_name, *letters_letter,
@@ -930,6 +930,7 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     lv_obj_set_style_pad_row(settings_list, 6, 0);
     settings_row(settings_list, LV_SYMBOL_BELL, "Вибрация", &vibration_value, Action::vibration);
     settings_row(settings_list, LV_SYMBOL_IMAGE, "Фон", &background_value, Action::background);
+    settings_row(settings_list, LV_SYMBOL_BLUETOOTH, "Рядом", &near_value, Action::near_toggle);
     settings_row(settings_list, LV_SYMBOL_WIFI, "Wi-Fi", nullptr, Action::wifi_setup);
     settings_row(settings_list, LV_SYMBOL_HOME, "Мой Биби", nullptr, Action::my_bibi);
     settings_row(settings_list, LV_SYMBOL_REFRESH, "Обновление", &update_value, Action::update_check);

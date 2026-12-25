@@ -89,6 +89,7 @@ enum class Action : intptr_t {
     game_snake,
     games_page,      // the games screen: the other page of games
     update_check,    // settings: look for a firmware update now
+    near_toggle,     // settings «Рядом»: look for the partner's keychain over Bluetooth
     shop_prev,       // the shop: swipe or arrows
     shop_next,
     shop_buy,
@@ -161,6 +162,7 @@ extern lv_obj_t *settings_panel;
 extern lv_obj_t *settings_list;
 extern lv_obj_t *vibration_value;
 extern lv_obj_t *background_value;
+extern lv_obj_t *near_value;       // «Рядом»: on, off, the partner is here
 extern lv_obj_t *update_value;     // «Обновление»: the build, or "Проверяем…"
 extern lv_obj_t *care_panel;
 extern lv_obj_t *care_name;

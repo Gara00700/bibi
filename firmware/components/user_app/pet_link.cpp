@@ -5,8 +5,10 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "genes.h"
+#include "near.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl_port_bsp.h"
@@ -47,10 +49,10 @@ Queued queue[queue_capacity];
 int queued;
 uint32_t family_id, family_applied;
 
-// Sync task only.
+// Sync task only. The two big buffers (11 KB) live in PSRAM.
 char reply[64];
-char page[96 + max_actions * 32];
-family::Action actions[max_actions];
+EXT_RAM_BSS_ATTR char page[96 + max_actions * 32];
+EXT_RAM_BSS_ATTR family::Action actions[max_actions];
 
 void to_hex(const char *text, char *out, size_t capacity) {
     static const char digits[] = "0123456789abcdef";
@@ -252,6 +254,7 @@ void pet_link_run(const PetStatus &status) {
         }
     }
     pet_link_upload_drawing();
+    if (near_tokens_due()) near_set_tokens(call("pet/near", false, reply, sizeof(reply)) ? reply : nullptr);
     if (ack) {
         std::snprintf(path, sizeof(path), "pet/seen/%" PRIu32, ack);
         if (call(path, true, reply, sizeof(reply)) && lvgl_lock(1000)) {
@@ -282,6 +285,7 @@ void pet_link_run(const PetStatus &status) {
             case PetRequest::wave: std::snprintf(path, sizeof(path), "pet/wave"); break;
             case PetRequest::score: std::snprintf(path, sizeof(path), "pet/score/%" PRIu32, ask_arg); break;
             case PetRequest::mood: std::snprintf(path, sizeof(path), "pet/mood/%" PRIu32, ask_arg); break;
+            case PetRequest::meet: std::snprintf(path, sizeof(path), "pet/near/meet"); break;
             default: std::snprintf(path, sizeof(path), "pet/answer/no"); break;
         }
         const bool ok = call(path, true, reply, sizeof(reply));

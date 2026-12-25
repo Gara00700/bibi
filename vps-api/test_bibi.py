@@ -466,6 +466,24 @@ class PetTests(CoupleTests):
         for bad in ("gift/27", "score/1000", "wave/1"):
             self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
 
+    def test_keychains_nearby_know_each_other_and_meet(self):
+        status, body, _ = self.call("GET", f"/api/devices/{CODE_A}/pet/near", device=KEY_A)
+        self.assertEqual(status, 200)
+        mine, theirs = body.decode().split()[1:]
+        self.assertEqual(len(mine), 12)
+        other = self.call("GET", f"/api/devices/{CODE_B}/pet/near", device=KEY_B)[1].decode().split()
+        self.assertEqual(other, ["NEAR", theirs, mine])   # each one looks for the other's token
+        with patch("app.today", return_value="2099-01-01"):
+            tomorrow = self.call("GET", f"/api/devices/{CODE_A}/pet/near", device=KEY_A)[1].decode().split()
+        self.assertNotEqual(tomorrow[1], mine)            # a new token every day
+        # Both see each other: one heart for the couple, a reward for each keychain.
+        self.assertEqual(self.pet(CODE_A, KEY_A, "near/meet"), "MET 1\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "near/meet"), "MET 1\n")
+        self.assertTrue(self.pet(CODE_A, KEY_A, "near/meet").startswith("WAIT "))
+        with patch("time.time", return_value=time.time() + 3 * 3600 + 1):
+            self.assertEqual(self.pet(CODE_B, KEY_B, "near/meet"), "MET 2\n")
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/near/x", device=KEY_A)[0], 400)
+
     def test_actions_need_a_family_and_valid_numbers(self):
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/act/0/1", device=KEY_A)[0], 409)
         self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/pet/family", device=KEY_A)[0], 404)

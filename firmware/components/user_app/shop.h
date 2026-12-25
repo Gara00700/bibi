@@ -61,6 +61,7 @@ constexpr int start_coins = 20;
 constexpr int daily_gift = 10;
 constexpr int grow_reward = 10;
 constexpr int visit_reward = 3;
+constexpr int meet_reward = 5;    // the keychains met nearby (near.cpp), once in three hours
 
 Wallet new_wallet();
 bool valid(const Wallet &wallet);
