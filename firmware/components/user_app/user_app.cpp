@@ -29,6 +29,7 @@
 #include "minigames.h"
 #include "together.h"
 #include "power_fx.h"
+#include "update_fx.h"
 #include "driver/usb_serial_jtag.h"
 #include "pet_link.h"
 #include "icons.h"
@@ -403,6 +404,7 @@ static char wifi_setup_password[9];
 static bool wifi_qr_is_url;
 static bool wifi_qr_visible;
 static bool update_open;
+static bool update_asked;  // «Обновление» tapped: say what the check found
 static std::atomic_bool ui_resting{false};
 static constexpr gpio_num_t settings_key = GPIO_NUM_17; // PWR sense; GPIO18 holds power.
 
@@ -567,6 +569,7 @@ static void bibi_touch(lv_event_t *event) {
         if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
             screen_asleep = false;
             set_brightness(255);
+            update_fx_active(true);
         }
         return;
     }
@@ -2983,6 +2986,7 @@ static void settings_tick(lv_timer_t *) {
         if (toggle) {
             screen_asleep = false;
             set_brightness(255);
+            update_fx_active(true);
         }
         return;
     }
@@ -3165,6 +3169,7 @@ static void refresh_settings_values() {
     static const char *const levels[] = {"Выкл", "Слабо", "Средне", "Сильно"};
     lv_label_set_text(ui::vibration_value, haptics_available() ? levels[haptics_level()] : "Нет вибромотора");
     lv_label_set_text(ui::background_value, wallet.dark ? "Тёмный, бережёт батарею" : "Комната");
+    if (!update_asked) lv_label_set_text_fmt(ui::update_value, "Сборка %d, проверить", BIBI_FIRMWARE_BUILD);
 }
 
 static void show_activation_screen() {
@@ -3301,6 +3306,11 @@ void ui::action(ui::Action id) {
             break;
         case ui::Action::game_snake:
             start_minigame(MiniGame::snake);
+            break;
+        case ui::Action::update_check:
+            update_asked = true;
+            bibi_ota_check_now();
+            lv_label_set_text(ui::update_value, "Проверяем…");
             break;
         case ui::Action::games_page:
             ui::show_games_page(-1);
@@ -3439,7 +3449,21 @@ bool bibi_photo_auto_ready() {
            lv_obj_is_hidden(couple_notice);
 }
 
-bool bibi_update_may_start() {
+
+void bibi_update_checked(bool newer) {
+    if (!update_asked) return;
+    update_asked = false;
+    if (!newer) lv_label_set_text(ui::update_value, "Новее нет");
+}
+
+bool bibi_update_may_start(bool asked) {
+    if (asked && settings_open && !update_open) {
+        // Asked from the settings: close them and install right away.
+        settings_open = false;
+        lv_obj_set_hidden(settings_panel, true);
+        update_asked = false;
+        return true;
+    }
     if (!update_panel || update_open || settings_open || pet_panel_open() || guess.active || wifi_setup_open || wifi_startup_wait ||
         reset_open || pairing_unlocking || photo_sync_is_open() || !lv_obj_is_hidden(couple_notice))
         return false;
@@ -3451,6 +3475,7 @@ void bibi_update_progress(int percent) {
     if (!update_panel) return;
     if (percent < 0) {
         update_open = false;
+        update_fx_stop();
         lv_obj_set_hidden(update_panel, true);
         last_activity = lv_tick_get();
         if (!pairing_open) start_awake_cycle(last_activity);
@@ -3460,10 +3485,13 @@ void bibi_update_progress(int percent) {
         update_open = true;
         lv_obj_set_hidden(update_panel, false);
         lv_obj_move_foreground(update_panel);
+        update_fx_start(static_cast<int>(tama::looks(tama_state).species));
+        update_fx_active(!screen_asleep);
         // Keep a sleeping screen dark; a touch or PWR lights it up.
         if (!screen_asleep) set_brightness(255);
     }
     ui::set_update_progress(percent);
+    update_fx_progress(percent);
 }
 
 bool bibi_couple_notify(const char *kind, int together) {
@@ -3599,6 +3627,7 @@ void user_ui_init(void) {
     catch_game_init(screen);
     minigames_init(screen);
     power_fx_init(screen);
+    update_fx_init(ui::update_panel);
     lv_timer_create(power_tick, 1000, nullptr);
     lv_obj_add_event_cb(ui::settings_list, [](lv_event_t *) { last_activity = lv_tick_get(); },
                         LV_EVENT_SCROLL, nullptr);

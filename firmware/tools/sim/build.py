@@ -26,7 +26,7 @@ CC = shlex.split(os.environ.get("CC", f"{sys.executable} -m ziglang cc"))
 FLAGS = ["-O2", "-g0", "-DLV_CONF_INCLUDE_SIMPLE", "-DBIBI_SIMULATOR", f"-I{HERE}", f"-I{LVGL}",
          f"-I{APP}", "-w"]
 # UI sources that only depend on LVGL.
-APP_SOURCES = ["pet.cpp", "icons.cpp", "room.cpp", "tama.cpp", "genes.cpp", "album.cpp", "shop.cpp", "family.cpp", "catch_game.cpp", "minigames.cpp", "together.cpp", "power_fx.cpp", "goals.cpp", "pet_art.c", "reaction_art.c", "ui.cpp", "photo_reactions.cpp", "bibi_font_16.c", "bibi_font_20.c", "bibi_font_26.c"]
+APP_SOURCES = ["pet.cpp", "icons.cpp", "room.cpp", "tama.cpp", "genes.cpp", "album.cpp", "shop.cpp", "family.cpp", "catch_game.cpp", "minigames.cpp", "together.cpp", "power_fx.cpp", "update_fx.cpp", "goals.cpp", "pet_art.c", "reaction_art.c", "ui.cpp", "photo_reactions.cpp", "bibi_font_16.c", "bibi_font_20.c", "bibi_font_26.c"]
 
 
 def compile_one(source: Path, object_file: Path, cpp=False):
@@ -76,13 +76,17 @@ def to_images():
             round_image = Image.new("RGB", (466, 466), (24, 24, 28))
             round_image.paste(image, (0, 0), mask)
             frames.append(round_image)
-            raw.unlink()
+            # BIBI_SIM_KEEP_FRAMES=1 keeps the raw frames for tools that need every
+            # frame in full colour (the overview video).
+            if not os.environ.get("BIBI_SIM_KEEP_FRAMES"):
+                raw.unlink()
         if not frames:
             continue
         frames[len(frames) // 2].save(OUT / f"{folder.name}.png")
         frames[0].save(OUT / f"{folder.name}.gif", save_all=True, append_images=frames[1:],
                        duration=40, loop=0, optimize=False)
-        folder.rmdir()
+        if not os.environ.get("BIBI_SIM_KEEP_FRAMES"):
+            folder.rmdir()
         print(f"{folder.name}: {len(frames)} frames")
 
 

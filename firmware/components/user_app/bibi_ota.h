@@ -13,8 +13,14 @@ void bibi_ota_server_reached();
 // the server rolls back to the previous firmware.
 void bibi_ota_tick();
 
-// Implemented by the UI. Both are called with the LVGL lock held.
-// Returns true when nobody is looking at a photo, menu or setup screen.
-bool bibi_update_may_start();
+// Checks the server at the next network tick (Settings → «Обновление»).
+void bibi_ota_check_now();
+
+// Implemented by the UI. All are called with the LVGL lock held.
+// Returns true when nobody is looking at a photo, menu or setup screen; asked:
+// the keychain's holder tapped «Обновление», so the settings may be closed.
+bool bibi_update_may_start(bool asked);
+// After a check that was asked for: whether a newer build was found.
+void bibi_update_checked(bool newer);
 // percent 0..100 shows the update screen, a negative value hides it.
 void bibi_update_progress(int percent);

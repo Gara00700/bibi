@@ -41,6 +41,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("image", type=Path, help="application .bin built by PlatformIO")
     parser.add_argument("build", type=int, help="BIBI_FIRMWARE_BUILD of this image")
+    parser.add_argument("--if-newer", action="store_true",
+                        help="exit quietly when this build is already published (automatic releases)")
     parser.add_argument("--data-dir", type=Path,
                         default=Path(os.environ.get("BIBI_DATA_DIR", "/var/lib/bibi-api")))
     args = parser.parse_args()
@@ -61,6 +63,9 @@ def main():
     except (OSError, ValueError, KeyError):
         current = 0
     if args.build <= current:
+        if args.if_newer:
+            print(f"Build {current} is already published; nothing to do.")
+            return
         sys.exit(f"Build {args.build} is not newer than the published build {current}.")
 
     name = f"bibi-{args.build}.bin"
