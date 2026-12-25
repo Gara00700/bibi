@@ -778,6 +778,7 @@ async function joinInvite() {
 
 $('#startRegistration').addEventListener('click', () => showAccount('register'));
 $('[data-create-account]').addEventListener('click', () => showAccount('register'));
+$('[data-login-link]').addEventListener('click', event => { event.preventDefault(); showAccount('login'); });
 $('#existingAccount').addEventListener('click', () => showAccount('login'));
 $('#switchAccountMode').addEventListener('click', () => showAccount(accountMode === 'register' ? 'login' : 'register'));
 $('#accountBack').addEventListener('click', () => showStep('welcome'));
