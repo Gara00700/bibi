@@ -293,3 +293,5 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+#inviteSheet .primary { margin-top: 18px; }
