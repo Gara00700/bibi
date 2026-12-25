@@ -16,7 +16,7 @@
 | Экраны брелка, настройки, обработка касаний | `firmware/components/user_app/user_app.cpp` |
 | Выбор и анимация реакций | `firmware/components/user_app/photo_reactions.cpp` |
 | Фото, галерея и обмен данными с сервером | `firmware/components/user_app/photo_sync.cpp` |
-| Настройка Wi-Fi | `firmware/components/user_app/bibi_wifi.cpp` |
+| Настройка Wi-Fi | `firmware/components/user_app/bibi_wifi.cpp`: две сети с ролями (точка доступа телефона первой, потом дом), выбор после короткого скана — `connection_task`, догадка о роли — `looks_like_phone` |
 | Адрес сервера, код брелока, номер сборки, сертификаты | `firmware/components/user_app/bibi_server.h`, `bibi_server.cpp` |
 | Обновление по воздуху | `firmware/components/user_app/bibi_ota.cpp`, `vps-api/publish_firmware.py` |
 | Питомец: настроения, мимика, физика, раскраска по генам | `firmware/components/user_app/pet.cpp`; части видов (серые, с областями цвета) — `firmware/tools/pet/make_pet_art.py` → `pet_art.c`; гены, окрасы, редкость и породы — `genes.cpp` (номера и упаковку генов хранит сервер: новые значения добавляй в конец) |

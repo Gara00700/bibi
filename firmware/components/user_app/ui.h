@@ -163,6 +163,7 @@ extern lv_obj_t *settings_list;
 extern lv_obj_t *vibration_value;
 extern lv_obj_t *background_value;
 extern lv_obj_t *near_value;       // «Рядом»: on, off, the partner is here
+extern lv_obj_t *wifi_value;       // the network BIBI is on: «Телефон: …» or «Дом: …»
 extern lv_obj_t *update_value;     // «Обновление»: the build, or "Проверяем…"
 extern lv_obj_t *care_panel;
 extern lv_obj_t *care_name;

@@ -156,8 +156,10 @@ static int gatt_access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctxt, void *) {
         uint8_t command = 0;
         uint16_t copied = 0;
         if (ble_hs_mbuf_to_flat(ctxt->om, &command, 1, &copied) != 0 || copied != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-        if (command != 1) return BLE_ATT_ERR_UNLIKELY;
-        const auto result = bibi_wifi_submit(pending_ssid, pending_password, -1, true);
+        // 1: let BIBI tell what the network is, 2: the phone's hotspot, 3: the home Wi-Fi.
+        if (command < 1 || command > 3) return BLE_ATT_ERR_UNLIKELY;
+        const WifiKind kind = command == 2 ? WifiKind::hotspot : command == 3 ? WifiKind::home : WifiKind::automatic;
+        const auto result = bibi_wifi_submit(pending_ssid, pending_password, kind, true);
         std::memset(pending_password, 0, sizeof(pending_password));
         return result == BibiWifiSubmit::queued ? 0 : BLE_ATT_ERR_UNLIKELY;
     }
