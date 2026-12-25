@@ -3231,6 +3231,9 @@ static void refresh_settings_values() {
     static const char *const levels[] = {"Выкл", "Слабо", "Средне", "Сильно"};
     lv_label_set_text(ui::vibration_value, haptics_available() ? levels[haptics_level()] : "Нет вибромотора");
     lv_label_set_text(ui::background_value, wallet.dark ? "Тёмный, бережёт батарею" : "Комната");
+    char network[64];
+    bibi_wifi_describe(network, sizeof(network));
+    lv_label_set_text(ui::wifi_value, network);
     lv_label_set_text(ui::near_value, !near_enabled() ? "Выкл, бережёт батарею" :
                                       near_partner_here() ? "Половинка рядом" : "Ищем половинку");
     if (!update_asked) lv_label_set_text_fmt(ui::update_value, "Сборка %d, проверить", BIBI_FIRMWARE_BUILD);

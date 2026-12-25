@@ -226,6 +226,12 @@
       <form class="stack" id="wifiForm">
         <label>Название сети<input id="wifiSsid" autocomplete="off" maxlength="32" placeholder="Например, Home" required></label>
         <label>Пароль<input id="wifiPassword" type="password" autocomplete="current-password" maxlength="63"></label>
+        <label>Что это за сеть<select id="wifiKind">
+          <option value="1">Пусть брелок определит сам</option>
+          <option value="2">Точка доступа телефона</option>
+          <option value="3">Домашний Wi‑Fi</option>
+        </select></label>
+        <p class="muted small">Брелок помнит две сети. Если точка доступа телефона включена, он подключается к ней, а без неё сам переходит на домашний Wi‑Fi.</p>
         <button class="secondary" id="connectBibi" type="button">Найти брелок</button>
         <button class="primary" id="sendWifi" type="submit" disabled>Передать Wi‑Fi</button>
       </form>

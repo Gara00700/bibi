@@ -948,7 +948,14 @@ $('#wifiForm').addEventListener('submit', async event => {
     try {
       await ble.ssid.writeValueWithResponse(encoder.encode(ssid));
       await ble.password.writeValueWithResponse(encoder.encode($('#wifiPassword').value));
-      await ble.command.writeValueWithResponse(Uint8Array.of(1));
+      // 1: the keychain decides, 2: the phone's hotspot, 3: home. Builds before 16 know only 1.
+      const kind = Number($('#wifiKind').value) || 1;
+      try {
+        await ble.command.writeValueWithResponse(Uint8Array.of(kind));
+      } catch (error) {
+        if (kind === 1) throw error;
+        await ble.command.writeValueWithResponse(Uint8Array.of(1));
+      }
     } catch (_) {
       bleState('Брелок не принял сеть', 'Открой на брелоке PWR → Wi‑Fi', true);
       return;

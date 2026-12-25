@@ -1,5 +1,6 @@
 #include "bibi_wifi.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,9 @@ constexpr char tag[] = "BIBI_WIFI";
 constexpr char setup_ssid[] = "BIBI-Setup";
 constexpr char portal_url[] = "http://192.168.4.1/";
 constexpr TickType_t attempt_timeout = pdMS_TO_TICKS(12000);
+constexpr TickType_t hotspot_check_every = pdMS_TO_TICKS(2 * 60 * 1000);  // while on the home network
+constexpr TickType_t no_internet_pause = pdMS_TO_TICKS(10 * 60 * 1000);   // a network without internet waits
+constexpr int8_t hotspot_min_rssi = -80;                                  // switch only to a usable hotspot
 
 struct Profile {
     char ssid[33];
@@ -31,6 +35,13 @@ struct Profile {
 };
 
 Profile profiles[2] = {};
+// The role of each saved network, under state_lock. A role the person chose
+// stays; the others are guessed from the access point.
+enum Role : int8_t { unknown, hotspot, home, guessed_hotspot };
+int8_t roles[2] = {unknown, unknown};
+WifiKind candidate_kind = WifiKind::automatic;
+WifiKind trial_kind = WifiKind::automatic;
+int current_slot = -1;  // the network BIBI is on, -1 none
 SemaphoreHandle_t state_lock;
 char status_text[80] = "not-configured";
 char setup_password[9] = {};
@@ -46,7 +57,6 @@ bool candidate_queued = false;
 char setup_network[33] = {};
 esp_netif_t *ap_netif;
 struct ifreq ap_interface = {};
-int preferred_slot = 0;
 
 void set_status(const char *state, const char *ssid = "") {
     xSemaphoreTake(state_lock, portMAX_DELAY);
@@ -82,6 +92,11 @@ void load_profiles() {
             profiles[0] = {};
         }
     }
+    size_t roles_size = sizeof(roles);
+    if (nvs_get_blob(handle, "roles", roles, &roles_size) != ESP_OK || roles_size != sizeof(roles))
+        roles[0] = roles[1] = unknown;
+    for (auto &role : roles)
+        if (role < unknown || role > guessed_hotspot) role = unknown;
     nvs_close(handle);
     for (auto &profile : profiles) {
         profile.ssid[32] = '\0';
@@ -98,16 +113,16 @@ input,select,button{width:100%;font:inherit;padding:.8em;margin:.35em 0 .8em;bor
 button{background:#6248aa;color:white;font-weight:700;border:0}button:disabled{opacity:.65}
 .secondary{background:#eee6f8;color:#38276b}details{margin-bottom:.8em}summary{cursor:pointer}
 #status{min-height:3em;font-weight:600} @media(max-width:480px){main{margin:1rem}}</style>
-<main><h1>Подключим БИБИ</h1><p>Выбери домашний Wi-Fi и введи пароль. После подключения продолжай на экране БИБИ.</p>
+<main><h1>Подключим БИБИ</h1><p>БИБИ помнит две сети: точку доступа телефона и домашний Wi‑Fi. Если точка доступа включена, он подключается к ней, а без неё сам переходит на домашний Wi‑Fi.</p>
 <form id="setup" method="post" action="/save">
 <label for="networks">Сети 2,4 ГГц</label><select id="networks"><option value="">Ищем сети…</option></select>
 <details id="manual"><summary>Ввести название вручную</summary>
 <label>Название Wi-Fi<input name="ssid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label></details>
 <label>Пароль Wi-Fi<input name="password" type="password" maxlength="64" autocomplete="new-password"></label>
 <label><input id="showPassword" type="checkbox" style="width:auto;margin:0 .4em .8em 0">Показать пароль</label>
-<details id="slotOptions"><summary>Основная или запасная сеть</summary><label>Куда сохранить<select name="slot" id="slot">
-<option value="-1">Выбрать автоматически</option><option value="0">Основная сеть</option><option value="1">Запасная сеть</option>
-</select></label></details>
+<label for="kind">Что это за сеть</label><select name="kind" id="kind">
+<option value="auto">Пусть БИБИ определит сам</option><option value="hotspot">Точка доступа телефона</option><option value="home">Домашний Wi-Fi</option>
+</select>
 <button id="connect">Подключить БИБИ</button><button id="refresh" class="secondary" type="button">Обновить список сетей</button>
 </form><p id="status" role="status">Если страница закроется, посмотри на экран БИБИ.</p></main>
 <script>
@@ -149,8 +164,8 @@ form.onsubmit=async event=>{
  try{
   const response=await fetch('/save',{method:'POST',body:new URLSearchParams(new FormData(form))});
   if(response.status===409){
-    applying=false; connect.disabled=refresh.disabled=false; document.querySelector('#slotOptions').open=true;
-    statusText.textContent='Обе сети уже сохранены. Выбери, какую заменить.'; return;
+    applying=false; connect.disabled=refresh.disabled=false; document.querySelector('#kind').focus();
+    statusText.textContent='Обе сети уже сохранены. Выбери, что это за сеть: её и заменим.'; return;
   }
   if(response.status===503){timer=setTimeout(poll,950);return;}
   if(!response.ok){
@@ -386,19 +401,18 @@ esp_err_t save_form(httpd_req_t *req) {
         offset += count;
     }
     form[offset] = '\0';
-    char slot[3], raw_ssid[97], raw_password[193];
+    char kind_text[10] = "auto", raw_ssid[97], raw_password[193];
     Profile profile = {};
-    if (httpd_query_key_value(form, "slot", slot, sizeof(slot)) != ESP_OK ||
-        (std::strcmp(slot, "-1") && std::strcmp(slot, "0") && std::strcmp(slot, "1")))
-        return bad_form(req, "invalid_form");
+    httpd_query_key_value(form, "kind", kind_text, sizeof(kind_text));  // optional
+    const WifiKind kind = std::strcmp(kind_text, "hotspot") == 0 ? WifiKind::hotspot :
+                          std::strcmp(kind_text, "home") == 0 ? WifiKind::home : WifiKind::automatic;
     if (httpd_query_key_value(form, "ssid", raw_ssid, sizeof(raw_ssid)) != ESP_OK ||
         !decode_field(raw_ssid, profile.ssid, sizeof(profile.ssid)) || !profile.ssid[0])
         return bad_form(req, "invalid_ssid");
     if (httpd_query_key_value(form, "password", raw_password, sizeof(raw_password)) != ESP_OK ||
         !decode_field(raw_password, profile.password, sizeof(profile.password)))
         return bad_form(req, "invalid_password");
-    const int target = slot[0] == '-' ? -1 : slot[0] - '0';
-    const auto result = bibi_wifi_submit(profile.ssid, profile.password, target, false);
+    const auto result = bibi_wifi_submit(profile.ssid, profile.password, kind, false);
     std::memset(&profile, 0, sizeof(profile));
     switch (result) {
         case BibiWifiSubmit::invalid: return bad_form(req, "invalid_password");
@@ -456,6 +470,98 @@ httpd_handle_t start_portal(esp_netif_ip_info_t &ip) {
     return server;
 }
 
+void save_roles() {  // with state_lock held
+    nvs_handle_t handle;
+    if (nvs_open("bibi_wifi", NVS_READWRITE, &handle) != ESP_OK) return;
+    if (nvs_set_blob(handle, "roles", roles, sizeof(roles)) == ESP_OK) nvs_commit(handle);
+    nvs_close(handle);
+}
+
+// A phone's hotspot: a random (locally administered) address or a phone name.
+bool looks_like_phone(const uint8_t *bssid, const char *ssid) {
+    if (bssid[0] & 0x02) return true;
+    static const char *const phones[] = {"iphone", "ipad", "android", "galaxy", "redmi", "xiaomi", "poco",
+                                         "huawei", "honor", "pixel", "oneplus", "realme", "tecno", "infinix",
+                                         "oppo", "vivo", "nokia", "motorola", "moto "};
+    char lower[33] = {};
+    for (size_t i = 0; i < 32 && ssid[i]; ++i)
+        lower[i] = ssid[i] >= 'A' && ssid[i] <= 'Z' ? static_cast<char>(ssid[i] - 'A' + 'a') : ssid[i];
+    for (const char *phone : phones)
+        if (std::strstr(lower, phone)) return true;
+    return false;
+}
+
+// Learns the role of a saved network from its access point unless the person chose it.
+void guess_role(int slot, const uint8_t *bssid) {
+    xSemaphoreTake(state_lock, portMAX_DELAY);
+    if (slot >= 0 && slot < 2 && profiles[slot].ssid[0] && (roles[slot] == unknown || roles[slot] == guessed_hotspot)) {
+        const bool phone = looks_like_phone(bssid, profiles[slot].ssid);
+        const int8_t updated = phone ? guessed_hotspot : unknown;
+        if (updated != roles[slot]) {
+            roles[slot] = updated;
+            save_roles();
+            ESP_LOGI(tag, "Wi-Fi profile %d looks like %s", slot + 1, phone ? "a phone hotspot" : "a home network");
+        }
+    }
+    xSemaphoreGive(state_lock);
+}
+
+// The slot of the phone's hotspot, -1 none; a chosen one wins over a guess. With state_lock.
+int hotspot_index() {
+    for (int slot = 0; slot < 2; ++slot)
+        if (roles[slot] == hotspot && profiles[slot].ssid[0]) return slot;
+    for (int slot = 0; slot < 2; ++slot)
+        if (roles[slot] == guessed_hotspot && profiles[slot].ssid[0]) return slot;
+    return -1;
+}
+
+// The saved slots in the order to try them: the hotspot first, then home. With state_lock.
+int priority_order(int out[2]) {
+    const int first = hotspot_index();
+    int count = 0;
+    if (first >= 0) out[count++] = first;
+    for (int slot = 0; slot < 2; ++slot)
+        if (slot != first && profiles[slot].ssid[0]) out[count++] = slot;
+    return count;
+}
+
+struct Visible {
+    bool seen[2];
+    int8_t rssi[2];
+};
+
+// One quick look around (about 1.5 s) for the saved networks.
+Visible look_around() {
+    Visible visible = {};
+    wifi_scan_config_t config = {};
+    config.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+    config.scan_time.active.min = 50;
+    config.scan_time.active.max = 110;
+    if (esp_wifi_scan_start(&config, true) != ESP_OK) return visible;
+    uint16_t count = 0;
+    esp_wifi_scan_get_ap_num(&count);
+    wifi_ap_record_t records[16];
+    uint16_t wanted = count < 16 ? count : 16;
+    if (esp_wifi_scan_get_ap_records(&wanted, records) != ESP_OK) wanted = 0;
+    esp_wifi_clear_ap_list();
+    Profile saved[2];
+    xSemaphoreTake(state_lock, portMAX_DELAY);
+    std::memcpy(saved, profiles, sizeof(saved));
+    xSemaphoreGive(state_lock);
+    for (uint16_t i = 0; i < wanted; ++i) {
+        const auto *name = reinterpret_cast<const char *>(records[i].ssid);
+        for (int slot = 0; slot < 2; ++slot) {
+            if (!saved[slot].ssid[0] || std::strncmp(name, saved[slot].ssid, 32) != 0) continue;
+            if (!visible.seen[slot] || records[i].rssi > visible.rssi[slot]) {
+                visible.seen[slot] = true;
+                visible.rssi[slot] = records[i].rssi;
+                guess_role(slot, records[i].bssid);
+            }
+        }
+    }
+    return visible;
+}
+
 void start_connection(const Profile &profile) {
     wifi_config_t config = {};
     std::memcpy(config.sta.ssid, profile.ssid, sizeof(config.sta.ssid));
@@ -483,6 +589,24 @@ void connection_task(void *) {
     TickType_t portal_retry = 0;
     Profile trial = {};
     int trial_slot = -1;
+    // The networks to try, best first, from the last look around.
+    int queue[2] = {};
+    int queue_count = 0, queue_pos = 0;
+    TickType_t next_hotspot_check = 0, retry_at = 0, retry_delay = 0;
+    TickType_t paused_until[2] = {};
+    bool rest_after_round = false;  // the round was blind: rest before looking again
+    int moving_to = -1;             // the hotspot BIBI is moving to from home
+    auto expired = [](TickType_t now, TickType_t at) { return static_cast<int32_t>(now - at) >= 0; };
+    auto try_queued = [&](TickType_t now) {
+        slot = queue[queue_pos++];
+        xSemaphoreTake(state_lock, portMAX_DELAY);
+        selected = profiles[slot];
+        current_slot = -1;
+        xSemaphoreGive(state_lock);
+        deadline = now + attempt_timeout;
+        ESP_LOGI(tag, "Trying Wi-Fi profile %u", slot + 1);
+        start_connection(selected);
+    };
     for (;;) {
         const TickType_t now = xTaskGetTickCount();
         const bool wants_setup = setup_requested;
@@ -505,6 +629,7 @@ void connection_task(void *) {
                     configured_revision = revision;
                     selected = trial;
                     slot = trial_slot;
+                    queue_count = queue_pos = 0;
                 } else {
                     configured_revision = ~0u;
                     online = false;
@@ -532,7 +657,7 @@ void connection_task(void *) {
             } else if (probing) {
                 if (online) {
                     probing = false;
-                    if (setup_requested && bibi_wifi_save(trial.ssid, trial.password, trial_slot)) {
+                    if (setup_requested && bibi_wifi_save(trial.ssid, trial.password, trial_slot, trial_kind)) {
                         setup_state = BibiWifiSetup::connected;
                         setup_completed = true;
                         // Keep the setup network (and Bluetooth) a little longer so the
@@ -553,6 +678,7 @@ void connection_task(void *) {
                 if (candidate_queued) {
                     trial = candidate;
                     trial_slot = candidate_slot;
+                    trial_kind = candidate_kind;
                     candidate = {};
                     candidate_queued = false;
                     probing = true;
@@ -570,26 +696,88 @@ void connection_task(void *) {
             if (connected && !was_online) {
                 set_status("connected", selected.ssid);
                 ESP_LOGI(tag, "Wi-Fi profile %u connected", slot + 1);
-            }
-            if (rotate || saved_revision != configured_revision || (!connected &&
-                (was_online || static_cast<int32_t>(now - deadline) >= 0))) {
+                wifi_ap_record_t ap = {};
+                if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) guess_role(slot, ap.bssid);
                 xSemaphoreTake(state_lock, portMAX_DELAY);
-                if (saved_revision != configured_revision) slot = preferred_slot;
-                else if (rotate || !was_online) slot ^= 1u;
-                if (!profiles[slot].ssid[0]) slot ^= 1u;
-                selected = profiles[slot];
+                current_slot = slot;
                 xSemaphoreGive(state_lock);
-                configured_revision = saved_revision;
-                deadline = now + attempt_timeout;
-                if (selected.ssid[0]) {
-                    ESP_LOGI(tag, "Trying Wi-Fi profile %u", slot + 1);
-                    start_connection(selected);
-                } else {
-                    set_status("not-configured");
+                next_hotspot_check = now + hotspot_check_every;
+                retry_delay = 0;
+                rest_after_round = false;
+                // Seen but would not let BIBI in (a new password?): do not leave home for it every two minutes.
+                if (moving_to >= 0 && moving_to != static_cast<int>(slot)) paused_until[moving_to] = now + no_internet_pause;
+                moving_to = -1;
+            }
+            bool replan = saved_revision != configured_revision;
+            if (rotate && connected) {
+                // Connected, but the server cannot be reached: try the other network for a while.
+                paused_until[slot] = now + no_internet_pause;
+                replan = true;
+            }
+            if (connected && !replan) {
+                was_online = true;
+                // On the home network: move to the phone's hotspot as soon as it is around.
+                xSemaphoreTake(state_lock, portMAX_DELAY);
+                const int phone = hotspot_index();
+                xSemaphoreGive(state_lock);
+                if (phone >= 0 && phone != static_cast<int>(slot) && expired(now, next_hotspot_check) &&
+                    expired(now, paused_until[phone])) {
+                    next_hotspot_check = now + hotspot_check_every;
+                    const Visible visible = look_around();
+                    if (visible.seen[phone] && visible.rssi[phone] >= hotspot_min_rssi) {
+                        ESP_LOGI(tag, "The phone's hotspot is around; moving to it");
+                        queue[0] = phone;
+                        queue[1] = static_cast<int>(slot);
+                        queue_count = 2;
+                        queue_pos = 0;
+                        moving_to = phone;
+                        try_queued(xTaskGetTickCount());
+                        was_online = false;
+                    }
+                }
+            } else if (replan || was_online || expired(now, deadline)) {
+                if (replan || was_online) {
+                    configured_revision = saved_revision;
+                    queue_count = queue_pos = 0;
+                    retry_at = now;
+                }
+                if (queue_pos >= queue_count && rest_after_round) {
+                    rest_after_round = false;
+                    retry_at = now + retry_delay;
+                }
+                if (queue_pos < queue_count) {
+                    try_queued(now);
+                } else if (expired(now, retry_at)) {
+                    // Look around and take the best saved network: the hotspot, then home.
+                    online = false;
+                    esp_wifi_disconnect();
+                    set_status("searching");
+                    const Visible visible = look_around();
+                    int order[2];
+                    xSemaphoreTake(state_lock, portMAX_DELAY);
+                    const int saved = priority_order(order);
+                    current_slot = -1;
+                    xSemaphoreGive(state_lock);
+                    queue_count = queue_pos = 0;
+                    const TickType_t after = xTaskGetTickCount();
+                    for (int pass = 0; pass < 2 && !queue_count; ++pass)  // a paused network only when nothing else
+                        for (int i = 0; i < saved; ++i)
+                            if (visible.seen[order[i]] && (pass || expired(after, paused_until[order[i]])))
+                                queue[queue_count++] = order[i];
+                    if (!queue_count) {
+                        // Nothing in sight: the network may be hidden. Try them blindly, then rest longer.
+                        for (int i = 0; i < saved; ++i) queue[queue_count++] = order[i];
+                        retry_delay = retry_delay ? std::min<TickType_t>(retry_delay * 2, pdMS_TO_TICKS(60000))
+                                                  : pdMS_TO_TICKS(5000);
+                        rest_after_round = true;
+                    } else {
+                        retry_delay = 0;
+                    }
+                    retry_at = after;
+                    if (queue_count) try_queued(after);
+                    else set_status("not-configured");
                 }
                 was_online = false;
-            } else {
-                was_online = connected;
             }
         }
         vTaskDelay(pdMS_TO_TICKS(200));
@@ -640,7 +828,7 @@ bool bibi_wifi_has_profiles() {
     return configured;
 }
 
-bool bibi_wifi_save(const char *ssid, const char *password, int slot) {
+bool bibi_wifi_save(const char *ssid, const char *password, int slot, WifiKind kind) {
     const size_t ssid_len = std::strlen(ssid), password_len = std::strlen(password);
     if (!valid_profile(ssid, password, slot)) return false;
     xSemaphoreTake(state_lock, portMAX_DELAY);
@@ -661,15 +849,18 @@ bool bibi_wifi_save(const char *ssid, const char *password, int slot) {
     }
     if (result == ESP_OK) {
         std::memcpy(profiles, updated, sizeof(profiles));
-        preferred_slot = slot;
+        roles[slot] = kind == WifiKind::hotspot ? hotspot : kind == WifiKind::home ? home : unknown;
+        if (kind == WifiKind::hotspot && (roles[slot ^ 1] == hotspot || roles[slot ^ 1] == guessed_hotspot))
+            roles[slot ^ 1] = unknown;  // one hotspot
+        save_roles();
         ++revision;
     }
     xSemaphoreGive(state_lock);
     return result == ESP_OK;
 }
 
-BibiWifiSubmit bibi_wifi_submit(const char *ssid, const char *password, int slot, bool replace_backup) {
-    if (!valid_profile(ssid, password, slot)) return BibiWifiSubmit::invalid;
+BibiWifiSubmit bibi_wifi_submit(const char *ssid, const char *password, WifiKind kind, bool replace_backup) {
+    if (!valid_profile(ssid, password, -1)) return BibiWifiSubmit::invalid;
     xSemaphoreTake(state_lock, portMAX_DELAY);
     const auto state = setup_state.load();
     if (!setup_requested || state == BibiWifiSetup::starting ||
@@ -677,13 +868,17 @@ BibiWifiSubmit bibi_wifi_submit(const char *ssid, const char *password, int slot
         xSemaphoreGive(state_lock);
         return BibiWifiSubmit::busy;
     }
-    int target = slot;
+    int target = -1;
+    for (int i = 0; i < 2; ++i)
+        if (std::strcmp(profiles[i].ssid, ssid) == 0) target = i;
+    for (int i = 0; i < 2 && target < 0; ++i)
+        if (!profiles[i].ssid[0]) target = i;
     if (target < 0) {
-        for (int i = 0; i < 2; ++i)
-            if (std::strcmp(profiles[i].ssid, ssid) == 0) target = i;
-        for (int i = 0; i < 2 && target < 0; ++i)
-            if (!profiles[i].ssid[0]) target = i;
-        if (target < 0 && replace_backup) target = 1;
+        // Both slots hold other networks: replace the one with the same role.
+        const int phone = hotspot_index();
+        if (kind == WifiKind::hotspot) target = phone >= 0 ? phone : roles[0] == home ? 1 : 0;
+        else if (kind == WifiKind::home) target = phone >= 0 ? phone ^ 1 : roles[0] == home ? 0 : 1;
+        else if (replace_backup) target = phone >= 0 ? phone ^ 1 : 1;
     }
     if (target >= 0) {
         candidate = {};
@@ -691,6 +886,7 @@ BibiWifiSubmit bibi_wifi_submit(const char *ssid, const char *password, int slot
         std::strncpy(candidate.password, password, sizeof(candidate.password) - 1);
         std::strncpy(setup_network, ssid, sizeof(setup_network) - 1);
         candidate_slot = target;
+        candidate_kind = kind;
         candidate_queued = true;
         setup_state = BibiWifiSetup::connecting;
     }
@@ -701,6 +897,15 @@ BibiWifiSubmit bibi_wifi_submit(const char *ssid, const char *password, int slot
 void bibi_wifi_setup_status(char *out, size_t capacity) {
     xSemaphoreTake(state_lock, portMAX_DELAY);
     std::snprintf(out, capacity, "%s:%s", setup_status(), setup_network);
+    xSemaphoreGive(state_lock);
+}
+
+void bibi_wifi_describe(char *out, size_t capacity) {
+    xSemaphoreTake(state_lock, portMAX_DELAY);
+    if (!profiles[0].ssid[0] && !profiles[1].ssid[0]) std::snprintf(out, capacity, "Не настроен");
+    else if (current_slot < 0 || !online) std::snprintf(out, capacity, "Ищем сеть…");
+    else std::snprintf(out, capacity, "%s: %s", current_slot == hotspot_index() ? "Телефон" : "Дом",
+                       profiles[current_slot].ssid);
     xSemaphoreGive(state_lock);
 }
 
