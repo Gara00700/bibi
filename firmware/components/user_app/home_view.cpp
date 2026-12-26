@@ -1,0 +1,924 @@
+#include "home_view.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "home_gfx.h"
+#include "home_life.h"
+#include "home_prologue.h"
+#include "home_scene.h"
+
+#ifdef BIBI_SIMULATOR
+#include "home_gift.h"
+static GiftState sim_gift = GiftState::normal;
+GiftState gift_state() { return sim_gift; }
+void gift_set_state(GiftState s) { sim_gift = s; }
+GiftCommand gift_take_command() { return GiftCommand::none; }
+static void *big_alloc(size_t n) { return std::malloc(n); }
+static uint32_t micros() { return lv_tick_get() * 1000u; }
+static size_t free_internal() { return 0; }
+#else
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "home_gift.h"
+static void *big_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+static uint32_t micros() { return static_cast<uint32_t>(esp_timer_get_time()); }
+static size_t free_internal() { return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
+#endif
+
+LV_FONT_DECLARE(bibi_font_16);
+LV_FONT_DECLARE(bibi_font_20);
+
+using namespace home;
+
+namespace {
+
+constexpr int side = W * scale;  // 465
+constexpr uint32_t ink = 0x2A1C22;
+constexpr uint32_t cream = 0xFFF8EE;
+
+HomeHooks hooks;
+lv_obj_t *canvas;
+uint16_t *pixels;       // side x side RGB565
+Frame *cur, *prev;
+uint16_t lut[256];
+Light shown_light;
+bool full_redraw = true;
+bool visible;
+lv_timer_t *timer;
+
+// Overlay.
+lv_obj_t *bubble, *bubble_label, *bubble_tail[3];
+lv_obj_t *chip, *chip_label;
+lv_obj_t *dots[3], *faces[2];
+lv_obj_t *status, *status_label;
+lv_obj_t *note_text, *note_sign;
+lv_obj_t *hint, *skip_arc;
+lv_obj_t *home_label;
+
+// The flat.
+Config config;
+World world;
+Room room = hall;
+bool manual_room = false;
+uint32_t chip_until;
+uint32_t status_until;
+const char *bubble_text;
+uint32_t bubble_started;
+bool bubble_done;
+Room fade_to = hall;
+uint32_t fade_started;
+bool fading;
+
+struct Override {
+    int who = -1;
+    uint32_t until = 0;
+    Pose pose = Pose::wave;
+    Emote emote = Emote::none;
+    uint32_t started = 0;
+};
+Override overrides[2];
+const char *local_line;   // a line from a tap («Вообще-то наш.»)
+int local_line_who = -1;
+uint32_t local_line_until;
+
+// Touch.
+uint32_t pressed_at;
+bool pressing;
+bool moved;
+uint32_t last_tap;
+int press_x, press_y;
+
+// Prologue.
+enum class Mode : uint8_t { flat, star, prologue, welcome };
+Mode mode = Mode::flat;
+bool preview;
+uint32_t pro_t;
+uint32_t pro_last;
+bool pro_auto;
+bool pro_key;
+bool touch_armed;
+uint8_t saved_chapter;
+void (*welcome_done)();
+uint32_t welcome_started;
+
+// Timings for the acceptance table.
+struct Perf {
+    uint32_t frames = 0;
+    uint32_t interval_hist[16] = {};   // 5 ms buckets
+    uint32_t interval_max = 0;
+    uint32_t touch_hist[16] = {};      // 10 ms buckets
+    uint32_t touch_max = 0;
+    uint32_t touches = 0;
+    uint32_t render_us_max = 0;
+    uint32_t render_us_sum = 0;
+    uint32_t renders = 0;
+    uint32_t wake_ms_max = 0;
+    uint32_t swipe_ms_max = 0;
+    uint32_t last_frame_at = 0;
+    uint32_t touch_at = 0;             // a touch waiting for its frame
+    uint32_t wake_at = 0;
+    uint32_t swipe_at = 0;
+    bool frame_pending = false;
+};
+Perf perf;
+
+void hist_add(uint32_t *h, uint32_t v, uint32_t bucket) {
+    uint32_t i = v / bucket;
+    if (i > 15) i = 15;
+    ++h[i];
+}
+
+uint32_t hist_p95(const uint32_t *h, uint32_t bucket) {
+    uint32_t total = 0;
+    for (int i = 0; i < 16; ++i) total += h[i];
+    if (!total) return 0;
+    uint32_t acc = 0;
+    for (int i = 0; i < 16; ++i) {
+        acc += h[i];
+        if (acc * 100 >= total * 95) return (i + 1) * bucket;
+    }
+    return 16 * bucket;
+}
+
+void on_refr_ready(lv_event_t *) {
+    if (!perf.frame_pending) return;
+    perf.frame_pending = false;
+    const uint32_t now = lv_tick_get();
+    if (perf.last_frame_at) {
+        const uint32_t d = now - perf.last_frame_at;
+        if (d < 1000) {
+            hist_add(perf.interval_hist, d, 5);
+            if (d > perf.interval_max) perf.interval_max = d;
+        }
+    }
+    perf.last_frame_at = now;
+    ++perf.frames;
+    if (perf.touch_at) {
+        const uint32_t d = now - perf.touch_at;
+        hist_add(perf.touch_hist, d, 10);
+        if (d > perf.touch_max) perf.touch_max = d;
+        ++perf.touches;
+        perf.touch_at = 0;
+    }
+    if (perf.wake_at) {
+        const uint32_t d = now - perf.wake_at;
+        if (d > perf.wake_ms_max) perf.wake_ms_max = d;
+        perf.wake_at = 0;
+    }
+    if (perf.swipe_at && !fading) {
+        const uint32_t d = now - perf.swipe_at;
+        if (d > perf.swipe_ms_max) perf.swipe_ms_max = d;
+        perf.swipe_at = 0;
+    }
+}
+
+// ------------------------------------------------------------------------
+lv_obj_t *box(lv_obj_t *parent, uint32_t bg, int radius) {
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_style_bg_color(o, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(o, radius, 0);
+    lv_obj_set_scrollable(o, false);
+    lv_obj_set_clickable(o, false);
+    lv_obj_set_hidden(o, true);
+    return o;
+}
+
+lv_obj_t *text(lv_obj_t *parent, const lv_font_t *font, uint32_t color) {
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_clickable(l, false);
+    return l;
+}
+
+int isqrt(int v) {
+    int r = 0;
+    while ((r + 1) * (r + 1) <= v) ++r;
+    return r;
+}
+
+// Horizontal room inside the round panel at physical row y, with a margin.
+void chord(int y, int margin, int &x0, int &x1) {
+    const int dy = y - 233;
+    const int r = 233 - margin;
+    const int half = dy * dy < r * r ? isqrt(r * r - dy * dy) : 0;
+    x0 = 233 - half;
+    x1 = 233 + half;
+}
+
+int utf8_chars(const char *s) {
+    int n = 0;
+    for (; *s; ++s)
+        if ((*s & 0xC0) != 0x80) ++n;
+    return n;
+}
+
+void utf8_prefix(const char *s, int chars, char *out, int cap) {
+    int n = 0, i = 0;
+    for (; s[i] && i < cap - 1; ++i) {
+        if ((s[i] & 0xC0) != 0x80) {
+            if (n == chars) break;
+            ++n;
+        }
+        out[i] = s[i];
+    }
+    out[i] = 0;
+}
+
+// Shows a line in the bubble above (x, y) in world pixels, typing it out.
+void show_bubble(const char *line, int wx, int wy, uint32_t age) {
+    if (!line || !line[0]) {
+        lv_obj_set_hidden(bubble, true);
+        for (auto *t : bubble_tail) lv_obj_set_hidden(t, true);
+        bubble_text = nullptr;
+        return;
+    }
+    if (line != bubble_text) {
+        bubble_text = line;
+        bubble_started = lv_tick_get() - age;
+        bubble_done = false;
+    }
+    const int total = utf8_chars(line);
+    int chars = bubble_done ? total : static_cast<int>((lv_tick_get() - bubble_started) / 40);
+    if (chars >= total) {
+        chars = total;
+        bubble_done = true;
+    }
+    if (chars == 0) {
+        lv_obj_set_hidden(bubble, true);
+        for (auto *t : bubble_tail) lv_obj_set_hidden(t, true);
+        return;
+    }
+    // Size the bubble for the whole line so it does not grow while typing.
+    lv_point_t size;
+    lv_text_get_size(&size, line, &bibi_font_20, 0, 0, 340, LV_TEXT_FLAG_NONE);
+    const int w = size.x + 28, h = size.y + 16;
+    const int px = wx * scale, py = wy * scale;
+    int by = py - 14 - h;
+    if (by < 40) by = 40;
+    int x0, x1, cx0, cx1;
+    chord(by, 14, x0, x1);
+    chord(by + h, 14, cx0, cx1);
+    if (cx0 > x0) x0 = cx0;
+    if (cx1 < x1) x1 = cx1;
+    int bx = px - w / 2;
+    if (bx < x0) bx = x0;
+    if (bx + w > x1) bx = x1 - w;
+    char typed[128];
+    utf8_prefix(line, chars, typed, sizeof(typed));
+    lv_label_set_text(bubble_label, typed);
+    lv_obj_set_size(bubble, w, h);
+    lv_obj_set_pos(bubble, bx, by);
+    lv_obj_set_hidden(bubble, false);
+    // A little stepped tail pointing at the speaker.
+    int tx = px < bx + 18 ? bx + 18 : px > bx + w - 18 ? bx + w - 18 : px;
+    const int widths[3] = {14, 9, 4};
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_set_size(bubble_tail[i], widths[i], 3);
+        lv_obj_set_pos(bubble_tail[i], tx - widths[i] / 2, by + h - 1 + i * 3);
+        lv_obj_set_hidden(bubble_tail[i], by + h + 10 > py);
+    }
+}
+
+void hide_overlay() {
+    show_bubble(nullptr, 0, 0, 0);
+    lv_obj_set_hidden(chip, true);
+    for (auto *d : dots) lv_obj_set_hidden(d, true);
+    for (auto *f : faces) lv_obj_set_hidden(f, true);
+    lv_obj_set_hidden(status, true);
+    lv_obj_set_hidden(note_text, true);
+    lv_obj_set_hidden(note_sign, true);
+    lv_obj_set_hidden(hint, true);
+    lv_obj_set_hidden(skip_arc, true);
+    lv_obj_set_hidden(home_label, true);
+}
+
+void show_chip(uint32_t now) {
+    chip_until = now + 1400;
+}
+
+void update_chip(uint32_t now) {
+    const bool on = static_cast<int32_t>(chip_until - now) > 0;
+    lv_obj_set_hidden(chip, !on);
+    for (auto *d : dots) lv_obj_set_hidden(d, !on);
+    if (!on) {
+        for (auto *f : faces) lv_obj_set_hidden(f, true);
+        return;
+    }
+    lv_label_set_text(chip_label, room_title(room));
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_set_style_bg_color(dots[i], lv_color_hex(i == room ? cream : 0x6B5B60), 0);
+    }
+    // Little portraits under the dots show where each hero is.
+    for (int who = 0; who < 2; ++who) {
+        const Room r = world.hero[who].room;
+        const bool show = r != outside && (world.hero[0].room != world.hero[1].room || r != room);
+        lv_obj_set_hidden(faces[who], !show);
+        if (show) lv_obj_set_pos(faces[who], 233 - 40 + r * 40 - 9 + (who ? 7 : -7), 96);
+    }
+}
+
+void enlarge_full() {
+    const Rect all{0, 0, W - 1, H - 1};
+    enlarge(*cur, lut, all, pixels, side);
+    lv_obj_invalidate(canvas);
+}
+
+void push(uint32_t now) {
+    if (full_redraw) {
+        enlarge_full();
+        full_redraw = false;
+    } else {
+        Rect rects[10];
+        const int n = diff(*cur, *prev, rects, 10);
+        const lv_area_t base = {0, 0, 0, 0};
+        (void)base;
+        lv_area_t coords;
+        lv_obj_get_coords(canvas, &coords);
+        for (int i = 0; i < n; ++i) {
+            enlarge(*cur, lut, rects[i], pixels, side);
+            lv_area_t a = {static_cast<int32_t>(coords.x1 + rects[i].x0 * scale),
+                           static_cast<int32_t>(coords.y1 + rects[i].y0 * scale),
+                           static_cast<int32_t>(coords.x1 + rects[i].x1 * scale + scale - 1),
+                           static_cast<int32_t>(coords.y1 + rects[i].y1 * scale + scale - 1)};
+            lv_obj_invalidate_area(canvas, &a);
+        }
+        if (n == 0) {
+            (void)now;
+            return;
+        }
+    }
+    perf.frame_pending = true;
+    Frame *t = prev;
+    prev = cur;
+    cur = t;
+}
+
+void set_light(const Light &l) {
+    if (l != shown_light) {
+        shown_light = l;
+        relight(l, lut);
+        full_redraw = true;
+    }
+}
+
+bool get_clock(Clock &c) {
+    int64_t s = 0;
+    int ms = 0;
+    const bool known = hooks.local_time && hooks.local_time(s, ms);
+    if (!known) {
+        // Until the network clock is known: an evening hour plus uptime, so the
+        // flat still lives. Nothing is counted for this time.
+        const uint32_t up = lv_tick_get();
+        s = 1798502400LL + 19 * 3600 + up / 1000;
+        ms = static_cast<int>(up % 1000);
+    }
+    c = clock_from_local(s);
+    c.ms = ms;
+    return known;
+}
+
+void apply_overrides(uint32_t now) {
+    for (auto &o : overrides) {
+        if (o.who < 0) continue;
+        if (static_cast<int32_t>(o.until - now) <= 0) {
+            o.who = -1;
+            continue;
+        }
+        Hero &h = world.hero[o.who];
+        if (!h.visible || h.room != room) continue;
+        if (h.draw.pose == Pose::lie) {
+            h.emote = Emote::zzz;
+            h.emote_age = now - o.started;
+            continue;
+        }
+        if (o.pose == Pose::wave && !h.busy) {
+            const bool seated = h.draw.pose == Pose::sit || h.draw.pose == Pose::sit_read ||
+                                h.draw.pose == Pose::sit_type || h.draw.pose == Pose::sit_lean;
+            if (!seated) {
+                h.draw.pose = Pose::wave;
+                h.draw.face = Face::front;
+            }
+            h.draw.frame = static_cast<int>((now - o.started) / 220);
+            h.draw.eyes = Eyes::happy;
+            h.draw.mouth = Mouth::open;
+        }
+        if (o.emote != Emote::none) {
+            h.emote = o.emote;
+            h.emote_age = now - o.started;
+        }
+    }
+}
+
+void flat_tick(uint32_t now) {
+    Clock clock;
+    get_clock(clock);
+    const uint32_t t0 = micros();
+    life_at(clock, config, world);
+    apply_overrides(now);
+    // Room change: a quick dip to dark and back.
+    Light light = world.light[room];
+    if (fading) {
+        const uint32_t k = now - fade_started;
+        if (k < 110) {
+            light.master = 1000 - static_cast<int>(k * 1000 / 110);
+        } else {
+            if (room != fade_to) {
+                room = fade_to;
+                light = world.light[room];
+            }
+            const uint32_t k2 = k - 110;
+            light.master = k2 >= 150 ? 1000 : static_cast<int>(k2 * 1000 / 150);
+            if (k2 >= 150) fading = false;
+        }
+    }
+    set_light(light);
+    render_room(*cur, world, room, static_cast<uint32_t>(clock.seconds % 100000) * 1000u + clock.ms);
+    const uint32_t spent = micros() - t0;
+    perf.render_us_sum += spent;
+    ++perf.renders;
+    if (spent > perf.render_us_max) perf.render_us_max = spent;
+    push(now);
+
+    // The line someone says, if they are in this room.
+    if (local_line && static_cast<int32_t>(local_line_until - now) > 0) {
+        const Hero &h = world.hero[local_line_who];
+        show_bubble(local_line, h.draw.x, actor_top(h.draw), 0);
+    } else if (world.bubble.who >= 0 && world.bubble.text && world.bubble.text[0] &&
+               world.hero[world.bubble.who].room == room) {
+        const Hero &h = world.hero[world.bubble.who];
+        show_bubble(world.bubble.text, h.draw.x, actor_top(h.draw), world.bubble.age);
+    } else {
+        local_line = nullptr;
+        show_bubble(nullptr, 0, 0, 0);
+    }
+    update_chip(now);
+    lv_obj_set_hidden(status, static_cast<int32_t>(status_until - now) <= 0);
+}
+
+void go_room(Room r, uint32_t now) {
+    if (r == room && !fading) {
+        show_chip(now);
+        return;
+    }
+    fade_to = r;
+    fade_started = now;
+    fading = true;
+    manual_room = true;
+    perf.swipe_at = now;
+    show_chip(now);
+}
+
+// ------------------------------------------------------------------------
+// Prologue.
+void finish_prologue(bool skipped) {
+    const bool was_preview = preview;
+    mode = Mode::flat;
+    hide_overlay();
+    lv_obj_move_to_index(canvas, 0);
+    full_redraw = true;
+    if (!was_preview) gift_set_state(skipped ? GiftState::skipped : GiftState::finished);
+    room = hall;
+    manual_room = false;
+    if (hooks.prologue_done) hooks.prologue_done(skipped);
+}
+
+void prologue_tick(uint32_t now) {
+    const uint32_t dt = now - pro_last;
+    pro_last = now;
+    pro_t += dt > 100 ? 100 : dt;
+    // Hold to skip, from the third second, with a ring that fills.
+    const bool hold_ok = pro_t >= 3000 || saved_chapter > 1;
+    lv_obj_set_hidden(hint, !hold_ok);
+    if (pressing && touch_armed && hold_ok && !moved) {
+        const uint32_t held = now - pressed_at;
+        if (held >= 250) {
+            lv_obj_set_hidden(skip_arc, false);
+            lv_arc_set_value(skip_arc, static_cast<int32_t>(held > 1200 ? 100 : held * 100 / 1200));
+        }
+        if (held >= 1200) {
+            pressing = false;
+            finish_prologue(true);
+            return;
+        }
+    } else {
+        lv_obj_set_hidden(skip_arc, true);
+    }
+    if (pro_t >= prologue::t_reach && pro_t < prologue::t_light) pro_auto = true;
+    const uint32_t end = pro_key ? prologue::t_key_end : prologue::t_end;
+    if (pro_t >= end) {
+        finish_prologue(false);
+        return;
+    }
+    // Save the chapter when it begins.
+    const auto chapter = prologue::chapter_at(pro_t);
+    if (!preview && chapter != saved_chapter) {
+        saved_chapter = chapter;
+        gift_set_state(static_cast<GiftState>(static_cast<uint8_t>(GiftState::greeting) + chapter - 1));
+    }
+    PrologueView v;
+    prologue_render(*cur, pro_t, pro_auto, pro_key, now, v);
+    set_light(v.light);
+    push(now);
+    if (v.text && v.bubble_who >= 0) show_bubble(v.text, v.bubble_x, v.bubble_y, v.text_age);
+    else show_bubble(nullptr, 0, 0, 0);
+    lv_obj_set_hidden(note_text, !v.note);
+    lv_obj_set_hidden(note_sign, !v.note);
+    if (v.note) {
+        lv_obj_set_pos(note_text, v.note_x * scale, v.note_y * scale + 18);
+        lv_obj_set_width(note_text, v.note_w * scale);
+        lv_obj_set_pos(note_sign, v.note_x * scale, v.note_y * scale + 56);
+        lv_obj_set_width(note_sign, v.note_w * scale - 22);
+    }
+}
+
+void prologue_touch(lv_event_code_t code, uint32_t now) {
+    if (code == LV_EVENT_PRESSED) {
+        pressing = true;
+        moved = false;
+        pressed_at = now;
+        return;
+    }
+    if (code != LV_EVENT_RELEASED && code != LV_EVENT_PRESS_LOST) return;
+    const bool was_armed = touch_armed;
+    touch_armed = true;  // only touches that begin after the start count
+    const bool was_pressing = pressing;
+    pressing = false;
+    lv_obj_set_hidden(skip_arc, true);
+    if (!was_armed || !was_pressing || now - pressed_at > 600 || code == LV_EVENT_PRESS_LOST) return;
+    perf.touch_at = now;
+    // A tap at the switch turns the light on and does nothing else.
+    if (pro_t >= prologue::t_switch && pro_t < prologue::t_reach) {
+        pro_t = prologue::t_light;
+        pro_auto = false;
+        return;
+    }
+    if (pro_t >= prologue::t_reach && pro_t < prologue::t_light + 300) return;
+    // First reveal the whole line, then go on to the next scene.
+    if (bubble_text && !bubble_done) {
+        bubble_done = true;
+        return;
+    }
+    const uint32_t next = prologue::next_beat(pro_t);
+    if (next == prologue::t_end && pro_t >= prologue::t_note) return;  // the note stays its time
+    pro_t = next;
+}
+
+void star_tick(uint32_t now) {
+    Light l;
+    l.day = 0;
+    set_light(l);
+    cur->clear(0);
+    // A small warm star that breathes.
+    const int r = (now / 500) % 2 ? 2 : 1;
+    cur->rect(77 - r, 77, 77 + r, 77, HC_FLAME);
+    cur->rect(77, 77 - r, 77, 77 + r, HC_FLAME);
+    cur->put(77, 77, HC_BULB);
+    push(now);
+}
+
+// ------------------------------------------------------------------------
+void tick(lv_timer_t *) {
+    const uint32_t now = lv_tick_get();
+    if (mode == Mode::prologue) {
+        prologue_tick(now);
+        return;
+    }
+    if (mode == Mode::star) {
+        if (visible) star_tick(now);
+        return;
+    }
+    if (mode == Mode::welcome) {
+        if (now - welcome_started >= 1800) {
+            mode = Mode::flat;
+            lv_obj_set_hidden(home_label, true);
+            lv_obj_move_to_index(canvas, 0);
+            if (welcome_done) welcome_done();
+            welcome_done = nullptr;
+        }
+    }
+    if (!visible) return;
+    flat_tick(now);
+}
+
+}  // namespace
+
+void home_view_init(lv_obj_t *screen, const HomeHooks &h) {
+    hooks = h;
+    pixels = static_cast<uint16_t *>(big_alloc(side * side * 2));
+    cur = static_cast<Frame *>(big_alloc(sizeof(Frame)));
+    prev = static_cast<Frame *>(big_alloc(sizeof(Frame)));
+    if (!pixels || !cur || !prev) return;
+    std::memset(pixels, 0, side * side * 2);
+    cur->clear(0);
+    prev->clear(0);
+    canvas = lv_canvas_create(screen);
+    lv_canvas_set_buffer(canvas, pixels, side, side, LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(canvas, 0, 0);
+    lv_obj_set_clickable(canvas, false);
+    lv_obj_move_to_index(canvas, 0);
+    relight(shown_light, lut);
+
+    bubble = box(screen, cream, 16);
+    lv_obj_set_style_border_color(bubble, lv_color_hex(ink), 0);
+    lv_obj_set_style_border_width(bubble, 3, 0);
+    bubble_label = text(bubble, &bibi_font_20, ink);
+    lv_obj_center(bubble_label);
+    for (auto *&t : bubble_tail) t = box(screen, cream, 0);
+
+    chip = box(screen, 0x140F14, 14);
+    lv_obj_set_size(chip, 132, 30);
+    lv_obj_set_pos(chip, 233 - 66, 52);
+    lv_obj_set_style_bg_opa(chip, LV_OPA_80, 0);
+    chip_label = text(chip, &bibi_font_16, cream);
+    lv_obj_center(chip_label);
+    for (int i = 0; i < 3; ++i) {
+        dots[i] = box(screen, 0x6B5B60, 5);
+        lv_obj_set_size(dots[i], 10, 10);
+        lv_obj_set_pos(dots[i], 233 - 40 + i * 40 - 5, 86);
+    }
+    const uint32_t face_colors[2] = {0xF6CD62, 0x8C5634};
+    for (int i = 0; i < 2; ++i) {
+        faces[i] = box(screen, face_colors[i], 9);
+        lv_obj_set_size(faces[i], 18, 18);
+        lv_obj_set_style_border_color(faces[i], lv_color_hex(ink), 0);
+        lv_obj_set_style_border_width(faces[i], 2, 0);
+    }
+    status = box(screen, 0x140F14, 16);
+    lv_obj_set_style_bg_opa(status, LV_OPA_80, 0);
+    lv_obj_set_size(status, 260, 34);
+    lv_obj_set_pos(status, 233 - 130, 384);
+    status_label = text(status, &bibi_font_16, cream);
+    lv_obj_center(status_label);
+
+    note_text = text(screen, &bibi_font_20, 0x542834);
+    lv_obj_set_style_text_align(note_text, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(note_text, "Всё для тебя, любимая");
+    lv_obj_set_hidden(note_text, true);
+    note_sign = text(screen, &bibi_font_16, 0x96465A);
+    lv_obj_set_style_text_align(note_sign, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_text(note_sign, "Твой Игорь");
+    lv_obj_set_hidden(note_sign, true);
+
+    hint = text(screen, &bibi_font_16, 0x9C8E85);
+    lv_label_set_text(hint, "Удержи, чтобы пропустить");
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -40);
+    lv_obj_set_hidden(hint, true);
+    skip_arc = lv_arc_create(screen);
+    lv_obj_remove_style(skip_arc, nullptr, LV_PART_KNOB);
+    lv_obj_set_size(skip_arc, 54, 54);
+    lv_obj_align(skip_arc, LV_ALIGN_BOTTOM_MID, 0, -72);
+    lv_arc_set_rotation(skip_arc, 270);
+    lv_arc_set_bg_angles(skip_arc, 0, 360);
+    lv_arc_set_range(skip_arc, 0, 100);
+    lv_obj_set_style_arc_width(skip_arc, 5, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(skip_arc, 5, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(skip_arc, lv_color_hex(0x3B2F33), LV_PART_MAIN);
+    lv_obj_set_style_arc_color(skip_arc, lv_color_hex(0xFFCB63), LV_PART_INDICATOR);
+    lv_obj_set_clickable(skip_arc, false);
+    lv_obj_set_hidden(skip_arc, true);
+
+    home_label = box(screen, 0x140F14, 18);
+    lv_obj_set_style_bg_opa(home_label, LV_OPA_80, 0);
+    lv_obj_set_size(home_label, 190, 44);
+    lv_obj_set_pos(home_label, 233 - 95, 70);
+    lv_obj_t *hl = text(home_label, &bibi_font_20, cream);
+    lv_label_set_text(hl, "Мы дома!");
+    lv_obj_center(hl);
+
+    lv_display_add_event_cb(lv_display_get_default(), on_refr_ready, LV_EVENT_REFR_READY, nullptr);
+    timer = lv_timer_create(tick, 33, nullptr);
+}
+
+void home_view_set_visible(bool v) {
+    if (!canvas) return;
+    if (v == visible) return;
+    visible = v;
+    lv_obj_set_hidden(canvas, !v && mode == Mode::flat);
+    if (!v && mode == Mode::flat) hide_overlay();
+    if (v) full_redraw = true;
+}
+
+bool home_view_visible() { return visible; }
+
+void home_view_wake() {
+    if (mode != Mode::flat || !canvas) return;
+    Clock clock;
+    get_clock(clock);
+    life_at(clock, config, world);
+    room = world.focus;
+    manual_room = false;
+    fading = false;
+    full_redraw = true;
+    perf.wake_at = lv_tick_get();
+}
+
+bool home_view_touch(lv_event_t *event) {
+    if (!canvas) return false;
+    const lv_event_code_t code = lv_event_get_code(event);
+    const uint32_t now = lv_tick_get();
+    if (mode == Mode::prologue) {
+        prologue_touch(code, now);
+        return true;
+    }
+    if (mode == Mode::star) {
+        // A tap right on the star starts the gift (a new touch, not a brush).
+        if (code == LV_EVENT_PRESSED) {
+            lv_point_t p;
+            lv_indev_get_point(lv_indev_active(), &p);
+            pressing = std::abs(p.x - 233) < 48 && std::abs(p.y - 233) < 48;
+            pressed_at = now;
+        } else if (code == LV_EVENT_RELEASED && pressing && now - pressed_at < 800) {
+            lv_point_t p;
+            lv_indev_get_point(lv_indev_active(), &p);
+            if (std::abs(p.x - 233) < 48 && std::abs(p.y - 233) < 48) home_view_pwr();
+            pressing = false;
+        }
+        return true;
+    }
+    if (code == LV_EVENT_GESTURE_LEFT || code == LV_EVENT_GESTURE_RIGHT) {
+        moved = true;
+        const int step = code == LV_EVENT_GESTURE_LEFT ? 1 : -1;
+        const int next = static_cast<int>(room) + step;
+        if (next >= 0 && next < room_count) go_room(static_cast<Room>(next), now);
+        else show_chip(now);
+        return true;
+    }
+    if (code == LV_EVENT_PRESSED) {
+        lv_point_t p;
+        lv_indev_get_point(lv_indev_active(), &p);
+        press_x = p.x;
+        press_y = p.y;
+        pressed_at = now;
+        pressing = true;
+        moved = false;
+        return false;
+    }
+    if (code != LV_EVENT_RELEASED) return false;
+    pressing = false;
+    if (moved || now - pressed_at > 600) return false;
+    perf.touch_at = now;
+    const int wx = press_x / scale, wy = press_y / scale;
+    // A tap on a portrait under the dots goes to that hero.
+    if (static_cast<int32_t>(chip_until - now) > 0 && press_y > 80 && press_y < 124) {
+        for (int who = 0; who < 2; ++who) {
+            if (lv_obj_is_hidden(faces[who])) continue;
+            const int fx = lv_obj_get_x(faces[who]) + 9;
+            if (std::abs(press_x - fx) < 24) {
+                go_room(world.hero[who].room, now);
+                return true;
+            }
+        }
+    }
+    // Double tap: a heart above both, and «думаю о тебе» to the partner.
+    if (now - last_tap < 430) {
+        last_tap = 0;
+        for (int who = 0; who < 2; ++who) {
+            overrides[who].who = who;
+            overrides[who].pose = Pose::stand;
+            overrides[who].emote = Emote::hearts;
+            overrides[who].started = now;
+            overrides[who].until = now + 1600;
+        }
+        if (hooks.heart) hooks.heart();
+        return true;
+    }
+    last_tap = now;
+    // Tap on a hero: they wave and the chip says what they are doing.
+    for (int who = 0; who < 2; ++who) {
+        Rect b;
+        if (!hero_bounds(world, who, room, b)) continue;
+        if (wx >= b.x0 - 3 && wx <= b.x1 + 3 && wy >= b.y0 - 3 && wy <= b.y1 + 3) {
+            overrides[who].who = who;
+            overrides[who].pose = Pose::wave;
+            overrides[who].emote = world.hero[who].draw.pose == Pose::lie ? Emote::zzz : Emote::none;
+            overrides[who].started = now;
+            overrides[who].until = now + 1500;
+            static char line[64];
+            std::snprintf(line, sizeof(line), "%s %s", who ? "Игорь" : "Софа", world.hero[who].doing);
+            lv_label_set_text(status_label, line);
+            status_until = now + 2200;
+            return true;
+        }
+    }
+    // The pillow from the first evening.
+    if (pillow_hit(room, wx, wy) && !hooks.pillow_said && world.hero[0].room == room && world.hero[0].visible) {
+        hooks.pillow_said = true;
+        if (hooks.pillow_seen) hooks.pillow_seen();
+        local_line = "Вообще-то наш.";
+        local_line_who = 0;
+        local_line_until = now + 2200;
+        return true;
+    }
+    // Elsewhere: say where everyone is.
+    show_chip(now);
+    return true;
+}
+
+bool home_view_prologue_active() { return mode == Mode::prologue || mode == Mode::star; }
+bool home_view_star_waiting() { return mode == Mode::star; }
+
+void home_view_show_star() {
+    if (!canvas) return;
+    mode = Mode::star;
+    hide_overlay();
+    lv_obj_set_hidden(canvas, false);
+    full_redraw = true;
+}
+
+void home_view_start_prologue(bool is_preview, uint8_t resume_chapter) {
+    if (!canvas) return;
+    preview = is_preview;
+    mode = Mode::prologue;
+    hide_overlay();
+    lv_obj_set_hidden(canvas, false);
+    lv_obj_move_to_index(canvas, -1);
+    saved_chapter = resume_chapter ? resume_chapter : 0;
+    pro_t = resume_chapter ? prologue::chapter_start(static_cast<prologue::Chapter>(resume_chapter)) : 0;
+    pro_last = lv_tick_get();
+    pro_auto = false;
+    pro_key = hooks.needs_wifi && hooks.needs_wifi();
+    // A finger already on the glass (or PWR held at power-on) does not count.
+    touch_armed = false;
+    pressing = false;
+    full_redraw = true;
+    // Above everything else while it plays, overlays on top of the canvas.
+    lv_obj_move_foreground(bubble);
+    for (auto *t : bubble_tail) lv_obj_move_foreground(t);
+    lv_obj_move_foreground(note_text);
+    lv_obj_move_foreground(note_sign);
+    lv_obj_move_foreground(hint);
+    lv_obj_move_foreground(skip_arc);
+    if (!touch_armed) {
+        lv_indev_t *indev = lv_indev_get_next(nullptr);
+        if (indev && lv_indev_get_state(indev) == LV_INDEV_STATE_RELEASED) touch_armed = true;
+    }
+}
+
+void home_view_stop_preview() {
+    if (mode == Mode::prologue && preview) finish_prologue(true);
+}
+
+void home_view_pwr() {
+    if (mode != Mode::star) return;
+    gift_set_state(GiftState::greeting);
+    home_view_start_prologue(false, 1);
+}
+
+void home_view_service() {
+#ifndef BIBI_SIMULATOR
+    switch (gift_take_command()) {
+        case GiftCommand::preview:
+        case GiftCommand::preview_key:
+            if (mode == Mode::flat) home_view_start_prologue(true, 0);
+            break;
+        case GiftCommand::stop:
+            home_view_stop_preview();
+            break;
+        default:
+            break;
+    }
+#endif
+}
+
+void home_view_welcome_home(void (*done)()) {
+    if (!canvas) {
+        if (done) done();
+        return;
+    }
+    // The heroes come in: the flat with «Мы дома!» for under two seconds.
+    mode = Mode::welcome;
+    welcome_done = done;
+    welcome_started = lv_tick_get();
+    visible = true;
+    lv_obj_set_hidden(canvas, false);
+    lv_obj_move_to_index(canvas, -1);
+    lv_obj_set_hidden(home_label, false);
+    lv_obj_move_foreground(home_label);
+    room = hall;
+    full_redraw = true;
+}
+
+int home_view_plan_text(char *out, int capacity) {
+    Clock clock;
+    get_clock(clock);
+    return life_plan_text(clock, config, out, capacity);
+}
+
+int home_view_perf_text(char *out, int capacity) {
+    const uint32_t avg = perf.renders ? perf.render_us_sum / perf.renders : 0;
+    return std::snprintf(out, static_cast<size_t>(capacity),
+                         "frames=%u interval_p95=%ums interval_max=%ums touch_n=%u touch_p95=%ums touch_max=%ums "
+                         "wake_max=%ums swipe_max=%ums render_avg=%uus render_max=%uus free_internal=%u",
+                         static_cast<unsigned>(perf.frames), static_cast<unsigned>(hist_p95(perf.interval_hist, 5)),
+                         static_cast<unsigned>(perf.interval_max), static_cast<unsigned>(perf.touches),
+                         static_cast<unsigned>(hist_p95(perf.touch_hist, 10)), static_cast<unsigned>(perf.touch_max),
+                         static_cast<unsigned>(perf.wake_ms_max), static_cast<unsigned>(perf.swipe_ms_max),
+                         static_cast<unsigned>(avg), static_cast<unsigned>(perf.render_us_max),
+                         static_cast<unsigned>(free_internal()));
+}

@@ -26,7 +26,9 @@ CC = shlex.split(os.environ.get("CC", f"{sys.executable} -m ziglang cc"))
 FLAGS = ["-O2", "-g0", "-DLV_CONF_INCLUDE_SIMPLE", "-DBIBI_SIMULATOR", f"-I{HERE}", f"-I{LVGL}",
          f"-I{APP}", "-w"]
 # UI sources that only depend on LVGL.
-APP_SOURCES = ["pet.cpp", "icons.cpp", "room.cpp", "tama.cpp", "genes.cpp", "album.cpp", "shop.cpp", "family.cpp", "catch_game.cpp", "minigames.cpp", "together.cpp", "power_fx.cpp", "update_fx.cpp", "goals.cpp", "pet_art.c", "reaction_art.c", "ui.cpp", "photo_reactions.cpp", "bibi_font_16.c", "bibi_font_20.c", "bibi_font_26.c"]
+APP_SOURCES = ["pet.cpp", "icons.cpp", "room.cpp", "tama.cpp", "genes.cpp", "album.cpp", "shop.cpp", "family.cpp", "catch_game.cpp", "minigames.cpp", "together.cpp", "power_fx.cpp", "update_fx.cpp", "goals.cpp", "pet_art.c", "reaction_art.c", "ui.cpp", "photo_reactions.cpp", "bibi_font_16.c", "bibi_font_20.c", "bibi_font_26.c",
+               "home_art.c", "home_gfx.cpp", "home_actor.cpp", "home_life.cpp", "home_scene.cpp", "home_prologue.cpp",
+               "home_view.cpp"]
 
 
 def compile_one(source: Path, object_file: Path, cpp=False):

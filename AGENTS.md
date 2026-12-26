@@ -30,6 +30,8 @@
 | «Вместе»: рука, рисунок, настроение | экраны — `together.cpp`, связка — `open_together()` в `user_app.cpp`, обмен — `pet_link.cpp` (задача «Руки», отправка рисунка), сервер — `pets.py` (`hand`, `mood`) и `drawing.py` |
 | «Рядом» по Bluetooth | реклама и короткий поиск — `near.cpp` (задача NimBLE, таймер раз в секунду), ключи дня — `pet_link_run` (`GET pet/near`), встреча и настройка — `near_ui_tick` в `user_app.cpp`, сервер — `pets.py` (`near`, `meet`) |
 | Заряд и его анимации | определение зарядки и низкого заряда — `power_tick` в `user_app.cpp` (пороги `charge_step_mv`, `charge_hold_mv`, `charge_full_mv`), заставки и искра на дуге — `power_fx.cpp` |
+| Квартира Софы и Игоря (главный экран) | рисунки — `firmware/tools/home/make_home_art.py` → `home_art.c/.h` (не правь вручную), кадр и свет — `home_gfx.cpp`, герои из частей — `home_actor.cpp`, распорядок, истории и следы — `home_life.cpp` (тесты `firmware/tools/home/run_tests.py`), комната — `home_scene.cpp`, экран, касания и замеры — `home_view.cpp`, связка — `home_mode` в `user_app.cpp` |
+| Подарочный пролог «Ты там?» | раскадровка — `home_prologue.cpp`, глава и USB-команды — `home_gift.cpp` (NVS `bibi_home`), порядок проверки — `docs/home/README.md` |
 | Звук | динамика на брелоке нет: звуки не добавляй, обратная связь — экран и вибрация (`haptics.cpp`) |
 | Сервер и тесты | `vps-api/` |
 

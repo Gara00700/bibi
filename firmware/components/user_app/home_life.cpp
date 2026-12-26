@@ -1,0 +1,1233 @@
+#include "home_life.h"
+
+#include <cstdio>
+#include <cstring>
+
+namespace home {
+namespace {
+
+// --------------------------------------------------------------------------
+// Places.
+struct SpotInfo {
+    Room room;
+    int16_t x, y;
+    Face face;
+    const char *name;
+};
+
+const SpotInfo spots[] = {
+    {kitchen, 146, 97, Face::right, "k_door"},
+    {kitchen, 98, 97, Face::right, "k_stove"},
+    {kitchen, 46, 98, Face::left, "k_fridge"},
+    {kitchen, 77, 96, Face::back, "k_sink"},
+    {kitchen, 41, 108, Face::right, "k_chair_l"},
+    {kitchen, 114, 108, Face::left, "k_chair_r"},
+    {kitchen, 66, 99, Face::front, "k_table"},
+    {kitchen, 70, 96, Face::back, "k_window"},
+    {kitchen, 86, 99, Face::left, "k_counter"},
+    {hall, 8, 97, Face::left, "h_door_l"},
+    {hall, 147, 97, Face::right, "h_door_r"},
+    {hall, 131, 95, Face::back, "h_front"},
+    {hall, 24, 75, Face::front, "h_bed_l"},
+    {hall, 46, 75, Face::front, "h_bed_r"},
+    {hall, 35, 99, Face::front, "h_bed_edge"},
+    {hall, 77, 88, Face::front, "h_sofa_l"},
+    {hall, 94, 88, Face::front, "h_sofa_r"},
+    {hall, 27, 112, Face::front, "h_desk"},
+    {hall, 52, 113, Face::left, "h_desk_side"},
+    {hall, 85, 121, Face::front, "h_rug"},
+    {hall, 84, 97, Face::back, "h_window"},
+    {hall, 126, 108, Face::right, "h_side_table"},
+    {hall, 74, 120, Face::right, "h_rug_l"},
+    {hall, 96, 120, Face::left, "h_rug_r"},
+    {hall, 112, 100, Face::front, "h_lamp"},
+    {bath, 8, 97, Face::left, "b_door"},
+    {bath, 30, 97, Face::back, "b_sink"},
+    {bath, 65, 92, Face::front, "b_toilet"},
+    {bath, 92, 104, Face::left, "b_wait"},
+    {bath, 120, 92, Face::front, "b_shower"},
+    {bath, 70, 112, Face::front, "b_mid"},
+    {bath, 46, 100, Face::left, "b_sink_r"},
+    {outside, 131, 95, Face::front, "out"},
+};
+static_assert(sizeof(spots) / sizeof(spots[0]) == static_cast<int>(Spot::count), "spots");
+
+const SpotInfo &info(Spot s) { return spots[static_cast<int>(s)]; }
+
+uint32_t mix(uint32_t v) {
+    v ^= v >> 16;
+    v *= 0x7feb352dU;
+    v ^= v >> 15;
+    v *= 0x846ca68bU;
+    v ^= v >> 16;
+    return v;
+}
+
+uint32_t hash3(uint32_t a, uint32_t b, uint32_t c) { return mix(a * 0x9E3779B1U ^ mix(b + 0x632BE5AB) ^ (c * 0x85EBCA77U)); }
+
+// --------------------------------------------------------------------------
+// Walking between places, through the doors (kitchen | hall | bath, and the
+// front door of the hall to the outside).
+constexpr int walk_speed = 26;   // world pixels per second
+constexpr uint32_t door_ms = 650;  // out of sight in a doorway
+constexpr uint32_t front_ms = 1100;
+
+struct Pos {
+    Room room;
+    int x, y;
+};
+
+Pos pos_of(Spot s) { return {info(s).room, info(s).x, info(s).y}; }
+
+struct Seg {
+    Room room;
+    int x0, y0, x1, y1;
+    uint32_t ms;
+    bool hidden;
+    bool front;  // through the front door: it opens
+};
+
+int isqrt(int v) {
+    int r = 0;
+    while ((r + 1) * (r + 1) <= v) ++r;
+    return r;
+}
+
+uint32_t walk_ms(int x0, int y0, int x1, int y1) {
+    const int d = isqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) * 2);
+    return static_cast<uint32_t>(d) * 1000 / walk_speed;
+}
+
+int path(Pos from, Pos to, Seg *out) {
+    int n = 0;
+    auto walk = [&](Room r, int x0, int y0, int x1, int y1) {
+        if (x0 == x1 && y0 == y1) return;
+        out[n++] = {r, x0, y0, x1, y1, walk_ms(x0, y0, x1, y1), false, false};
+    };
+    auto door = [&](Room r, int x, int y, bool front) {
+        out[n++] = {r, x, y, x, y, front ? front_ms : door_ms, true, front};
+    };
+    Pos at = from;
+    if (at.room == outside && to.room != outside) {
+        door(hall, info(Spot::h_front).x, info(Spot::h_front).y, true);
+        at = pos_of(Spot::h_front);
+        at.room = hall;
+    }
+    while (at.room != to.room) {
+        if (to.room == outside) {
+            if (at.room != hall) {
+                // Walk to the hall first.
+                const Spot d = at.room == kitchen ? Spot::k_door : Spot::b_door;
+                walk(at.room, at.x, at.y, info(d).x, info(d).y);
+                door(at.room, info(d).x, info(d).y, false);
+                at = pos_of(at.room == kitchen ? Spot::h_door_l : Spot::h_door_r);
+                continue;
+            }
+            walk(hall, at.x, at.y, info(Spot::h_front).x, info(Spot::h_front).y);
+            door(hall, info(Spot::h_front).x, info(Spot::h_front).y, true);
+            at = {outside, info(Spot::h_front).x, info(Spot::h_front).y};
+            break;
+        }
+        Spot exit_spot, enter_spot;
+        if (at.room == kitchen) {
+            exit_spot = Spot::k_door;
+            enter_spot = Spot::h_door_l;
+        } else if (at.room == bath) {
+            exit_spot = Spot::b_door;
+            enter_spot = Spot::h_door_r;
+        } else if (to.room == kitchen) {
+            exit_spot = Spot::h_door_l;
+            enter_spot = Spot::k_door;
+        } else {
+            exit_spot = Spot::h_door_r;
+            enter_spot = Spot::b_door;
+        }
+        walk(at.room, at.x, at.y, info(exit_spot).x, info(exit_spot).y);
+        door(at.room, info(exit_spot).x, info(exit_spot).y, false);
+        at = pos_of(enter_spot);
+    }
+    if (to.room != outside) walk(at.room, at.x, at.y, to.x, to.y);
+    return n;
+}
+
+uint32_t path_ms(Pos from, Pos to) {
+    Seg segs[8];
+    const int n = path(from, to, segs);
+    uint32_t total = 0;
+    for (int i = 0; i < n; ++i) total += segs[i].ms;
+    return total;
+}
+
+// --------------------------------------------------------------------------
+// Story scripts. Steps run one after another for each role; SYNC waits for
+// both. Role 0 and 1 are mapped to Sofa and Igor by the plan.
+enum Op : uint8_t { GO, DO, FACE, EMOTE, SAY, PROP, SYNC, WAIT, EXPR, HOLD, TOSS, SHOW, HAT, HOP };
+enum PropId : uint8_t { P_PLATES, P_PANCAKE_LEFT, P_PANCAKE_PAN, P_MUG_DESK, P_LAPTOP, P_BLANKET, P_TOILET, P_CURTAIN,
+                        P_BAG, P_BOOK, P_FOAM };
+constexpr uint8_t own_bed = 250;     // spot: this role's side of the bed
+constexpr uint8_t mug_of_0 = 250;    // item: role 0's mug
+constexpr uint8_t side_of_0 = 250;   // blanket pulled to role 0
+constexpr uint8_t side_of_1 = 251;
+
+struct Step {
+    uint8_t who;  // 0, 1, or 2 for both (SYNC)
+    uint8_t op;
+    uint8_t a;
+    uint8_t b;
+    uint16_t ms;
+};
+
+#define S_GO(w, s) {w, GO, static_cast<uint8_t>(Spot::s), 0, 0}
+#define S_BED(w) {w, GO, own_bed, 0, 0}
+#define S_DO(w, p, frame10, ms) {w, DO, static_cast<uint8_t>(Pose::p), frame10, ms}
+#define S_FACE(w, f) {w, FACE, static_cast<uint8_t>(Face::f), 0, 0}
+#define S_EXPR(w, e, m) {w, EXPR, static_cast<uint8_t>(Eyes::e), static_cast<uint8_t>(Mouth::m), 0}
+#define S_HOLD(w, i) {w, HOLD, static_cast<uint8_t>(Item::i), 0, 0}
+#define S_EMO(w, e, ms) {w, EMOTE, static_cast<uint8_t>(Emote::e), 0, ms}
+#define S_SAY(w, line, ms) {w, SAY, line, 0, ms}
+#define S_PROP(w, p, v) {w, PROP, p, v, 0}
+#define S_SYNC {2, SYNC, 0, 0, 0}
+#define S_WAIT(w, ms) {w, WAIT, 0, 0, ms}
+#define S_TOSS(w, s, dy, ms) {w, TOSS, static_cast<uint8_t>(Spot::s), dy, ms}
+#define S_SHOW(w, v) {w, SHOW, v, 0, 0}
+#define S_HAT(w, v) {w, HAT, v, 0, 0}
+#define S_HOP(w, ms) {w, HOP, 0, 0, ms}
+
+// 1. Breakfast: role 0 cooks and tosses a pancake, role 1 holds out a plate,
+// the pancake lands on role 1's head; both laugh and eat.
+const Step breakfast[] = {
+    S_GO(0, k_stove), S_FACE(0, right), S_HOLD(0, pan), S_PROP(0, P_PANCAKE_PAN, 1), S_EMO(0, steam, 3200),
+    S_DO(0, reach, 25, 3600),
+    S_GO(1, k_table), S_EXPR(1, blink, flat), S_DO(1, stretch, 0, 1300), S_EMO(1, zzz, 1600), S_EXPR(1, open, smile),
+    S_DO(1, stand, 0, 700),
+    S_SYNC,
+    S_FACE(0, left), S_EXPR(0, happy, grin), S_SAY(0, 0, 1500), S_DO(0, cheer, 0, 500), S_PROP(0, P_PANCAKE_PAN, 0),
+    S_TOSS(0, k_table, 36, 1100), S_DO(0, reach, 0, 1100),
+    S_EXPR(1, wide, o), S_HOLD(1, plate), S_DO(1, hold, 0, 1600),
+    S_SYNC,
+    S_HAT(1, 1), S_EXPR(1, closed, flat), S_EMO(1, bang, 900), S_DO(1, hold, 0, 1000),
+    S_EXPR(0, wide, o), S_DO(0, stand, 0, 1000),
+    S_SYNC,
+    S_EXPR(0, happy, open), S_DO(0, cheer, 22, 1800), S_EXPR(1, happy, open), S_DO(1, hold, 0, 1800),
+    S_SYNC,
+    S_HOLD(0, none), S_GO(0, k_counter), S_FACE(0, left), S_DO(0, reach, 0, 600), S_EXPR(0, happy, smile),
+    S_DO(0, stand, 0, 200),
+    S_WAIT(1, 1500), S_HAT(1, 0), S_EXPR(1, happy, smile), S_DO(1, hold, 0, 500),
+    S_SYNC,
+    S_HOLD(1, none), S_PROP(1, P_PLATES, 2), S_GO(1, k_chair_l), S_GO(0, k_chair_r),
+    S_SYNC,
+    S_DO(0, sit_eat, 30, 5000), S_DO(1, sit_eat, 34, 5000), S_EMO(0, hearts, 2000),
+    S_SYNC,
+    S_PROP(1, P_PANCAKE_LEFT, 1), S_EXPR(1, happy, smile), S_DO(1, sit_side, 0, 1500), S_DO(0, sit_side, 0, 1500),
+};
+const char *const breakfast_lines[] = {"Лови!"};
+
+// 2. Work and tea: role 0 types at the desk, role 1 makes tea, brings it and
+// kisses role 0 on the cheek.
+const Step work_tea[] = {
+    S_GO(0, h_desk), S_PROP(0, P_LAPTOP, 1), S_FACE(0, front), S_DO(0, sit_type, 14, 3500),
+    S_EXPR(0, sad, flat), S_EMO(0, sweat, 1800), S_DO(0, sit, 0, 1800), S_EXPR(0, open, flat),
+    S_DO(0, sit_type, 14, 8000),
+    S_DO(1, sit_read, 0, 4200), S_EXPR(1, side_left, smile), S_DO(1, sit_read, 0, 1200), S_EXPR(1, open, smile),
+    S_EMO(1, spark, 900), S_DO(1, sit, 0, 600),
+    S_GO(1, k_stove), S_FACE(1, right), S_EMO(1, steam, 2400), S_DO(1, reach, 25, 2600),
+    {1, HOLD, mug_of_0, 0, 0}, S_GO(1, h_desk_side), S_FACE(1, left),
+    S_SYNC,
+    S_DO(1, hand_out, 0, 900), S_PROP(1, P_MUG_DESK, 1), S_HOLD(1, none), S_EXPR(1, happy, smile),
+    S_DO(1, hug, 0, 1300), S_EMO(1, heart, 1500),
+    S_DO(0, sit_type, 0, 900), S_EXPR(0, wide, o), S_DO(0, sit, 0, 500), S_EXPR(0, happy, smile), S_DO(0, sit, 0, 800),
+    S_EMO(0, hearts, 1600),
+    S_SYNC,
+    S_SAY(0, 0, 1600), S_DO(0, sit, 0, 1600),
+    S_DO(1, stand, 0, 1600),
+    S_SYNC,
+    S_EXPR(0, open, smile), S_DO(0, sit_type, 14, 2500),
+    S_GO(1, h_sofa_l),
+};
+const char *const work_tea_lines[] = {"Спасибо!"};
+
+// 3. Busy bathroom: role 0 is in the cabin, role 1 waits, shifting from foot
+// to foot, and finally they swap.
+const Step busy_bath[] = {
+    S_GO(0, b_toilet), S_PROP(0, P_TOILET, 1), S_SHOW(0, 0), S_WAIT(0, 2500),
+    S_WAIT(1, 1800), S_GO(1, b_wait), S_FACE(1, left), S_DO(1, knock, 22, 1000),
+    S_SYNC,
+    S_SAY(0, 0, 1500), S_WAIT(0, 1500),
+    S_EXPR(1, wide, o), S_EMO(1, bang, 900), S_DO(1, stand, 0, 1500),
+    S_SYNC,
+    S_EXPR(1, sad, pout), S_FACE(1, front), S_DO(1, dance, 18, 2600), S_EMO(1, drop, 1800), S_DO(1, hips, 0, 1300),
+    S_DO(1, dance, 16, 2000),
+    S_WAIT(0, 3000),
+    S_SYNC,
+    S_PROP(0, P_TOILET, 0), S_SHOW(0, 1), S_GO(0, b_mid), S_EXPR(0, happy, smile), S_FACE(0, front),
+    S_DO(0, shrug, 0, 1200),
+    S_EXPR(1, wide, open), S_WAIT(1, 900), S_GO(1, b_toilet), S_PROP(1, P_TOILET, 1), S_SHOW(1, 0),
+    S_SYNC,
+    S_SAY(1, 1, 1400), S_WAIT(1, 1400),
+    S_GO(0, b_sink), S_FACE(0, back), S_DO(0, type, 18, 2200), S_EMO(0, drop, 1200),
+    S_SYNC,
+};
+const char *const busy_bath_lines[] = {"Занято!", "Наконец-то!"};
+
+// 4. Five more minutes: role 0 pulls the blanket, role 1 pulls it back, then
+// wraps up completely; they make peace and fall asleep again.
+const Step blanket[] = {
+    S_BED(0), S_BED(1), S_EXPR(0, closed, flat), S_EXPR(1, closed, flat), S_EMO(0, zzz, 2400), S_DO(0, lie, 0, 2400),
+    S_EMO(1, zzz, 2400), S_DO(1, lie, 0, 2400),
+    S_SYNC,
+    S_PROP(0, P_BLANKET, side_of_0), S_EXPR(0, closed, smile), S_DO(0, lie, 0, 1300),
+    S_EXPR(1, wide, o), S_EMO(1, bang, 900), S_DO(1, lie, 0, 1300),
+    S_SYNC,
+    S_PROP(1, P_BLANKET, side_of_1), S_EXPR(1, closed, smile), S_DO(1, lie, 0, 1200),
+    S_EXPR(0, open, pout), S_EMO(0, bang, 800), S_DO(0, lie, 0, 1200),
+    S_SYNC,
+    S_PROP(0, P_BLANKET, side_of_0), S_EXPR(0, closed, smile), S_DO(0, lie, 0, 1000),
+    S_DO(1, lie, 0, 1000),
+    S_SYNC,
+    S_PROP(1, P_BLANKET, side_of_1), S_SAY(1, 0, 1800), S_EXPR(1, closed, smile), S_DO(1, lie, 0, 2000),
+    S_EXPR(0, sad, pout), S_DO(0, lie, 0, 2000),
+    S_SYNC,
+    S_PROP(1, P_BLANKET, 0), S_EXPR(1, happy, smile), S_EMO(1, heart, 1500), S_DO(1, lie, 0, 1500),
+    S_EXPR(0, happy, smile), S_DO(0, lie, 0, 1500),
+    S_SYNC,
+    S_EXPR(0, closed, flat), S_EXPR(1, closed, flat), S_EMO(0, zzz, 3000), S_EMO(1, zzz, 3000), S_DO(0, lie, 0, 3000),
+    S_DO(1, lie, 0, 3000),
+};
+const char *const blanket_lines[] = {"Ещё пять минут…"};
+
+// 5. Welcome home: role 0 comes in with groceries, role 1 runs to hug.
+const Step welcome[] = {
+    S_HOLD(0, bag), S_GO(0, h_rug_r), S_FACE(0, left),
+    S_WAIT(1, 600), S_EMO(1, bang, 900), S_EXPR(1, wide, open), S_WAIT(1, 600), S_GO(1, h_rug_l), S_FACE(1, right),
+    S_SYNC,
+    S_EXPR(0, happy, open), S_EXPR(1, happy, open), S_HOLD(0, none), S_DO(0, hug, 0, 2200), S_DO(1, hug, 0, 2200),
+    S_EMO(0, hearts, 2200), S_EMO(1, hearts, 2200),
+    S_SYNC,
+    S_EXPR(0, open, smile), S_EXPR(1, open, smile), S_HOLD(0, bag), S_GO(0, k_counter), S_PROP(0, P_BAG, 1),
+    S_HOLD(0, none), S_FACE(0, left), S_DO(0, reach, 0, 900),
+};
+const char *const welcome_lines[] = {""};
+
+struct Story {
+    Room room;
+    const char *name;
+    const Step *steps;
+    int count;
+    const char *const *lines;
+    const char *doing[2];
+};
+
+#define STORY(room, name, arr, lines, d0, d1) {room, name, arr, static_cast<int>(sizeof(arr) / sizeof(arr[0])), lines, {d0, d1}}
+const Story stories[] = {
+    STORY(kitchen, "breakfast", breakfast, breakfast_lines, "готовит завтрак", "завтракает"),
+    STORY(hall, "work_tea", work_tea, work_tea_lines, "работает", "несёт чай"),
+    STORY(bath, "busy_bath", busy_bath, busy_bath_lines, "заперлись в ванной", "ждёт очередь"),
+    STORY(hall, "blanket", blanket, blanket_lines, "тянет одеяло", "не отдаёт одеяло"),
+    STORY(hall, "welcome", welcome, welcome_lines, "вернулись домой", "встречает"),
+};
+enum StoryId { st_breakfast, st_work_tea, st_busy_bath, st_blanket, st_welcome, st_count };
+
+// --------------------------------------------------------------------------
+// Activities: long stretches with small moves chosen per 6 seconds.
+enum Act : uint8_t {
+    a_sleep, a_work, a_read, a_away, a_tea, a_tidy, a_phone, a_cook, a_sofa, a_brush, a_shower, a_dress, a_plants,
+    a_count
+};
+const char *const act_doing[a_count] = {"спит", "работает", "читает", "не дома", "пьёт чай у окна", "моет посуду",
+                                        "листает телефон", "готовит", "отдыхает на диване", "чистит зубы",
+                                        "поёт в душе", "собирается", "поливает цветок"};
+const char *const act_doing_igor[a_count] = {"спит", "работает", "читает", "не дома", "пьёт чай у окна", "моет посуду",
+                                             "листает телефон", "готовит", "отдыхает на диване", "чистит зубы",
+                                             "поёт в душе", "собирается", "поливает цветок"};
+
+Spot act_spot(Act act, int who, int partner_act) {
+    switch (act) {
+        case a_sleep: return who == 0 ? Spot::h_bed_l : Spot::h_bed_r;
+        case a_work: return Spot::h_desk;
+        case a_read: return partner_act == a_read && who == 1 ? Spot::h_sofa_r : Spot::h_sofa_l;
+        case a_away: return Spot::out;
+        case a_tea: return Spot::k_window;
+        case a_tidy: return Spot::k_sink;
+        case a_phone: return Spot::h_bed_edge;
+        case a_cook: return Spot::k_stove;
+        case a_sofa: return who == 0 ? Spot::h_sofa_l : Spot::h_sofa_r;
+        case a_brush: return who == 0 ? Spot::b_sink : Spot::b_sink_r;
+        case a_shower: return Spot::b_shower;
+        case a_dress: return Spot::h_window;
+        case a_plants: return Spot::h_lamp;
+        default: return Spot::h_rug;
+    }
+}
+
+// --------------------------------------------------------------------------
+// The day plan: slots with the same boundaries for both heroes. A slot runs a
+// shared story first (if any) and then each hero's activity.
+struct Slot {
+    int32_t start, end;       // seconds since local midnight
+    int8_t story;             // StoryId or -1
+    uint8_t swap;             // story role 0 is Igor when set
+    uint8_t act[2];
+    Pos start_pos[2];         // where each hero is when the slot begins
+    uint8_t pj_start[2];
+};
+
+constexpr int max_slots = 48;
+
+struct Plan {
+    bool valid = false;
+    int64_t day = 0;
+    uint32_t seed = 0;
+    Config config;
+    int count = 0;
+    Slot slots[max_slots];
+    int8_t used_stories[st_count];
+};
+
+struct Planner {
+    Plan &p;
+    uint32_t h;
+    int n_rand = 0;
+    uint32_t rnd(uint32_t m) { return m ? hash3(h, static_cast<uint32_t>(++n_rand), 77) % m : 0; }
+    void add(int start, int end, int story, bool swap, Act s, Act i) {
+        if (end <= start || p.count >= max_slots) return;
+        if (p.count && p.slots[p.count - 1].end != start) start = p.slots[p.count - 1].end;
+        if (end <= start) return;
+        Slot &slot = p.slots[p.count++];
+        slot.start = start;
+        slot.end = end;
+        slot.story = static_cast<int8_t>(story);
+        slot.swap = swap;
+        slot.act[0] = s;
+        slot.act[1] = i;
+        if (story >= 0) p.used_stories[story] = 1;
+    }
+};
+
+const Act fillers_home[] = {a_read, a_tea, a_phone, a_tidy, a_plants, a_read, a_sofa};
+
+void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
+    p = Plan();
+    p.valid = true;
+    p.day = day;
+    p.seed = c.seed;
+    p.config = c;
+    std::memset(p.used_stories, 0, sizeof(p.used_stories));
+    Planner pl{p, hash3(c.seed, static_cast<uint32_t>(day), 1)};
+    const bool weekend = weekday >= 5;
+    const int wake = (weekend ? c.wake_weekend : c.wake_weekday) * 60 + static_cast<int>(pl.rnd(20 * 60)) - 600;
+    const int bed = c.bedtime * 60 + static_cast<int>(pl.rnd(30 * 60)) - 900;
+    const bool blanket_day = pl.rnd(3) != 0;
+    const bool swap_morning = pl.rnd(2);
+    const int day_end = 24 * 3600;
+
+    // Night and morning.
+    if (blanket_day) {
+        pl.add(0, wake - 120, -1, false, a_sleep, a_sleep);
+        pl.add(wake - 120, wake + 600, st_blanket, swap_morning, a_sleep, a_sleep);
+    } else {
+        pl.add(0, wake + 300, -1, false, a_sleep, a_sleep);
+    }
+    // Getting up: one brushes teeth, the other makes coffee; then breakfast.
+    const bool first_bath = pl.rnd(2);
+    int t = p.slots[p.count - 1].end;
+    pl.add(t, t + 900, -1, false, first_bath ? a_brush : a_tea, first_bath ? a_tea : a_brush);
+    t += 900;
+    const bool breakfast_day = pl.rnd(5) != 0;
+    const bool cook_is_igor = pl.rnd(3) != 0;
+    if (breakfast_day) {
+        pl.add(t, t + 1500, st_breakfast, cook_is_igor, a_tidy, a_read);
+        if (cook_is_igor) {
+            p.slots[p.count - 1].act[0] = a_read;
+            p.slots[p.count - 1].act[1] = a_tidy;
+        }
+    } else {
+        pl.add(t, t + 1500, -1, false, a_tea, a_cook);
+    }
+    t += 1500;
+    // The bathroom queue on some mornings.
+    const bool bath_morning = pl.rnd(2);
+    if (bath_morning) {
+        pl.add(t, t + 900, st_busy_bath, pl.rnd(2), a_dress, a_shower);
+        t += 900;
+    } else {
+        pl.add(t, t + 900, -1, false, a_shower, a_dress);
+        t += 900;
+    }
+
+    // The day.
+    const int evening = (18 * 60 + static_cast<int>(pl.rnd(50))) * 60;
+    if (!weekend) {
+        const int kind = c.igor_at_home_weekdays ? 0 : static_cast<int>(pl.rnd(3));
+        // 0: Sofa away, Igor at the desk; 1: Igor away, Sofa at the desk; 2: both home.
+        const int worker = kind == 0 ? 1 : kind == 1 ? 0 : static_cast<int>(pl.rnd(2));
+        const int other = 1 - worker;
+        Act acts[2];
+        acts[worker] = a_work;
+        acts[other] = kind == 2 ? a_read : a_away;
+        const int lunch = (13 * 60 + static_cast<int>(pl.rnd(40))) * 60;
+        if (kind == 2) {
+            // Tea comes to the desk once, late morning or after lunch.
+            const int tea_at = pl.rnd(2) ? (11 * 60 + static_cast<int>(pl.rnd(60))) * 60 : lunch + 3600 + static_cast<int>(pl.rnd(5400));
+            int cursor = t;
+            while (cursor < evening) {
+                const int next = cursor + 1800 + static_cast<int>(pl.rnd(1800));
+                const int stop = next > evening ? evening : next;
+                if (tea_at >= cursor && tea_at < stop && !p.used_stories[st_work_tea]) {
+                    pl.add(cursor, tea_at, -1, false, acts[0], acts[1]);
+                    Act after[2];
+                    after[worker] = a_work;
+                    after[other] = a_read;
+                    pl.add(tea_at, stop, st_work_tea, worker == 1, after[0], after[1]);
+                } else if (cursor < lunch && stop > lunch) {
+                    pl.add(cursor, lunch, -1, false, acts[0], acts[1]);
+                    pl.add(lunch, lunch + 2400, -1, false, worker == 0 ? a_tea : a_cook, worker == 0 ? a_cook : a_tea);
+                    pl.add(lunch + 2400, stop, -1, false, acts[0], acts[1]);
+                } else {
+                    Act s = acts[0], i = acts[1];
+                    if (other == 0) s = fillers_home[pl.rnd(sizeof(fillers_home))];
+                    else i = fillers_home[pl.rnd(sizeof(fillers_home))];
+                    pl.add(cursor, stop, -1, false, s, i);
+                }
+                cursor = stop;
+            }
+            t = evening;
+        } else {
+            pl.add(t, lunch, -1, false, acts[0], acts[1]);
+            Act l[2];
+            l[worker] = a_cook;
+            l[other] = a_away;
+            pl.add(lunch, lunch + 2400, -1, false, l[0], l[1]);
+            pl.add(lunch + 2400, evening, -1, false, acts[0], acts[1]);
+            // Coming home in the evening.
+            Act a[2];
+            a[other] = a_tidy;
+            a[worker] = a_read;
+            pl.add(evening, evening + 1200, st_welcome, other == 1, a[0], a[1]);
+            t = evening + 1200;
+        }
+    } else {
+        // Weekend: slow day at home, sometimes a walk together.
+        const bool walk = pl.rnd(2);
+        const int walk_at = (13 * 60 + static_cast<int>(pl.rnd(120))) * 60;
+        int cursor = t;
+        Act last[2] = {a_count, a_count};
+        while (cursor < evening) {
+            const int next = cursor + 1500 + static_cast<int>(pl.rnd(2700));
+            int stop = next > evening ? evening : next;
+            if (walk && cursor <= walk_at && stop > walk_at) {
+                pl.add(cursor, walk_at, -1, false, a_sofa, a_sofa);
+                pl.add(walk_at, walk_at + 5400, -1, false, a_away, a_away);
+                const int back = walk_at + 5400;
+                pl.add(back, back + 900, -1, false, a_tea, a_cook);
+                cursor = back + 900;
+                continue;
+            }
+            Act s, i;
+            if (pl.rnd(3) == 0) {
+                s = i = a_sofa;
+            } else {
+                do s = fillers_home[pl.rnd(sizeof(fillers_home))]; while (s == last[0]);
+                do i = fillers_home[pl.rnd(sizeof(fillers_home))]; while (i == last[1] || (i == s && s != a_read && s != a_sofa));
+            }
+            last[0] = s;
+            last[1] = i;
+            pl.add(cursor, stop, -1, false, s, i);
+            cursor = stop;
+        }
+        t = cursor;
+    }
+
+    // Evening: dinner, the sofa together, the bathroom, bed.
+    const bool cook_igor = pl.rnd(2);
+    pl.add(t, t + 2700, -1, false, cook_igor ? a_read : a_cook, cook_igor ? a_cook : a_read);
+    t += 2700;
+    pl.add(t, bed - 2400, -1, false, a_sofa, a_sofa);
+    if (!p.used_stories[st_busy_bath]) {
+        pl.add(bed - 2400, bed - 1200, st_busy_bath, pl.rnd(2), a_brush, a_phone);
+    } else {
+        pl.add(bed - 2400, bed - 1200, -1, false, a_brush, a_phone);
+    }
+    pl.add(bed - 1200, bed, -1, false, a_phone, a_brush);
+    pl.add(bed, day_end, -1, false, a_sleep, a_sleep);
+    if (p.count) p.slots[p.count - 1].end = day_end;
+
+    // Where everyone is at the start of each slot, and pyjamas.
+    Pos at[2] = {pos_of(Spot::h_bed_l), pos_of(Spot::h_bed_r)};
+    for (int i = 0; i < p.count; ++i) {
+        Slot &s = p.slots[i];
+        for (int w = 0; w < 2; ++w) {
+            s.start_pos[w] = at[w];
+            s.pj_start[w] = s.start < wake + 1800 || s.start >= bed - 1500;
+        }
+        for (int w = 0; w < 2; ++w) at[w] = pos_of(act_spot(static_cast<Act>(s.act[w]), w, s.act[1 - w]));
+    }
+}
+
+// --------------------------------------------------------------------------
+// Evaluating a story at a moment.
+struct Sim {
+    uint32_t clock = 0;
+    Pos pos{hall, 0, 0};
+    ActorDraw d;
+    bool visible = true;
+    Emote emote = Emote::none;
+    uint32_t emote_at = 0, emote_ms = 0;
+    bool hat = false;
+    bool done = false;     // state at t captured
+    ActorDraw at_t;
+    Pos pos_t{hall, 0, 0};
+    bool visible_t = true;
+    bool hat_t = false;
+    uint8_t last_op = DO;
+    uint32_t pose_started = 0;
+    uint16_t frame10 = 0;
+};
+
+void apply_walk(Sim &s, const Seg &seg, uint32_t into) {
+    const int x = seg.x0 + (seg.x1 - seg.x0) * static_cast<int>(into) / static_cast<int>(seg.ms ? seg.ms : 1);
+    const int y = seg.y0 + (seg.y1 - seg.y0) * static_cast<int>(into) / static_cast<int>(seg.ms ? seg.ms : 1);
+    s.at_t = s.d;
+    s.at_t.x = x;
+    s.at_t.y = y;
+    s.at_t.pose = Pose::walk;
+    s.at_t.frame = static_cast<int>(into / 125);
+    if (seg.x1 != seg.x0) s.at_t.face = seg.x1 > seg.x0 ? Face::right : Face::left;
+    else s.at_t.face = seg.y1 < seg.y0 ? Face::back : Face::front;
+    s.pos_t = {seg.room, x, y};
+    s.visible_t = !seg.hidden;
+    s.hat_t = s.hat;
+    s.done = true;
+}
+
+struct StoryEval {
+    uint32_t length = 0;
+    Sim sim[2];
+    Props props;
+    Bubble bubble;
+};
+
+void set_prop(Props &p, uint8_t id, uint8_t v, int sofa_role) {
+    switch (id) {
+        case P_PLATES: p.plates = v; break;
+        case P_PANCAKE_LEFT: p.pancake_left = v; break;
+        case P_PANCAKE_PAN: p.pancake_in_pan = v; break;
+        case P_MUG_DESK: p.mug_desk = v; break;
+        case P_LAPTOP: p.laptop_on = v; break;
+        case P_BLANKET:
+            if (v == side_of_0 || v == side_of_1) {
+                const int role = v - side_of_0;
+                p.blanket = role == sofa_role ? 1 : 2;
+            } else {
+                p.blanket = v;
+            }
+            break;
+        case P_TOILET: p.toilet_closed = v; break;
+        case P_CURTAIN: p.curtain_closed = v; break;
+        case P_BAG: p.bag_kitchen = v; break;
+        case P_BOOK: p.book_sofa = v; break;
+        case P_FOAM: p.foam = v; break;
+    }
+}
+
+// Runs a story from the given start positions up to `t` (ms). With t beyond
+// the end it yields the final state and the story length.
+void eval_story(int id, bool swap, const Pos start[2], const bool pj[2], uint32_t t, StoryEval &e) {
+    const Story &st = stories[id];
+    e = StoryEval();
+    const int who_of_role[2] = {swap ? 1 : 0, swap ? 0 : 1};
+    const int sofa_role = swap ? 1 : 0;
+    for (int r = 0; r < 2; ++r) {
+        Sim &s = e.sim[r];
+        const Pos &from = start[who_of_role[r]];  // start positions are per hero, not per role
+        s.pos = from;
+        s.d.who = who_of_role[r] ? Who::igor : Who::sofa;
+        s.d.x = from.x;
+        s.d.y = from.y;
+        s.d.pyjamas = pj[who_of_role[r]];
+        s.visible = from.room != outside;
+        // Already in bed: keep lying.
+        if (from.room == hall && from.y < 80) s.d.pose = Pose::lie;
+    }
+    uint32_t toss_at = 0, toss_ms = 0;
+    int toss_x0 = 0, toss_y0 = 0, toss_x1 = 0, toss_y1 = 0;
+    for (int i = 0; i < st.count; ++i) {
+        const Step &step = st.steps[i];
+        if (step.op == SYNC) {
+            const uint32_t m = e.sim[0].clock > e.sim[1].clock ? e.sim[0].clock : e.sim[1].clock;
+            for (auto &s : e.sim) {
+                if (!s.done && t >= s.clock && t < m) {
+                    s.at_t = s.d;
+                    s.at_t.frame = s.frame10 ? static_cast<int>((t - s.pose_started) / (s.frame10 * 10u)) : 0;
+                    s.pos_t = s.pos;
+                    s.visible_t = s.visible;
+                    s.hat_t = s.hat;
+                    s.done = true;
+                }
+                s.clock = m;
+            }
+            continue;
+        }
+        Sim &s = e.sim[step.who];
+        const int who = who_of_role[step.who];
+        switch (step.op) {
+            case GO: {
+                Spot target = static_cast<Spot>(step.a);
+                if (step.a == own_bed) target = who == 0 ? Spot::h_bed_l : Spot::h_bed_r;
+                const Pos to = pos_of(target);
+                if (s.d.pose == Pose::lie && target != Spot::h_bed_l && target != Spot::h_bed_r) {
+                    // Get out of bed by the edge first.
+                    s.pos = pos_of(Spot::h_bed_edge);
+                    s.d.pose = Pose::stand;
+                }
+                Seg segs[8];
+                const int n = path(s.pos, to, segs);
+                for (int k = 0; k < n; ++k) {
+                    if (!s.done && t >= s.clock && t < s.clock + segs[k].ms) {
+                        apply_walk(s, segs[k], t - s.clock);
+                        if (segs[k].front) e.props.front_open = true;
+                    }
+                    s.clock += segs[k].ms;
+                }
+                s.pos = to;
+                s.d.x = to.x;
+                s.d.y = to.y;
+                s.d.face = info(target).face;
+                s.visible = to.room != outside;
+                if (target == Spot::h_bed_l || target == Spot::h_bed_r) s.d.pose = Pose::lie;
+                else if (target == Spot::h_sofa_l || target == Spot::h_sofa_r || target == Spot::h_desk) s.d.pose = Pose::sit;
+                else if (target == Spot::k_chair_l || target == Spot::k_chair_r) s.d.pose = Pose::sit_side;
+                else s.d.pose = Pose::stand;
+                s.frame10 = 0;
+                s.pose_started = s.clock;
+                break;
+            }
+            case DO:
+                s.d.pose = static_cast<Pose>(step.a);
+                s.frame10 = step.b;
+                s.pose_started = s.clock;
+                if (!s.done && t >= s.clock && t < s.clock + step.ms) {
+                    s.at_t = s.d;
+                    s.at_t.frame = step.b ? static_cast<int>((t - s.clock) / (step.b * 10u)) : 0;
+                    s.pos_t = s.pos;
+                    s.visible_t = s.visible;
+                    s.hat_t = s.hat;
+                    s.done = true;
+                }
+                s.clock += step.ms;
+                break;
+            case HOP:
+                if (!s.done && t >= s.clock && t < s.clock + step.ms) {
+                    s.at_t = s.d;
+                    const uint32_t k = (t - s.clock) * 1000 / step.ms;
+                    s.at_t.lift = static_cast<int>(k * (1000 - k) * 8 / 250000);
+                    s.pos_t = s.pos;
+                    s.visible_t = s.visible;
+                    s.hat_t = s.hat;
+                    s.done = true;
+                }
+                s.clock += step.ms;
+                break;
+            case WAIT:
+                if (!s.done && t >= s.clock && t < s.clock + step.ms) {
+                    s.at_t = s.d;
+                    s.at_t.frame = s.frame10 ? static_cast<int>((t - s.pose_started) / (s.frame10 * 10u)) : 0;
+                    s.pos_t = s.pos;
+                    s.visible_t = s.visible;
+                    s.hat_t = s.hat;
+                    s.done = true;
+                }
+                s.clock += step.ms;
+                break;
+            case FACE:
+                s.d.face = static_cast<Face>(step.a);
+                break;
+            case EXPR:
+                s.d.eyes = static_cast<Eyes>(step.a);
+                s.d.mouth = static_cast<Mouth>(step.b);
+                break;
+            case HOLD:
+                if (step.a == mug_of_0) s.d.item = who_of_role[0] == 0 ? Item::mug_s : Item::mug_i;
+                else s.d.item = static_cast<Item>(step.a);
+                break;
+            case EMOTE:
+                if (t >= s.clock) {
+                    s.emote = static_cast<Emote>(step.a);
+                    s.emote_at = s.clock;
+                    s.emote_ms = step.ms;
+                }
+                break;
+            case SAY:
+                if (t >= s.clock && t < s.clock + step.ms) {
+                    e.bubble.who = who;
+                    e.bubble.text = st.lines[step.a];
+                    e.bubble.age = t - s.clock;
+                    e.bubble.length = step.ms;
+                }
+                break;
+            case PROP:
+                if (t >= s.clock) set_prop(e.props, step.a, step.b, sofa_role);
+                break;
+            case SHOW:
+                s.visible = step.a;
+                break;
+            case HAT:
+                s.hat = step.a;
+                break;
+            case TOSS: {
+                toss_at = s.clock;
+                toss_ms = step.ms;
+                toss_x0 = s.pos.x + (s.d.face == Face::left ? -6 : 6);
+                toss_y0 = s.pos.y - 22;
+                toss_x1 = info(static_cast<Spot>(step.a)).x;
+                toss_y1 = info(static_cast<Spot>(step.a)).y - step.b;
+                break;
+            }
+        }
+    }
+    uint32_t end = 0;
+    for (auto &s : e.sim) {
+        if (s.clock > end) end = s.clock;
+    }
+    e.length = end;
+    for (auto &s : e.sim) {
+        if (!s.done) {
+            s.at_t = s.d;
+            s.at_t.frame = s.frame10 ? static_cast<int>((t - s.pose_started) / (s.frame10 * 10u)) : 0;
+            s.pos_t = s.pos;
+            s.visible_t = s.visible;
+            s.hat_t = s.hat;
+            s.done = true;
+        }
+    }
+    if (toss_ms && t >= toss_at && t < toss_at + toss_ms) {
+        const int k = static_cast<int>((t - toss_at) * 1000 / toss_ms);
+        e.props.flying = true;
+        e.props.fly_x = toss_x0 + (toss_x1 - toss_x0) * k / 1000;
+        e.props.fly_y = toss_y0 + (toss_y1 - toss_y0) * k / 1000 - 30 * k * (1000 - k) / 250000;
+    }
+}
+
+// --------------------------------------------------------------------------
+// An activity at `ms` since the hero arrived.
+void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32_t ms, Hero &h, Props &props,
+                   uint32_t abs_ms) {
+    ActorDraw &d = h.draw;
+    const Spot spot = act_spot(act, who, partner_act);
+    const SpotInfo &si = info(spot);
+    d.x = si.x;
+    d.y = si.y;
+    d.face = si.face;
+    d.pose = Pose::stand;
+    d.eyes = Eyes::open;
+    d.mouth = Mouth::smile;
+    d.item = Item::none;
+    h.room = si.room;
+    h.visible = si.room != outside;
+    h.doing = who == 0 ? act_doing[act] : act_doing_igor[act];
+    const uint32_t slot = ms / 6000;
+    const uint32_t in = ms % 6000;
+    const uint32_t r = hash3(slot_hash, slot, static_cast<uint32_t>(who) + 11) % 100;
+    switch (act) {
+        case a_sleep:
+            d.pose = Pose::lie;
+            d.eyes = Eyes::closed;
+            d.mouth = r < 10 ? Mouth::o : Mouth::flat;
+            if (r > 80) d.face = who == 0 ? Face::right : Face::left;  // turned to the other
+            if ((ms / 1000 + who * 4) % 9 < 3) {
+                h.emote = Emote::zzz;
+                h.emote_age = (ms + who * 4000) % 9000;
+            }
+            break;
+        case a_work:
+            props.laptop_on = true;
+            d.pose = Pose::sit_type;
+            d.frame = static_cast<int>(abs_ms / 140);
+            if (r < 15) {
+                d.pose = Pose::sit;
+                d.eyes = Eyes::side_right;
+                d.mouth = Mouth::flat;
+            } else if (r < 25) {
+                d.pose = Pose::stretch;
+                d.pose = Pose::sit;
+                d.eyes = Eyes::happy;
+                d.mouth = Mouth::o;
+            } else if (r < 35) {
+                d.pose = Pose::sit;
+                d.item = who == 0 ? Item::mug_s : Item::mug_i;
+                d.eyes = Eyes::closed;
+            }
+            break;
+        case a_read:
+            d.pose = Pose::sit_read;
+            d.item = Item::book;
+            d.eyes = r < 30 ? Eyes::side_left : Eyes::open;
+            d.frame = in < 400 && r % 3 == 0 ? 1 : 0;
+            if (r > 88) {
+                d.eyes = Eyes::happy;
+                d.mouth = Mouth::open;
+            }
+            break;
+        case a_tea:
+            d.pose = Pose::hold;
+            d.item = who == 0 ? Item::mug_s : Item::mug_i;
+            if (r < 40) d.face = Face::back;
+            else d.face = Face::front;
+            if (in < 2200 && r % 2) {
+                h.emote = Emote::steam;
+                h.emote_age = in;
+            }
+            break;
+        case a_tidy:
+            d.pose = Pose::type;
+            d.frame = static_cast<int>(abs_ms / 220);
+            props.foam = true;
+            props.plates = 0;
+            props.pancake_left = false;
+            if (r > 80) {
+                d.face = Face::front;
+                d.pose = Pose::stand;
+                d.mouth = Mouth::open;
+                h.emote = Emote::note;
+                h.emote_age = in;
+            }
+            break;
+        case a_phone:
+            d.pose = Pose::sit_read;
+            d.item = Item::phone;
+            d.eyes = Eyes::closed;
+            if (r > 75) {
+                d.eyes = Eyes::happy;
+                d.mouth = Mouth::open;
+            }
+            break;
+        case a_cook:
+            d.pose = Pose::reach;
+            d.item = Item::pan;
+            d.frame = static_cast<int>(abs_ms / 260);
+            props.pan_on_stove = false;
+            if (in < 2500) {
+                h.emote = Emote::steam;
+                h.emote_age = in;
+            }
+            if (r > 85) {
+                d.face = Face::front;
+                d.pose = Pose::stand;
+                d.item = Item::none;
+                d.eyes = Eyes::happy;
+                props.pan_on_stove = true;
+            }
+            break;
+        case a_sofa:
+            d.pose = partner_act == a_sofa && r < 45 ? Pose::sit_lean : Pose::sit;
+            d.eyes = r > 70 ? Eyes::happy : Eyes::open;
+            d.mouth = r > 85 ? Mouth::open : Mouth::smile;
+            if (partner_act == a_sofa && r > 92) {
+                h.emote = Emote::heart;
+                h.emote_age = in;
+            }
+            props.laptop_on = props.laptop_on || (partner_act == a_sofa);
+            break;
+        case a_brush:
+            d.pose = Pose::brush;
+            d.frame = static_cast<int>(abs_ms / 160);
+            d.item = Item::brush;
+            if (r > 60) d.face = Face::back;
+            break;
+        case a_shower:
+            props.curtain_closed = true;
+            h.visible = false;
+            if ((ms / 900) % 3 != 0) {
+                h.emote = Emote::note;
+                h.emote_age = ms % 2700;
+            }
+            break;
+        case a_dress:
+            d.pose = r < 50 ? Pose::stretch : Pose::stand;
+            d.face = r < 50 ? Face::front : Face::back;
+            break;
+        case a_plants:
+            d.pose = Pose::reach;
+            d.face = Face::right;
+            if (in < 1500) {
+                h.emote = Emote::drop;
+                h.emote_age = in;
+            }
+            break;
+        case a_away:
+        default:
+            h.visible = false;
+            break;
+    }
+}
+
+uint32_t act_arrive(const Slot &s, int who) {
+    const Act act = static_cast<Act>(s.act[who]);
+    return path_ms(s.start_pos[who], pos_of(act_spot(act, who, s.act[1 - who])));
+}
+
+Plan cached;
+
+void ensure_plan(const Clock &clock, const Config &config) {
+    const int64_t day = clock.seconds >= 0 ? clock.seconds / 86400 : (clock.seconds - 86399) / 86400;
+    if (!cached.valid || cached.day != day || cached.seed != config.seed ||
+        std::memcmp(&cached.config, &config, sizeof(config)) != 0)
+        build_plan(cached, day, clock.weekday, config);
+}
+
+// Daylight in Moscow by the day of the year: sunrise about 9:00 in December
+// and 3:45 in June, sunset 16:00 to 21:15.
+void daylight(int doy, int minute, int &day, int &dusk) {
+    // cos approximation around the summer solstice (day 172).
+    int k = doy - 172;
+    if (k < 0) k = -k;
+    if (k > 183) k = 366 - k;
+    const int sunrise = 225 + (540 - 225) * k / 183;
+    const int sunset = 1275 - (1275 - 960) * k / 183;
+    auto ramp = [](int v, int a, int b) { return v <= a ? 0 : v >= b ? 1000 : (v - a) * 1000 / (b - a); };
+    day = minute < 720 ? ramp(minute, sunrise - 30, sunrise + 60) : 1000 - ramp(minute, sunset - 40, sunset + 50);
+    const int around = minute < 720 ? minute - sunrise : minute - sunset;
+    const int dist = around < 0 ? -around : around;
+    dusk = dist < 90 ? (90 - dist) * 1000 / 90 : 0;
+}
+
+}  // namespace
+
+const char *spot_name(Spot spot) { return info(spot).name; }
+Room spot_room(Spot spot) { return info(spot).room; }
+int life_stories_count() { return st_count; }
+const char *life_story_name(int story) { return story >= 0 && story < st_count ? stories[story].name : "-"; }
+
+Clock clock_from_local(int64_t local) {
+    Clock c;
+    c.seconds = local;
+    c.ms = 0;
+    const int64_t days = local >= 0 ? local / 86400 : (local - 86399) / 86400;
+    c.weekday = static_cast<int>(((days % 7) + 7 + 3) % 7);  // 1970-01-01 was a Thursday
+    // Day of the year from the civil date.
+    int64_t z = days + 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const unsigned doe = static_cast<unsigned>(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const unsigned doy_mar = doe - (365 * yoe + yoe / 4 - yoe / 100);  // from March 1
+    c.day_of_year = static_cast<int>((doy_mar + 59) % 365);
+    return c;
+}
+
+void life_at(const Clock &clock, const Config &config, World &w) {
+    ensure_plan(clock, config);
+    const Plan &p = cached;
+    w = World();
+    const int64_t day_start = (clock.seconds >= 0 ? clock.seconds / 86400 : (clock.seconds - 86399) / 86400) * 86400;
+    const int32_t sec = static_cast<int32_t>(clock.seconds - day_start);
+    w.minute = sec / 60;
+    int idx = 0;
+    while (idx + 1 < p.count && p.slots[idx].end <= sec) ++idx;
+    const Slot &s = p.slots[idx];
+    const uint32_t into_ms = static_cast<uint32_t>(sec - s.start) * 1000u + static_cast<uint32_t>(clock.ms);
+    const uint32_t abs_ms = static_cast<uint32_t>(clock.seconds % 100000) * 1000u + static_cast<uint32_t>(clock.ms);
+    const uint32_t slot_hash = hash3(p.seed, static_cast<uint32_t>(p.day), static_cast<uint32_t>(idx));
+
+    // Traces from earlier slots today: the breakfast plates, the tea on the desk,
+    // an unmade bed, groceries.
+    for (int i = 0; i < idx; ++i) {
+        const Slot &e = p.slots[i];
+        if (e.story == st_breakfast) {
+            w.props.plates = 2;
+            w.props.pancake_left = true;
+        }
+        if (e.story == st_work_tea) w.props.mug_desk = true;
+        if (e.story == st_welcome) w.props.bag_kitchen = true;
+        if (e.act[0] == a_tidy || e.act[1] == a_tidy) {
+            w.props.plates = 0;
+            w.props.pancake_left = false;
+            w.props.bag_kitchen = false;
+        }
+        if (e.act[0] == a_sleep && e.end <= sec && e.end > 4 * 3600) w.props.blanket = 3;
+        if ((e.act[0] == a_dress || e.act[1] == a_dress) && e.end <= sec) w.props.blanket = 0;
+    }
+    if (sec >= 20 * 3600) w.props.bag_kitchen = false;
+
+    bool pj[2] = {s.pj_start[0] != 0, s.pj_start[1] != 0};
+    bool in_story = false;
+    if (s.story >= 0) {
+        StoryEval e;
+        eval_story(s.story, s.swap, s.start_pos, pj, into_ms, e);
+        if (into_ms < e.length) {
+            in_story = true;
+            w.story = s.story;
+            w.story_t = into_ms;
+            // Story props on top of the traces.
+            Props &pr = w.props;
+            const Props &sp = e.props;
+            if (sp.plates) pr.plates = sp.plates;
+            pr.pancake_left = pr.pancake_left || sp.pancake_left;
+            pr.pancake_in_pan = sp.pancake_in_pan;
+            if (sp.mug_desk) pr.mug_desk = true;
+            pr.laptop_on = sp.laptop_on;
+            if (s.story == st_blanket) pr.blanket = sp.blanket;
+            pr.toilet_closed = sp.toilet_closed;
+            pr.bag_kitchen = pr.bag_kitchen || sp.bag_kitchen;
+            pr.front_open = sp.front_open;
+            pr.flying = sp.flying;
+            pr.fly_x = sp.fly_x;
+            pr.fly_y = sp.fly_y;
+            w.bubble = e.bubble;
+            for (int r = 0; r < 2; ++r) {
+                const int who = s.swap ? 1 - r : r;
+                Hero &h = w.hero[who];
+                const Sim &sim = e.sim[r];
+                h.draw = sim.at_t;
+                h.draw.who = who ? Who::igor : Who::sofa;
+                h.room = sim.pos_t.room;
+                h.visible = sim.visible_t && sim.pos_t.room != outside;
+                h.busy = true;
+                h.doing = stories[s.story].doing[r];
+                if (sim.emote != Emote::none && into_ms - sim.emote_at < sim.emote_ms) {
+                    h.emote = sim.emote;
+                    h.emote_age = into_ms - sim.emote_at;
+                }
+                h.draw.hat = sim.hat_t ? 1 : 0;
+            }
+        } else {
+            // After the story: walk from where it ended to the activity.
+            Slot after = s;
+            for (int r = 0; r < 2; ++r) {
+                const int who = s.swap ? 1 - r : r;
+                after.start_pos[who] = e.sim[r].pos;
+            }
+            Props story_props = e.props;
+            if (story_props.plates) w.props.plates = story_props.plates;
+            w.props.pancake_left = w.props.pancake_left || story_props.pancake_left;
+            if (story_props.mug_desk) w.props.mug_desk = true;
+            if (story_props.bag_kitchen) w.props.bag_kitchen = true;
+            const uint32_t after_ms = into_ms - e.length;
+            for (int who = 0; who < 2; ++who) {
+                Hero &h = w.hero[who];
+                const uint32_t arrive = act_arrive(after, who);
+                h.draw.who = who ? Who::igor : Who::sofa;
+                h.draw.pyjamas = pj[who];
+                if (after_ms < arrive) {
+                    Seg segs[8];
+                    const Act act = static_cast<Act>(after.act[who]);
+                    const int n = path(after.start_pos[who], pos_of(act_spot(act, who, after.act[1 - who])), segs);
+                    uint32_t acc = 0;
+                    for (int k = 0; k < n; ++k) {
+                        if (after_ms < acc + segs[k].ms) {
+                            Sim sim;
+                            sim.d = h.draw;
+                            apply_walk(sim, segs[k], after_ms - acc);
+                            h.draw = sim.at_t;
+                            h.room = segs[k].room;
+                            h.visible = !segs[k].hidden;
+                            if (segs[k].front) w.props.front_open = true;
+                            break;
+                        }
+                        acc += segs[k].ms;
+                    }
+                    h.doing = "идёт";
+                } else {
+                    eval_activity(static_cast<Act>(after.act[who]), who, after.act[1 - who], slot_hash,
+                                  after_ms - arrive, h, w.props, abs_ms);
+                    h.draw.who = who ? Who::igor : Who::sofa;
+                    h.draw.pyjamas = pj[who];
+                }
+            }
+        }
+    }
+    if (!in_story && s.story < 0) {
+        for (int who = 0; who < 2; ++who) {
+            Hero &h = w.hero[who];
+            const uint32_t arrive = act_arrive(s, who);
+            h.draw.who = who ? Who::igor : Who::sofa;
+            h.draw.pyjamas = pj[who];
+            if (into_ms < arrive) {
+                Seg segs[8];
+                const Act act = static_cast<Act>(s.act[who]);
+                const int n = path(s.start_pos[who], pos_of(act_spot(act, who, s.act[1 - who])), segs);
+                uint32_t acc = 0;
+                for (int k = 0; k < n; ++k) {
+                    if (into_ms < acc + segs[k].ms) {
+                        Sim sim;
+                        sim.d = h.draw;
+                        apply_walk(sim, segs[k], into_ms - acc);
+                        h.draw = sim.at_t;
+                        h.room = segs[k].room;
+                        h.visible = !segs[k].hidden;
+                        if (segs[k].front) w.props.front_open = true;
+                        break;
+                    }
+                    acc += segs[k].ms;
+                }
+                h.doing = s.act[who] == a_away ? "уходит" : "идёт";
+            } else {
+                eval_activity(static_cast<Act>(s.act[who]), who, s.act[1 - who], slot_hash, into_ms - arrive, h,
+                              w.props, abs_ms);
+                h.draw.who = who ? Who::igor : Who::sofa;
+                h.draw.pyjamas = pj[who];
+            }
+        }
+    }
+    for (int who = 0; who < 2; ++who)
+        if (w.hero[who].room == outside) w.hero[who].visible = false;
+    w.props.shoes_sofa = w.hero[0].room != outside;
+    w.props.shoes_igor = w.hero[1].room != outside;
+    if (w.hero[0].draw.pose != Pose::lie && w.hero[1].draw.pose != Pose::lie && w.props.blanket == 1) w.props.blanket = 3;
+    if (w.hero[0].draw.pose != Pose::lie && w.hero[1].draw.pose != Pose::lie && w.props.blanket == 2) w.props.blanket = 3;
+
+    // Light: daylight through the windows, a lamp where someone is awake.
+    int day, dusk;
+    daylight(clock.day_of_year, w.minute, day, dusk);
+    const bool asleep0 = w.hero[0].draw.pose == Pose::lie && w.hero[0].room == hall;
+    const bool asleep1 = w.hero[1].draw.pose == Pose::lie && w.hero[1].room == hall;
+    for (int r = 0; r < room_count; ++r) {
+        Light &l = w.light[r];
+        l.day = day;
+        l.dusk = dusk;
+        bool someone = false;
+        for (int who = 0; who < 2; ++who) {
+            const bool asleep = who ? asleep1 : asleep0;
+            if (w.hero[who].room == r && !asleep) someone = true;
+        }
+        l.lamp = someone && day < 800 ? 1000 : 0;
+        // The blanket fight wakes them: a dim lamp so it can be seen.
+        if (in_story && s.story == st_blanket && r == hall && day < 800) l.lamp = 450;
+        if (r == hall && day < 800 && (!asleep0 || !asleep1) &&
+            (w.hero[0].room != outside || w.hero[1].room != outside))
+            l.garland = 1000;
+        l.screen = w.props.laptop_on ? 1000 : 0;
+    }
+    // Where the interesting thing is.
+    if (in_story) {
+        w.focus = stories[s.story].room;
+    } else if (w.hero[0].room == w.hero[1].room && w.hero[0].room != outside) {
+        w.focus = w.hero[0].room;
+    } else {
+        // The one doing something more visible, otherwise Sofa.
+        auto score = [&](int who) {
+            const Hero &h = w.hero[who];
+            if (h.room == outside) return -1;
+            if (!h.visible) return 0;
+            return h.draw.pose == Pose::lie ? 1 : 2;
+        };
+        const int pick = score(1) > score(0) ? 1 : 0;
+        w.focus = w.hero[pick].room == outside ? hall : w.hero[pick].room;
+    }
+}
+
+int life_plan_text(const Clock &clock, const Config &config, char *out, int capacity) {
+    ensure_plan(clock, config);
+    int n = 0;
+    for (int i = 0; i < cached.count && n < capacity - 1; ++i) {
+        const Slot &s = cached.slots[i];
+        const int written = std::snprintf(out + n, static_cast<size_t>(capacity - n), "%02d:%02d-%02d:%02d %s %s/%s\n",
+                                          s.start / 3600, s.start / 60 % 60, s.end / 3600, s.end / 60 % 60,
+                                          s.story >= 0 ? stories[s.story].name : "-", act_doing[s.act[0]],
+                                          act_doing[s.act[1]]);
+        if (written < 0) break;
+        n += written;
+    }
+    if (n >= capacity) n = capacity - 1;
+    return n;
+}
+
+}  // namespace home

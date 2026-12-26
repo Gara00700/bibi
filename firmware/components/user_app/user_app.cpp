@@ -30,7 +30,10 @@
 #include "together.h"
 #include "power_fx.h"
 #include "update_fx.h"
+#include <sys/time.h>
 #include "driver/usb_serial_jtag.h"
+#include "home_gift.h"
+#include "home_view.h"
 #include "pet_link.h"
 #include "near.h"
 #include "icons.h"
@@ -50,6 +53,9 @@ LcdTouchPanel Custom_GetLcdTouchPanel(void) {
 	return touch_dev;
 }
 
+// The flat of Sofa and Igor is the home screen; the old pet stays in the code
+// (saved data, the shop and the games) but is not shown or ticked.
+static constexpr bool home_mode = true;
 static constexpr uint32_t idle_timeout_ms = 20000;
 static constexpr uint32_t sleep_fade_ms = 2500;
 static constexpr uint32_t sleep_start_ms = idle_timeout_ms - sleep_fade_ms;
@@ -447,7 +453,7 @@ static bool low_warned, critical_warned, full_shown;
 static int pending_low = -1;
 
 static bool fx_allowed() {
-    return !photo_sync_is_open() && !settings_open && !pairing_open && !wifi_setup_open && !wifi_startup_wait &&
+    return !home_view_prologue_active() && !photo_sync_is_open() && !settings_open && !pairing_open && !wifi_setup_open && !wifi_startup_wait &&
            !reset_open && !update_open && !catch_game_running() && !minigame_running();
 }
 
@@ -468,7 +474,7 @@ static void set_charging(bool on, int percent) {
     if (on) {
         low_warned = critical_warned = full_shown = false;
         pending_low = -1;
-        if (manual_sleep) return;
+        if (manual_sleep || home_view_prologue_active()) return;
         if (fx_allowed()) {
             wake_for(now);
             power_fx_plugged(percent);
@@ -535,6 +541,17 @@ static void power_tick(lv_timer_t *) {
 }
 
 static void animate_pet(lv_timer_t *) {
+    if (home_mode) {
+        const bool covered = photo_sync_is_open() || settings_open || pairing_open || wifi_setup_open ||
+                             wifi_startup_wait || update_open || reset_open || pet_panel_open() || together_open_now() ||
+                             catch_game_running() || minigame_running() || pairing_unlocking;
+        if (home_view_prologue_active()) {
+            // No fading out in the middle of the gift.
+            last_activity = lv_tick_get();
+            if (screen_asleep && !home_view_star_waiting()) screen_asleep = false;
+        }
+        home_view_set_visible(!screen_asleep && !covered);
+    }
     ui_resting = screen_asleep && !photo_sync_is_open() && !settings_open && !pairing_open &&
                  !wifi_setup_open && !wifi_startup_wait && !reset_open && !update_open && !pet_panel_open();
     if (photo_sync_is_open() || settings_open || pairing_open || wifi_setup_open || wifi_startup_wait ||
@@ -569,6 +586,7 @@ static void animate_pet(lv_timer_t *) {
         set_brightness(awake_brightness());
         if (static_cast<int32_t>(shake_until - now) <= 0 && !guess.active) update_moment(now, idle_ms);
     }
+    if (home_mode) return;
     if (pet_sleeping()) sleep = 1000;
     pet_update(now, sleep);
 }
@@ -581,6 +599,7 @@ static void hatch_egg();
 static void guess_tap(int x);
 static void end_guess(bool counted);
 static void open_together();
+static void wake_now(uint32_t now);
 
 static void bibi_touch(lv_event_t *event) {
     if (update_open) {
@@ -591,8 +610,21 @@ static void bibi_touch(lv_event_t *event) {
         }
         return;
     }
+    if (home_view_prologue_active()) {
+        last_activity = lv_tick_get();
+        if (screen_asleep) wake_now(last_activity);
+        home_view_touch(event);
+        return;
+    }
     if (pairing_open || wifi_setup_open || wifi_startup_wait || photo_pairing_locked()) return;
     const auto code = lv_event_get_code(event);
+    if (home_mode && code == LV_EVENT_GESTURE_UP) {
+        if (!screen_asleep) {
+            gesture_used = true;
+            say("Магазин и игры появятся позже");
+        }
+        return;
+    }
     if (code == LV_EVENT_GESTURE_UP) {
         // Swipe up opens the care screen.
         if (!screen_asleep && pet_alive() && !guess.active) {
@@ -606,6 +638,14 @@ static void bibi_touch(lv_event_t *event) {
         if (!screen_asleep && !guess.active && !pet_panel_open() && tama_state.phase != tama::Phase::dead) {
             gesture_used = true;
             open_together();
+        }
+        return;
+    }
+    if (home_mode && (code == LV_EVENT_GESTURE_LEFT || code == LV_EVENT_GESTURE_RIGHT)) {
+        if (!screen_asleep) {
+            gesture_used = true;
+            last_activity = lv_tick_get();
+            home_view_touch(event);
         }
         return;
     }
@@ -630,7 +670,16 @@ static void bibi_touch(lv_event_t *event) {
     if (screen_asleep) {
         screen_asleep = false;
         update_battery(last_activity);
+        if (home_mode) {
+            home_view_wake();
+            return;  // the touch that wakes the screen does nothing else
+        }
         if (tama_state.phase == tama::Phase::egg) say("Постучи по яйцу");
+    }
+    if (home_mode) {
+        if (code == LV_EVENT_GESTURE_LEFT || code == LV_EVENT_GESTURE_RIGHT) gesture_used = true;
+        if (!gesture_used || code == LV_EVENT_GESTURE_LEFT || code == LV_EVENT_GESTURE_RIGHT) home_view_touch(event);
+        return;
     }
     if (tama_state.phase == tama::Phase::dead) return;  // the memorial screen has its own button
     if (guess.active) {
@@ -1814,6 +1863,10 @@ constexpr uint32_t near_guest_ms = 15 * 60 * 1000;   // the partner's pet drops 
 
 static void greet_partner(bool meeting) {
     near_guest_at = lv_tick_get();
+    if (home_mode) {
+        if (meeting && !screen_asleep && !home_view_prologue_active()) say("Половинка рядом!");
+        return;
+    }
     char text[64];
     if (meeting) std::snprintf(text, sizeof(text), "Половинка рядом!");
     else std::snprintf(text, sizeof(text), "%s рядом", married ? "Половинка" : partner_pet_name(partner_genes));
@@ -1922,6 +1975,13 @@ void bibi_pet_status(const PetStatus &status) {
     partner_genes = status.partner_genes;
     std::snprintf(partner_name, sizeof(partner_name), "%s", status.partner_name);
     if (!status.event || status.event == handled_pet_event) return;
+    if (home_view_prologue_active()) return;  // after the gift prologue
+    if (home_mode && std::strcmp(status.kind, "hand") != 0 && std::strcmp(status.kind, "mood") != 0 &&
+        std::strcmp(status.kind, "wave") != 0) {
+        handled_pet_event = status.event;  // the old pet's visits, gifts and weddings
+        pet_link_seen(status.event);
+        return;
+    }
     const bool ready = !settings_open && !photo_sync_is_open() && !pairing_open && !wifi_setup_open &&
                        !wifi_startup_wait && !reset_open && !update_open && !guess.active && !catch_game_running() &&
                        !proposal_open && !wedding_open;
@@ -1973,7 +2033,8 @@ void bibi_pet_status(const PetStatus &status) {
         force_emotion(PetMood::excited, 2600);
     } else if (std::strcmp(kind, "wave") == 0) {
         char text[64];
-        std::snprintf(text, sizeof(text), "%s скучает по тебе", partner_pet_name(partner_genes));
+        std::snprintf(text, sizeof(text), "%s", home_mode ? "Половинка думает о тебе" : "");
+        if (!home_mode) std::snprintf(text, sizeof(text), "%s скучает по тебе", partner_pet_name(partner_genes));
         call_attention(text);
         force_emotion(PetMood::love, 3000);
     } else if (std::strcmp(kind, "duel") == 0) {
@@ -3036,6 +3097,7 @@ static void sleep_now() {
 static void wake_now(uint32_t now) {
     last_activity = now;
     tracking_touch = false;
+    if (home_mode && screen_asleep) home_view_wake();
     if (screen_asleep || screen_brightness < awake_brightness()) {
         screen_asleep = false;
         waking_up = true;
@@ -3059,6 +3121,20 @@ static void settings_tick(lv_timer_t *) {
         stable = raw;
         toggle = stable;
         release = !stable;
+    }
+    if (home_view_prologue_active()) {
+        // The prepared gift starts only with a new press after a release, so a
+        // key held at power-on or pressed while packing does not spend it.
+        static bool released_once = false;
+        if (release || (!stable && !raw)) released_once = true;
+        if (home_view_star_waiting()) {
+            if (toggle && released_once) {
+                wake_now(now);
+                set_brightness(255);
+                home_view_pwr();
+            }
+        }
+        return;  // PWR does not put the screen to sleep during the prologue
     }
     if (manual_sleep) {
         if (!toggle) return;
@@ -3541,6 +3617,7 @@ void bibi_couple_status(unsigned surprises, int days, int together) {
 }
 
 bool bibi_photo_auto_ready() {
+    if (home_view_prologue_active()) return false;
     return couple_notice && !settings_open && !pet_panel_open() && !guess.active && !wifi_setup_open && !wifi_startup_wait &&
            !pairing_open && !reset_open && !update_open && !photo_sync_is_open() &&
            lv_obj_is_hidden(couple_notice);
@@ -3554,6 +3631,7 @@ void bibi_update_checked(bool newer) {
 }
 
 bool bibi_update_may_start(bool asked) {
+    if (home_view_prologue_active()) return false;
     if (asked && settings_open && !update_open) {
         // Asked from the settings: close them and install right away.
         settings_open = false;
@@ -3592,6 +3670,7 @@ void bibi_update_progress(int percent) {
 }
 
 bool bibi_couple_notify(const char *kind, int together) {
+    if (home_view_prologue_active()) return false;
     if (manual_sleep || !couple_notice_timer || !bibi_photo_auto_ready()) return false;
     const bool dog = std::strcmp(kind, "dog") == 0;
     // "r-<reaction>": the partner reacted to a photo from this keychain's holder.
@@ -3634,7 +3713,13 @@ bool bibi_couple_notify(const char *kind, int together) {
     return true;
 }
 
+static bool pairing_lost_later;
+
 void bibi_pairing_lost() {
+    if (home_view_prologue_active()) {
+        pairing_lost_later = true;
+        return;
+    }
     if (reset_open) close_reset_screen();
     if (wifi_setup_open || wifi_startup_wait) return;  // Activation follows Wi-Fi setup.
     settings_open = false;
@@ -3644,6 +3729,7 @@ void bibi_pairing_lost() {
 }
 
 bool bibi_pairing_code_changed(const char *code) {
+    if (home_view_prologue_active()) return false;
     if (!pairing_qr || wifi_startup_wait || wifi_setup_open) return false;
     if (std::strcmp(shown_pairing_code, code) == 0) return true;
     std::memcpy(shown_pairing_code, code, sizeof(shown_pairing_code));
@@ -3659,10 +3745,21 @@ bool bibi_pairing_code_changed(const char *code) {
 }
 
 bool bibi_pairing_confirmed(void) {
+    if (home_view_prologue_active()) return false;
     if (!pairing_success_panel || wifi_startup_wait || wifi_setup_open) return false;
     close_wifi_setup();
     pairing_unlocking = true;
     lv_obj_set_hidden(pairing_panel, true);
+    if (home_mode) {
+        // The heroes come home: one short scene, then the flat.
+        set_brightness(255);
+        home_view_welcome_home([] {
+            pairing_unlocking = false;
+            close_pairing_screen();
+            home_view_wake();
+        });
+        return true;
+    }
     lv_obj_set_hidden(pairing_success_panel, false);
     lv_obj_move_foreground(pairing_success_panel);
     set_brightness(255);
@@ -3677,6 +3774,59 @@ bool bibi_pairing_confirmed(void) {
     return true;
 }
 
+static void after_prologue(bool skipped);
+static void start_setup_steps();
+
+static bool home_local_time(int64_t &seconds, int &ms) {
+    timeval tv;
+    gettimeofday(&tv, nullptr);
+    if (tv.tv_sec < 1700000000) return false;
+    tm local;
+    const time_t now = tv.tv_sec;
+    localtime_r(&now, &local);
+    // Days from the civil date (Howard Hinnant's algorithm), in local time.
+    int y = local.tm_year + 1900;
+    const unsigned m = static_cast<unsigned>(local.tm_mon + 1), d = static_cast<unsigned>(local.tm_mday);
+    y -= m <= 2;
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const int64_t days = static_cast<int64_t>(era) * 146097 + static_cast<int64_t>(doe) - 719468;
+    seconds = days * 86400 + local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec;
+    ms = static_cast<int>(tv.tv_usec / 1000);
+    return true;
+}
+
+static void after_prologue(bool) {
+    last_activity = lv_tick_get();
+    start_awake_cycle(last_activity);
+    if (pairing_lost_later) {
+        pairing_lost_later = false;
+        bibi_pairing_lost();
+        return;
+    }
+    start_setup_steps();
+    home_view_wake();
+}
+
+// Wi-Fi first (only if nothing is saved), then the QR for the account.
+static void start_setup_steps() {
+    if (!bibi_wifi_has_profiles()) {
+        open_wifi_setup();
+    } else if (photo_pairing_locked()) {
+        wifi_startup_wait = true;
+        wifi_startup_time = lv_tick_get();
+        ui::set_steps(ui::wifi_steps, 1, 2);
+        lv_label_set_text(wifi_setup_title, "Wi-Fi");
+        lv_label_set_text(wifi_setup_instruction, "Подключаемся к Wi-Fi…");
+        lv_label_set_text(wifi_setup_footer, "PWR — выбрать другую сеть");
+        lv_obj_set_hidden(wifi_setup_qr_card, true);
+        lv_obj_set_hidden(wifi_setup_panel, false);
+        lv_obj_move_foreground(wifi_setup_panel);
+    }
+}
+
 void user_ui_init(void) {
     lv_obj_t *screen = lv_screen_active();
 #if LV_USE_PERF_MONITOR
@@ -3689,6 +3839,25 @@ void user_ui_init(void) {
 
     pet_init(screen);
     room::init(screen);
+    if (home_mode) {
+        pet_set_visible(false);
+        HomeHooks hooks;
+        hooks.local_time = home_local_time;
+        hooks.heart = [] { send_wave(false); };
+        hooks.prologue_done = after_prologue;
+        hooks.needs_wifi = [] { return !bibi_wifi_has_profiles(); };
+        uint8_t said = 0;
+        load_blob("pillow", &said, sizeof(said));
+        hooks.pillow_said = said != 0;
+        hooks.pillow_seen = [] {
+            uint8_t one = 1;
+            save_blob("pillow", &one, sizeof(one));
+        };
+        home_view_init(screen, hooks);
+        gift_init();
+        gift_set_reporters(home_view_plan_text, home_view_perf_text);
+        lv_timer_create([](lv_timer_t *) { home_view_service(); }, 200, nullptr);
+    }
     ui::build_home(screen);
     couple_notice_timer = lv_timer_create([](lv_timer_t *timer) {
         ui::hide_notice();
@@ -3740,26 +3909,25 @@ void user_ui_init(void) {
     update_battery(last_activity);
     lv_timer_create(animate_pet, 25, nullptr);
     lv_timer_create(bmi160_tick, 40, nullptr);
-    lv_timer_create(tama_tick, 1000, nullptr);
-    lv_timer_create(guess_tick, 100, nullptr);
-    lv_timer_create(guest_tick, 40, nullptr);
-    lv_timer_create(environment_tick, 1000, nullptr);
-    tama_refresh();
-    if (tama_state.phase == tama::Phase::egg) say("Постучи по яйцу");
+    if (!home_mode) {
+        lv_timer_create(tama_tick, 1000, nullptr);
+        lv_timer_create(guess_tick, 100, nullptr);
+        lv_timer_create(guest_tick, 40, nullptr);
+        lv_timer_create(environment_tick, 1000, nullptr);
+        tama_refresh();
+        if (tama_state.phase == tama::Phase::egg) say("Постучи по яйцу");
+    }
     lv_timer_t *memory_timer = lv_timer_create(log_memory, 1800, nullptr);
     lv_timer_set_repeat_count(memory_timer, 1);
     photo_sync_ui_init();
-    if (!bibi_wifi_has_profiles()) {
-        open_wifi_setup();
-    } else if (photo_pairing_locked()) {
-        wifi_startup_wait = true;
-        wifi_startup_time = lv_tick_get();
-        ui::set_steps(ui::wifi_steps, 1, 2);
-        lv_label_set_text(wifi_setup_title, "Wi-Fi");
-        lv_label_set_text(wifi_setup_instruction, "Подключаемся к Wi-Fi…");
-        lv_label_set_text(wifi_setup_footer, "PWR — выбрать другую сеть");
-        lv_obj_set_hidden(wifi_setup_qr_card, true);
-        lv_obj_set_hidden(wifi_setup_panel, false);
-        lv_obj_move_foreground(wifi_setup_panel);
+    const GiftState gift = home_mode ? gift_state() : GiftState::normal;
+    if (gift == GiftState::armed) {
+        home_view_show_star();               // waits for the recipient
+    } else if (gift_in_progress()) {
+        // Interrupted: continue from the chapter it reached.
+        home_view_start_prologue(false, static_cast<uint8_t>(gift) - static_cast<uint8_t>(GiftState::greeting) + 1);
+    } else {
+        start_setup_steps();
+        if (home_mode) home_view_wake();
     }
 }
