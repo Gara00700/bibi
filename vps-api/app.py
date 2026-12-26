@@ -14,6 +14,8 @@ from datetime import date as Date, datetime
 from zoneinfo import ZoneInfo
 from accounts import Accounts, COOKIE_NAME, SESSION_TTL
 import couple
+import drawing
+import pets
 
 
 # The first BIBI was built with one shared key. It keeps working until it is
@@ -41,6 +43,7 @@ DEVICE_SEEN = {}
 ONLINE_WINDOW = 45
 DEVICE_PATH = re.compile(r"/api/devices/([^/]+)/(.+)")
 VERSION = re.compile(r"[1-9][0-9]{0,19}")
+SMALL = re.compile(r"0|[1-9][0-9]{0,9}")
 THUMB_SIDE = 116  # every 4th pixel of the 466 px photo
 THUMBS = {}       # version -> RGB565 bytes, a small cache for the album grid
 
@@ -278,6 +281,9 @@ class Handler(BaseHTTPRequestHandler):
                     "care": couple.care_summary(db, info["id"], day), "dates": couple.dates(db, info["id"]),
                     "togetherSince": info["together_since"],
                     "togetherDays": couple.together_days(info["together_since"], day)})
+        elif path == "pets":
+            with ACCOUNTS.connect() as db:
+                self.json_response(200, pets.web_summary(db, info["id"], user["id"], today(), info["partner"]))
         elif path.startswith(("photo/", "thumb/")):
             kind, _, version = path.partition("/")
             if not self.photo_visible(info["id"], version):
@@ -324,6 +330,21 @@ class Handler(BaseHTTPRequestHandler):
         if action == "album":
             with ALBUM_LOCK:
                 self.device_album(code, couple_id, holder)
+        elif action == "pet/family":
+            query = urlparse(self.path).query
+            after = query.removeprefix("after=") if query.startswith("after=") else "0"
+            if not SMALL.fullmatch(after):
+                self.error(400, "invalid_after")
+                return
+            with ALBUM_LOCK, ACCOUNTS.connect() as db:
+                lines = pets.family_lines(db, couple_id, int(after))
+            if lines is None:
+                self.error(404, "no_family")
+            else:
+                self.text(lines)
+        elif action == "pet/near":
+            with ACCOUNTS.connect() as db:
+                self.text(pets.near(db, couple_id, code, today()))
         elif action == "photo" or action.startswith("photo/"):
             with ALBUM_LOCK:
                 version = action.removeprefix("photo").removeprefix("/")
@@ -343,7 +364,7 @@ class Handler(BaseHTTPRequestHandler):
         DEVICE_SEEN[code] = (time.monotonic(),
                              int(build) if build.isascii() and build.isdecimal() and len(build) <= 9 else None)
         query = urlparse(self.path).query
-        display = int(query[8:]) if re.fullmatch(r"display=[1-4]", query) else 0
+        display = int(query[8:]) if re.fullmatch(r"display=[1-5]", query) else 0
         album = couple_album(couple_id)
         available = {str(version) for version in album}
         present = {str(version) for version in album_versions()}
@@ -362,6 +383,9 @@ class Handler(BaseHTTPRequestHandler):
             lines.insert(0, f"PAIR {count} {days} {event}\n")
             if display >= 4:
                 lines.insert(0, f"TOGETHER {together}\n")
+            if display >= 5:
+                with ACCOUNTS.connect() as db:
+                    lines.insert(0, pets.status_line(db, couple_id, code))
         self.text("".join(lines))
 
     def device_post(self, code, action):
@@ -392,6 +416,10 @@ class Handler(BaseHTTPRequestHandler):
                     owner = db.execute("SELECT owner FROM couples WHERE id=?", (couple_id,)).fetchone()[0]
                     couple.react(db, couple_id, version, holder if holder is not None else owner, reaction)
                 self.text("SENT\n")
+            elif kind == "pet" and value == "drawing":
+                self.drawing(couple_id, holder)
+            elif kind == "pet":
+                self.pet_post(code, couple_id, value.split("/"))
             elif kind in ("delivered", "seen"):
                 if not VERSION.fullmatch(value):
                     self.error(400, "invalid_ack")
@@ -404,6 +432,100 @@ class Handler(BaseHTTPRequestHandler):
                 self.text("OK\n")
             else:
                 self.error(404, "not_found")
+
+    def drawing(self, couple_id, holder):
+        """A drawing from the keychain: its strokes become a photo for the partner."""
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            length = -1
+        if not 0 < length <= drawing.MOST_BYTES:
+            self.error(400, "invalid_drawing")
+            return
+        strokes = drawing.parse(self.rfile.read(length))
+        if strokes is None:
+            self.error(400, "invalid_drawing")
+            return
+        with ACCOUNTS.connect() as db:
+            sender = holder if holder is not None else db.execute(
+                "SELECT owner FROM couples WHERE id=?", (couple_id,)).fetchone()[0]
+        try:
+            save_photo(drawing.render(strokes), couple_id, sender)
+        except (OSError, sqlite3.Error) as error:
+            self.log_error("Could not store a drawing (%s)", type(error).__name__)
+            self.error(503, "storage_error")
+            return
+        self.text("OK\n")
+
+    def pet_post(self, code, couple_id, parts):
+        """pet/me/<phase>/<stage>/<form>/<generation>[/<genes>[/<hex name>]], pet/visit/<genes>,
+        pet/propose/<genes>[/<mother>/<father>], pet/answer/yes/<genes>[/<mother>/<father>], pet/answer/no, pet/act/<care>/<time>,
+        pet/seen/<event>, pet/name/<hex name> (the shared pet), pet/duel/join|leave, pet/duel/score|done/<n>,
+        pet/near/meet."""
+        name, args = parts[0], parts[1:]
+        text = None
+        if name in ("me", "name") and args and not SMALL.fullmatch(args[-1]) and (name == "name" or len(args) == 6):
+            text = pets.decode_name(args[-1])
+            args = args[:-1]
+            if text is None:
+                self.error(400, "invalid_name")
+                return
+        if not all(SMALL.fullmatch(arg) for arg in args if not (name in ("answer", "duel", "near") and arg == args[0])):
+            self.error(400, "invalid_pet")
+            return
+        numbers = [int(arg) for arg in args if arg.isdecimal()]
+        form_ok = lambda form: 0 <= form < pets.FORMS
+        genes_ok = lambda genes: 0 <= genes < pets.GENES_LIMIT
+        reply = None
+        with ACCOUNTS.connect() as db:
+            if (name == "me" and len(args) in (4, 5) and numbers[0] <= 2 and numbers[1] <= 4 and form_ok(numbers[2])
+                    and (len(args) == 4 or genes_ok(numbers[4]))):
+                pets.report(db, code, *numbers, **({"name": text} if text is not None else {}))
+                reply = "OK\n"
+            elif name == "name" and not args and text is not None:
+                reply = "OK\n" if pets.rename_family(db, couple_id, text) else None
+                if reply is None:
+                    self.error(409, "no_family")
+                    return
+            elif name == "visit" and len(args) == 1 and genes_ok(numbers[0]):
+                reply = pets.visit(db, couple_id, code, numbers[0])
+            elif name == "propose" and len(args) in (1, 3) and all(map(genes_ok, numbers)):
+                reply = pets.propose(db, couple_id, code, numbers[0], tuple(numbers[1:]) or (0, 0))
+            elif name == "answer" and args == ["no"]:
+                reply = pets.answer(db, couple_id, code, False, 0)
+            elif name == "answer" and len(args) in (2, 4) and args[0] == "yes" and all(map(genes_ok, numbers)):
+                reply = pets.answer(db, couple_id, code, True, numbers[0], tuple(numbers[1:]) or (0, 0))
+            elif name == "act" and len(args) == 2 and numbers[0] < pets.CARE_KINDS:
+                reply = pets.act(db, couple_id, code, numbers[0], numbers[1])
+                if reply is None:
+                    self.error(409, "no_family")
+                    return
+            elif name == "gift" and len(args) == 1 and numbers[0] < pets.GIFT_KINDS:
+                reply = pets.gift(db, couple_id, code, numbers[0])
+            elif name == "near" and args == ["meet"]:
+                reply = pets.meet(db, couple_id, code)
+            elif name == "wave" and not args:
+                reply = pets.wave(db, couple_id, code)
+            elif name == "duel" and args == ["join"]:
+                reply = pets.duel_join(db, couple_id, code)
+            elif name == "duel" and args == ["leave"]:
+                reply = pets.duel_leave(db, couple_id, code)
+            elif (name == "duel" and len(args) == 2 and args[0] in ("score", "done") and SMALL.fullmatch(args[1])
+                  and int(args[1]) <= 999):
+                reply = pets.duel_score(db, couple_id, code, int(args[1]), args[0] == "done")
+            elif name == "mood" and len(args) == 1 and numbers[0] <= pets.MOODS:
+                reply = pets.mood(db, couple_id, code, numbers[0])
+            elif name == "hand" and args in (["0"], ["1"]):
+                reply = pets.hand(db, couple_id, code, args == ["1"])
+            elif name == "score" and len(args) == 1 and numbers[0] <= 999:
+                reply = pets.score(db, couple_id, code, numbers[0], today())
+            elif name == "seen" and len(args) == 1:
+                pets.seen(db, code, numbers[0])
+                reply = "OK\n"
+        if reply is None:
+            self.error(400, "invalid_pet")
+        else:
+            self.text(reply)
 
     def firmware(self, binary):
         release = firmware_release()
@@ -517,6 +639,30 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response(200, {"ok": True, "photoDisplaySeconds": seconds})
             elif path == "together":
                 self.together(user, info, data)
+            elif path == "pets/wave":
+                with ACCOUNTS.connect() as db:
+                    refused = pets.web_wave(db, info["id"], user["id"])
+                if refused is None:
+                    self.json_response(200, {"ok": True})
+                elif refused == "no_partner":
+                    self.error(400, "no_partner")
+                else:
+                    self.json_response(200, {"ok": False, "wait": refused})
+            elif path == "pets/mood":
+                value = data.get("mood")
+                if type(value) is not int or not 0 <= value <= pets.MOODS:
+                    self.error(400, "invalid_mood")
+                    return
+                with ACCOUNTS.connect() as db:
+                    refused = pets.web_mood(db, info["id"], user["id"], value)
+                self.json_response(200, {"ok": True, "delivered": refused is None})
+            elif path == "pets/gift":
+                with ACCOUNTS.connect() as db:
+                    refused = pets.web_gift(db, info["id"], user["id"], today())
+                if refused == "no_partner":
+                    self.error(400, "no_partner")
+                else:
+                    self.json_response(200, {"ok": refused is None})
             elif path.startswith("devices/"):
                 code = path.removeprefix("devices/")
                 if data.get("remove") is True:

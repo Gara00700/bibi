@@ -1,0 +1,87 @@
+# Builds and checks every change; after a merge into main it also updates the
+# server and publishes the firmware, and the keychains update themselves.
+#
+# The release step runs only when the repository variable BIBI_DEPLOY_HOST is
+# set. It also needs the variable BIBI_DEPLOY_USER and the secrets
+# BIBI_DEPLOY_SSH_KEY (a private key of that user) and BIBI_DEPLOY_KNOWN_HOSTS
+# (the server's line from `ssh-keyscan`). On the server, vps-api/bibi-deploy.sh
+# is installed as /usr/local/sbin/bibi-deploy and that user may run it with
+# sudo; see README, "Автоматический выпуск".
+name: Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-${{ hashFiles('firmware/platformio.ini', 'firmware/dependencies.lock') }}
+      - name: Tools
+        run: pip install platformio ziglang
+      - name: Server tests
+        run: python -m unittest discover -s vps-api -p 'test_*.py'
+      - name: Web app syntax
+        run: node --check web/dist/app.js && node --check web/dist/pet.js
+      - name: Firmware
+        run: pio run -d firmware -e bibi
+      - name: Pet rules tests
+        run: python firmware/tools/tama/run_tests.py
+      - name: Build number
+        run: |
+          build=$(sed -n 's/^#define BIBI_FIRMWARE_BUILD \([0-9]*\).*/\1/p' firmware/components/user_app/bibi_server.h)
+          test -n "$build"
+          echo "$build" > build.txt
+          cp firmware/.pio/build/bibi/firmware.bin firmware.bin
+          echo "Firmware build $build"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: |
+            firmware.bin
+            build.txt
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.BIBI_DEPLOY_HOST != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+      - name: Bundle
+        run: |
+          mkdir -p bundle/vps-api bundle/web
+          cp vps-api/*.py bundle/vps-api/
+          rm bundle/vps-api/test_*.py
+          cp -r web/dist bundle/web/dist
+          cp firmware.bin build.txt bundle/
+          tar -czf bundle.tgz -C bundle .
+      - name: Send to the server
+        env:
+          KEY: ${{ secrets.BIBI_DEPLOY_SSH_KEY }}
+          KNOWN: ${{ secrets.BIBI_DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ vars.BIBI_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.BIBI_DEPLOY_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+          name="bibi-release-${GITHUB_SHA::12}.tgz"
+          scp -i ~/.ssh/deploy bundle.tgz "$DEPLOY_USER@$HOST:/tmp/$name"
+          ssh -i ~/.ssh/deploy "$DEPLOY_USER@$HOST" "sudo /usr/local/sbin/bibi-deploy /tmp/$name"

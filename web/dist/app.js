@@ -135,6 +135,7 @@ function refresh(name = $('.screen.active')?.dataset.screen) {
   if (name === 'home' || name === 'dates') { loadTogether(); loadMoments(); }
   if (name === 'album') loadMoments();
   if (name === 'devices') loadDevices();
+  if (name === 'home' || name === 'pets') loadPets();
 }
 
 function openSheet(sheet) { sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); }
@@ -170,9 +171,9 @@ async function loadTogether() {
     $('#nextDate').textContent = '';
   }
   const care = togetherData.care;
-  $('#careLine').textContent = care.people >= 2 ? 'Сегодня вы оба позаботились о псе. Он счастлив!'
-    : care.people === 1 ? 'Сегодня о псе позаботился один из вас. Ждём второго!'
-    : 'Пёс ждёт, что о нём сегодня позаботятся.';
+  $('#careLine').textContent = care.people >= 2 ? 'Сегодня вы оба позаботились о питомце. Он счастлив!'
+    : care.people === 1 ? 'Сегодня о питомце позаботился один из вас. Ждём второго!'
+    : 'Питомец ждёт, что о нём сегодня позаботятся.';
   renderDates();
 }
 
@@ -203,6 +204,306 @@ $$('[data-care], #thinkingOfYou').forEach(button => button.addEventListener('cli
     button.disabled = false;
   }
 }));
+
+// ------------------------------------------------------------------- pets
+
+let petsKey = '';
+async function loadPets() {
+  let data;
+  try {
+    data = await request('couple/pets');
+  } catch (_) {
+    $('#petsStatus').textContent = 'Не удалось загрузить питомцев.';
+    return;
+  }
+  const key = JSON.stringify(data);
+  if (key === petsKey) return;
+  petsKey = key;
+  const partner = state.partnerName;
+  // A married couple raises one shared pet: both keychains report the same one.
+  const pets = data.family ? data.pets.filter((pet, i) => i === 0 || pet.genes !== data.pets[0].genes) : data.pets;
+  $('#petsStatus').textContent = pets.length ? '' : 'Питомцы появятся, когда на брелоке вылупится первое яйцо.';
+  $('#petsList').replaceChildren(...pets.map(pet => petCard(pet, data.family, partner)));
+  drawHomePet(data.pets.find(pet => pet.who === 'me') || (data.family && data.pets[0]));
+
+  const family = data.family;
+  $('#familyCard').hidden = !family;
+  $('#loveCard').hidden = !!family;
+  if (family) {
+    BibiPet.draw($('#treeMother'), { genes: family.mother.genes, stage: 3 }, { zoom: 0.62 });
+    BibiPet.draw($('#treeFather'), { genes: family.father.genes, stage: 3 }, { zoom: 0.62 });
+    // Grandparents, when the parents were shared pets themselves.
+    const grand = family.grandparents || [];
+    $('#treeGrand').hidden = !grand.some(genes => genes > 0 && BibiPet.valid(genes));
+    document.querySelectorAll('#treeGrand canvas').forEach((canvas, i) => {
+      const genes = grand[i];
+      const known = genes > 0 && BibiPet.valid(genes);
+      canvas.classList.toggle('empty', !known);
+      if (known) BibiPet.draw(canvas, { genes, stage: 3 }, { zoom: 0.3, margin: 4 });
+      else canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+    });
+    $('#treeMotherName').textContent = family.mother.name || 'Мама';
+    $('#treeFatherName').textContent = family.father.name || 'Папа';
+    const since = new Date(family.started * 1000).toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' });
+    $('#familyMeta').textContent = `Поколение ${family.generation} · свадьба ${since}`;
+    const history = data.history || [];
+    $('#familyHistory').hidden = !history.length;
+    $('#historyList').replaceChildren(...history.map(past => {
+      const item = document.createElement('li');
+      const parents = [past.mother, past.father].map(parent => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 104;
+        canvas.height = 88;
+        BibiPet.draw(canvas, { genes: parent.genes, stage: 3 }, { zoom: 0.3, margin: 2 });
+        return canvas;
+      });
+      const text = document.createElement('span');
+      text.textContent = `${past.mother.name || 'Мама'} и ${past.father.name || 'Папа'}`;
+      const meta = document.createElement('small');
+      meta.textContent = `Поколение ${past.generation}` + (past.name ? ` · малыш ${past.name}` : '');
+      text.append(meta);
+      item.append(parents[0], parents[1], text);
+      return item;
+    }));
+  } else {
+    $('#loveHearts').replaceChildren(...Array.from({ length: data.loveFull }, (_, i) => {
+      const heart = document.createElement('span');
+      heart.textContent = '♥';
+      heart.classList.toggle('on', i < data.love);
+      return heart;
+    }));
+    $('#loveText').textContent = data.love >= data.loveFull
+      ? 'Сердце полное! Взрослые питомцы могут пожениться — нужно кольцо из магазина на брелоке.'
+      : 'Ходите в гости с брелоков: каждый визит добавляет сердечко. Не чаще раза в три часа.';
+  }
+  renderMoods(data.moods);
+  const team = data.team;
+  $('#teamMe').textContent = team.me >= 0 ? team.me : '—';
+  $('#teamPartner').textContent = team.partner >= 0 ? team.partner : '—';
+  $('#teamPartnerLabel').textContent = partner || 'вторая половинка';
+  $('#teamText').textContent = team.bonus ? 'Командный бонус получен: +10 монет на оба брелока!'
+    : 'Если вы оба сыграете в «Ловлю» сегодня, питомцы получат командный бонус.';
+}
+
+function petCard(pet, family, partner) {
+  const card = document.createElement('article');
+  card.className = 'pet-card';
+  const about = BibiPet.describe(pet.genes);
+  const head = document.createElement('div');
+  head.className = 'pet-head';
+  const title = document.createElement('div');
+  const name = document.createElement('h2');
+  name.textContent = pet.name || (about ? about.species : 'Питомец');
+  const whose = document.createElement('small');
+  whose.textContent = family ? 'Общий питомец' : pet.who === 'me' ? 'Твой питомец' :
+    pet.who === 'partner' ? (partner ? `Питомец · ${partner}` : 'Питомец второй половинки') : 'Питомец';
+  title.append(name, whose);
+  head.append(title);
+
+  if (pet.phase === 0 || !about) {
+    const egg = document.createElement('div');
+    egg.className = 'portrait egg';
+    egg.textContent = '🥚';
+    card.append(egg, head);
+    const note = document.createElement('p');
+    note.className = 'muted small';
+    note.textContent = 'Ещё в яйце. Постучи по нему на брелоке!';
+    card.append(note);
+    return card;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.className = 'portrait';
+  canvas.width = canvas.height = 440;
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', `${about.breed}, ${about.color.toLowerCase()}`);
+  BibiPet.draw(canvas, pet, { zoom: 1.2, margin: 70 });
+  const rarity = document.createElement('span');
+  rarity.className = 'rarity r' + about.rarityLevel;
+  rarity.textContent = about.rarity;
+  head.append(rarity);
+  card.append(canvas, head);
+
+  const facts = document.createElement('dl');
+  facts.className = 'facts';
+  const row = (label, value, color) => {
+    if (!value) return;
+    const dt = document.createElement('dt');
+    dt.textContent = label;
+    const dd = document.createElement('dd');
+    if (color !== undefined) {
+      const swatch = document.createElement('i');
+      swatch.className = 'swatch';
+      swatch.style.background = '#' + color.toString(16).padStart(6, '0');
+      dd.append(swatch);
+    }
+    dd.append(value);
+    facts.append(dt, dd);
+  };
+  const stage = pet.phase === 2 ? 'Улетел на радугу' : pet.stage >= 3 ? BibiPet.formName(pet.form) : BibiPet.stageName(pet.stage);
+  row('Порода', about.breed === about.species ? about.species : `${about.breed} · ${about.species.toLowerCase()}`);
+  row('Окрас', about.color, about.colorRgb);
+  row('Узор', about.marking ? `${about.pattern}, ${about.marking.toLowerCase()}` : about.pattern);
+  row('Глаза', about.eyes);
+  row('Шерсть', about.coat);
+  row('Звание', stage);
+  row('Поколение', String(pet.generation));
+  card.append(facts);
+  return card;
+}
+
+// The home screen shows your own pet once the keychain has reported it.
+function drawHomePet(pet) {
+  const canvas = $('#petCanvas');
+  const alive = pet && pet.phase === 1 && BibiPet.valid(pet.genes);
+  canvas.hidden = !alive;
+  $('#petImage').hidden = !!alive;
+  if (alive) BibiPet.draw(canvas, pet, { zoom: 0.85, margin: 64 });
+}
+
+$('#petWave').addEventListener('click', async () => {
+  const button = $('#petWave');
+  button.disabled = true;
+  try {
+    const result = await request('couple/pets/wave', {});
+    if (result.ok) {
+      pet('love');
+      toast(state.partnerName ? `Питомец · ${state.partnerName} узнает, что ты скучаешь` : 'Отправлено. Питомец помашет лапой');
+    } else {
+      toast(`Чуть позже: через ${Math.ceil(result.wait / 60)} мин.`);
+    }
+  } catch (error) {
+    toast(error.message === 'no_partner' ? 'Сначала нужен брелок второй половинки' : 'Не получилось. Попробуй ещё раз.');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#petGift').addEventListener('click', async () => {
+  const button = $('#petGift');
+  button.disabled = true;
+  try {
+    const result = await request('couple/pets/gift', {});
+    if (result.ok) {
+      pet('happy');
+      toast('Мороженое летит на брелок второй половинки');
+    } else {
+      toast('Сегодня угощение уже было. Завтра можно снова');
+    }
+  } catch (error) {
+    toast(error.message === 'no_partner' ? 'Сначала нужен брелок второй половинки' : 'Не получилось. Попробуй ещё раз.');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// ------------------------------------------------------------------ moods
+
+// together.cpp on the keychain: mood_word(), in this order, 1..8.
+const MOODS = [['Радуюсь', '😊'], ['Люблю', '😍'], ['Скучаю', '🥺'], ['Нет сил', '😴'],
+  ['Грущу', '😢'], ['Злюсь', '😠'], ['Много дел', '💼'], ['Болею', '🤒']];
+const moodText = mood => mood ? `${MOODS[mood.mood - 1][1]} ${MOODS[mood.mood - 1][0]}` : '—';
+
+function renderMoods(moods) {
+  $('#moodMine').textContent = moodText(moods?.me);
+  $('#moodPartner').textContent = moodText(moods?.partner);
+  $('#moodPartnerLabel').textContent = state.partnerName || 'вторая половинка';
+  $('#moodChoice').replaceChildren(...MOODS.map(([word, emoji], i) => {
+    const button = document.createElement('button');
+    const face = document.createElement('span');
+    face.textContent = emoji;
+    button.append(face, word);
+    button.classList.toggle('chosen', moods?.me?.mood === i + 1);
+    button.addEventListener('click', async () => {
+      try {
+        const result = await request('couple/pets/mood', { mood: i + 1 });
+        toast(result.delivered ? `Половинка узнает: «${word}»` : 'Сохранили. Брелока половинки пока нет');
+        petsKey = '';
+        loadPets();
+      } catch (_) {
+        toast('Не получилось. Попробуй ещё раз.');
+      }
+    });
+    return button;
+  }));
+}
+
+// ---------------------------------------------------------------- drawing
+
+// The keychain's palette (together.cpp), so a drawing looks the same on both.
+const DRAW_COLORS = ['#FFF4EA', '#FF8A5B', '#FF5E87', '#FFD95A', '#7DDBA3', '#8FB8FF'];
+const drawSheet = $('#drawSheet');
+const drawCanvas = $('#drawCanvas');
+const drawContext = drawCanvas.getContext('2d');
+let drawColor = DRAW_COLORS[1], drawLast = null, drawDirty = false;
+
+function clearDrawing() {
+  drawContext.fillStyle = '#000';
+  drawContext.fillRect(0, 0, SIDE, SIDE);
+  drawDirty = false;
+}
+
+function drawPoint(event) {
+  const box = drawCanvas.getBoundingClientRect();
+  return [(event.clientX - box.left) * SIDE / box.width, (event.clientY - box.top) * SIDE / box.height];
+}
+
+function drawTo(point) {
+  drawContext.strokeStyle = drawColor;
+  drawContext.lineWidth = 8;
+  drawContext.lineCap = drawContext.lineJoin = 'round';
+  drawContext.beginPath();
+  drawContext.moveTo(...(drawLast || point));
+  drawContext.lineTo(point[0] + (drawLast ? 0 : 0.1), point[1]);
+  drawContext.stroke();
+  drawLast = point;
+  drawDirty = true;
+}
+
+drawCanvas.addEventListener('pointerdown', event => {
+  drawCanvas.setPointerCapture(event.pointerId);
+  drawLast = null;
+  drawTo(drawPoint(event));
+});
+drawCanvas.addEventListener('pointermove', event => { if (drawLast) drawTo(drawPoint(event)); });
+['pointerup', 'pointercancel'].forEach(name => drawCanvas.addEventListener(name, () => { drawLast = null; }));
+
+$('#drawPalette').replaceChildren(...DRAW_COLORS.map(color => {
+  const button = document.createElement('button');
+  button.style.background = color;
+  button.setAttribute('aria-label', 'Цвет');
+  button.classList.toggle('chosen', color === drawColor);
+  button.addEventListener('click', () => {
+    drawColor = color;
+    $$('#drawPalette button').forEach(other => other.classList.toggle('chosen', other === button));
+  });
+  return button;
+}));
+
+$('#openDrawing').addEventListener('click', () => { clearDrawing(); openSheet(drawSheet); });
+$('#drawClear').addEventListener('click', clearDrawing);
+$('#drawSend').addEventListener('click', async () => {
+  if (!drawDirty) {
+    toast('Сначала нарисуй что-нибудь');
+    return;
+  }
+  const button = $('#drawSend');
+  button.disabled = true;
+  try {
+    // The same path as a photo: the drawing arrives on the partner's keychain.
+    const response = await fetch('/app-api/couple/photo', {
+      method: 'POST', headers: { 'content-type': 'application/x-bibi-rgb565' },
+      body: await photoToRgb565(drawCanvas.toDataURL('image/png')),
+    });
+    if (!response.ok) throw new Error(String(response.status));
+    closeSheet(drawSheet);
+    toast('Рисунок летит на брелок');
+    setScreen('album');
+  } catch (_) {
+    toast('Не удалось отправить рисунок');
+  } finally {
+    button.disabled = false;
+  }
+});
 
 // ------------------------------------------------------------------ album
 
@@ -647,7 +948,14 @@ $('#wifiForm').addEventListener('submit', async event => {
     try {
       await ble.ssid.writeValueWithResponse(encoder.encode(ssid));
       await ble.password.writeValueWithResponse(encoder.encode($('#wifiPassword').value));
-      await ble.command.writeValueWithResponse(Uint8Array.of(1));
+      // 1: the keychain decides, 2: the phone's hotspot, 3: home. Builds before 16 know only 1.
+      const kind = Number($('#wifiKind').value) || 1;
+      try {
+        await ble.command.writeValueWithResponse(Uint8Array.of(kind));
+      } catch (error) {
+        if (kind === 1) throw error;
+        await ble.command.writeValueWithResponse(Uint8Array.of(1));
+      }
     } catch (_) {
       bleState('Брелок не принял сеть', 'Открой на брелоке PWR → Wi‑Fi', true);
       return;
@@ -691,6 +999,9 @@ function showStep(step) {
   app.inert = true;
   registration.classList.add('open');
   registration.setAttribute('aria-hidden', 'false');
+  registration.classList.toggle('landing', step === 'welcome');
+  if (registration.dataset.step && registration.dataset.step !== step) registration.scrollTop = 0;
+  registration.dataset.step = step;
   $$('.step').forEach(item => item.classList.toggle('active', item.dataset.registerStep === step));
 }
 
@@ -774,6 +1085,8 @@ async function joinInvite() {
 }
 
 $('#startRegistration').addEventListener('click', () => showAccount('register'));
+$('[data-create-account]').addEventListener('click', () => showAccount('register'));
+$('[data-login-link]').addEventListener('click', event => { event.preventDefault(); showAccount('login'); });
 $('#existingAccount').addEventListener('click', () => showAccount('login'));
 $('#switchAccountMode').addEventListener('click', () => showAccount(accountMode === 'register' ? 'login' : 'register'));
 $('#accountBack').addEventListener('click', () => showStep('welcome'));

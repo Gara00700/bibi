@@ -1,8 +1,8 @@
 idf_component_register(
-  SRCS "user_app.cpp" "speaker_test.cpp" "photo_sync.cpp" "photo_reactions.cpp" "bibi_wifi.cpp" "pet.cpp" "pet_art.c" "reaction_art.c" "haptics.cpp"
+  SRCS "user_app.cpp" "photo_sync.cpp" "photo_reactions.cpp" "bibi_wifi.cpp" "pet.cpp" "tama.cpp" "genes.cpp" "album.cpp" "shop.cpp" "family.cpp" "pet_link.cpp" "icons.cpp" "room.cpp" "catch_game.cpp" "minigames.cpp" "together.cpp" "power_fx.cpp" "update_fx.cpp" "near.cpp" "goals.cpp" "pet_art.c" "reaction_art.c" "haptics.cpp"
        "bibi_server.cpp" "bibi_ota.cpp" "ui.cpp"
        "bibi_font_16.c" "bibi_font_20.c" "bibi_font_26.c"
-  PRIV_REQUIRES main lvgl_port_bsp i2c_bsp driver esp_codec_dev esp_driver_i2s
+  PRIV_REQUIRES main lvgl_port_bsp i2c_bsp driver esp_driver_usb_serial_jtag
   REQUIRES lcd_touch_bsp esp_driver_gpio esp_driver_ledc esp_timer esp_adc nvs_flash esp_wifi esp_event esp_netif esp_http_client esp_http_server esp_https_ota app_update esp_hw_support mbedtls bt
   INCLUDE_DIRS "./")
 

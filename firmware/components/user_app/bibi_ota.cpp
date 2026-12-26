@@ -20,13 +20,14 @@ namespace {
 constexpr char tag[] = "BIBI_OTA";
 constexpr int64_t second_us = 1000 * 1000;
 constexpr int64_t first_check_us = 40 * second_us;
-constexpr int64_t check_interval_us = 6 * 3600 * second_us;
+constexpr int64_t check_interval_us = 2 * 3600 * second_us;
 constexpr int64_t retry_interval_us = 30 * 60 * second_us;
 constexpr int64_t busy_retry_us = 60 * second_us;
 // A freshly installed build must talk to the server within this time.
 constexpr int64_t verify_deadline_us = 5 * 60 * second_us;
 
 std::atomic_bool pending_verify{false};
+std::atomic_bool asked{false};  // «Обновление» was tapped in the settings
 std::atomic_bool server_reached{false};
 int64_t next_check_us = first_check_us;
 int64_t offline_since_us = 0;
@@ -164,6 +165,8 @@ void bibi_ota_init() {
     }
 }
 
+void bibi_ota_check_now() { asked = true; }
+
 void bibi_ota_server_reached() {
     if (server_reached.exchange(true)) return;
     if (pending_verify.exchange(false)) {
@@ -196,14 +199,25 @@ void bibi_ota_tick() {
         return;  // Do not stack another update on an unconfirmed one.
     }
 
-    if (now < next_check_us || !bibi_wifi_ready()) return;
+    const bool asked_now = asked.load();
+    if ((now < next_check_us && !asked_now) || !bibi_wifi_ready()) return;
+    asked = false;
     int build = 0, size = 0;
     if (!read_manifest(build, size)) {
         next_check_us = now + retry_interval_us;
+        if (asked_now && lvgl_lock(500)) {
+            bibi_update_checked(false);
+            lvgl_unlock();
+        }
         return;
     }
     next_check_us = now + check_interval_us;
-    if (build <= BIBI_FIRMWARE_BUILD || build == rejected_build) return;
+    const bool newer = build > BIBI_FIRMWARE_BUILD && build != rejected_build;
+    if (asked_now && !newer && lvgl_lock(500)) {
+        bibi_update_checked(false);
+        lvgl_unlock();
+    }
+    if (!newer) return;
 
     const esp_partition_t *target = esp_ota_get_next_update_partition(nullptr);
     if (!target || static_cast<uint32_t>(size) > target->size) {
@@ -212,7 +226,7 @@ void bibi_ota_tick() {
     }
     bool may_start = false;
     if (lvgl_lock(500)) {
-        may_start = bibi_update_may_start();
+        may_start = bibi_update_may_start(asked_now);
         if (may_start) bibi_update_progress(0);
         lvgl_unlock();
     }
