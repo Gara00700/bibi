@@ -448,14 +448,13 @@ void draw_actor(Frame &f, const ActorDraw &a, uint32_t t) {
         // Far arm behind the body.
         const int fsx = p.px(1);
         arm(f, fsx, sh_y, p.px(1 + far.ex), sh_y + far.ey, p.px(1 + far.hx), sh_y + far.hy, sleeve, true);
-        if (sofa && !a.pyjamas) p.sprite(HS_SOFA_BRAID, -12 + a.braid_lag, head_y + 13);
+        if (sofa) p.sprite(HS_SOFA_HAIR_SIDE, -12 + a.braid_lag, head_y + 13);
         p.sprite(a.pyjamas ? look.pj_side : look.torso_side, -7, torso_y);
         p.sprite(look.head_side, -10, head_y);
         face_side(f, p, head_y, a, blink);
         const int nsx = p.px(0);
         arm(f, nsx, sh_y, p.px(near.ex), sh_y + near.ey, p.px(near.hx), sh_y + near.hy, sleeve);
         if (a.item != Item::none) draw_item(f, a.item, p.px(near.hx), sh_y + near.hy);
-        if (sofa && a.pyjamas) p.sprite(HS_SOFA_BRAID, -12 + a.braid_lag, head_y + 13);
         hat();
         return;
     }
@@ -467,20 +466,20 @@ void draw_actor(Frame &f, const ActorDraw &a, uint32_t t) {
         arm(f, x - 6, sh_y, x - 6 + l.ex, sh_y + l.ey, x - 6 + l.hx, sh_y + l.hy, sleeve);
         arm(f, x + 5, sh_y, x + 5 + r.ex, sh_y + r.ey, x + 5 + r.hx, sh_y + r.hy, sleeve);
         f.blit(look.head_back, x - 11, head_y);
-        if (sofa) f.blit(HS_SOFA_BRAID_BACK, x - 3 + a.braid_lag, head_y + 13);
+        if (sofa) f.blit(HS_SOFA_HAIR_BACK, x - 9 + a.braid_lag, head_y + 15);
         hat();
         return;
     }
 
     ArmPose l, r;
     front_arms(a.pose, a.frame, l, r);
+    if (sofa) f.blit(HS_SOFA_HAIR_FRONT, x - 11 + a.braid_lag, head_y + 13);
     f.blit(a.pyjamas ? look.pj_front : look.torso_front, x - 8, torso_y);
     const int hx = x - 11 + (a.pose == Pose::sit_lean ? (sofa ? 2 : -2) : 0);
     f.blit(look.head_front, hx, head_y);
     face_front(f, hx, head_y, a, blink);
     arm(f, x - 6, sh_y, x - 6 + l.ex, sh_y + l.ey, x - 6 + l.hx, sh_y + l.hy, sleeve);
     arm(f, x + 5, sh_y, x + 5 + r.ex, sh_y + r.ey, x + 5 + r.hx, sh_y + r.hy, sleeve);
-    if (sofa) f.blit(HS_SOFA_BRAID, x - 12 + a.braid_lag, head_y + 13);
     if (a.item != Item::none) {
         if (a.pose == Pose::hold || a.pose == Pose::type || a.pose == Pose::sit_read || a.pose == Pose::sit_type)
             draw_item(f, a.item, x, sh_y + 6);

@@ -96,6 +96,9 @@ color("screen", 0x9FE3FF, SCREEN)
 color("screen_d", 0x6BB8E0, SCREEN)
 color("flame", 0xFF7A45, GLOW)
 color("moon", 0xFFF1B8, STAR)
+color("iris", 0x6A3F2E)
+color("iris_l", 0xA86B45)
+color("lip", 0xE0707E)
 color("emote", 0xFFF4E0, GLOW)      # emotes stay readable at night
 color("emote_heart", 0xFF6F8E, GLOW)
 
@@ -380,34 +383,45 @@ SOFA_TORSO_BACK = [
     "..KKKKKKKKKKKK..",
 ]
 IGOR_TORSO_BACK = SOFA_TORSO_BACK
-# Sofa's braid, hanging over her right shoulder (the viewer's left).
-BRAID = [
-    ".KK..",
-    "KYYK.",
-    "KyYYK",
-    ".KyYK",
-    "KYYK.",
-    "KyYYK",
-    ".KyYK",
-    "KYYK.",
-    "KyYYK",
-    ".KRK.",
-    "KYyYK",
-    ".KKK.",
+# Sofa's loose hair: behind the shoulders in front view, down the back from the
+# side and over the back from behind.
+SOFA_HAIR_FRONT = [
+    "KYYYK............KYYYK",
+    "KYYyK............KyYYK",
+    "KYyYK............KYyYK",
+    "KYYyK............KyYYK",
+    "KyYYK............KYYyK",
+    "KYYyK............KyYYK",
+    "KYyYK............KYyYK",
+    "KYYyK............KyYYK",
+    ".KYyYK..........KYyYK.",
+    ".KyYK............KYyK.",
+    "..KYK............KYK..",
+    "..KK..............KK..",
 ]
-BRAID_BACK = [
-    "..KK..",
+SOFA_HAIR_SIDE = [
     ".KYYK.",
-    ".KyYK.",
+    "KYYyYK",
+    "KYyYYK",
+    "KYYyYK",
+    "KyYYYK",
     "KYYyK.",
-    "KyYYK.",
-    ".KYyK.",
+    "KYyYK.",
     "KYYyK.",
-    "KyYYK.",
     ".KYyK.",
-    "..KRK.",
-    ".KYyYK",
-    "..KKK.",
+    ".KyK..",
+    "..K...",
+]
+SOFA_HAIR_BACK = [
+    "KYYYYYYYYYYYYYYYYK",
+    "KYYyYYYYyYYYYyYYYK",
+    "KYyYYYYyYYYYyYYYYK",
+    "KYYYYyYYYYyYYYyYYK",
+    ".KYYyYYYyYYYyYYYK.",
+    ".KYyYYYyYYYyYYYyK.",
+    "..KYYYyYYYyYYYK...",
+    "...KYyYYYyYYYK....",
+    "....KKKKKKKKKK....",
 ]
 # Sleeping in bed: the head on the pillow, seen from the front with closed eyes
 # is the front head; the blanket is a prop. Pyjama torsos replace the outfit at
@@ -869,61 +883,76 @@ BIG_PROPS = dynamic_props()
 # --------------------------------------------------------------------------
 # The prologue's close-up of Sofa: drawn separately at a larger scale so the
 # keychain never enlarges a small sprite. 86 x 78 pixels.
-def closeup_head():
-    """Sofa's face for the prologue close-up, 92 x 84: hair, face and bangs.
-    Eyes, blush and mouth are drawn by the keychain so she can look around."""
+def closeup_hair_back():
+    """Long loose hair behind the head and shoulders, 96 x 124."""
     import math
-    c = Canvas(92, 84)
-    cx = 46
-    # Hair mass behind the face.
-    c.ellipse(cx, 40, 36, 35, "gold")
-    c.ellipse(cx, 66, 38, 16, "gold")
-    # Face.
-    c.ellipse(cx, 50, 26, 25, "skin")
-    c.ellipse(cx, 52, 25, 25, "skin")
-    for x in range(cx - 18, cx + 19):
-        c.set(x, 75, "skin_d")
-    # Bangs with a scalloped edge and a side part.
-    for x in range(cx - 30, cx + 31):
-        k = (x - (cx - 30)) % 12
-        edge = 36 + int(round(4 * math.sin(math.pi * k / 12)))
-        if x > cx + 8:
-            edge -= 2
-        for y in range(8, edge):
-            if c.get(x, y) or ((x - cx) / 36) ** 2 + ((y - 40) / 35) ** 2 <= 1:
-                c.set(x, y, "gold")
-        c.set(x, edge, "gold_d")
-    # Locks down the cheeks.
-    for side in (-1, 1):
-        for y in range(36, 74):
-            for k in range(5):
-                x = cx + side * (24 + k)
-                c.set(x, y, "gold_d" if k == 0 else "gold")
-    # Shine on the hair.
-    for (x0, y0, n) in [(cx - 18, 14, 9), (cx - 4, 10, 8), (cx + 10, 13, 7)]:
-        for k in range(n):
-            c.set(x0 + k, y0 + (k * k) // 18, "gold_l")
-            c.set(x0 + k, y0 + 1 + (k * k) // 18, "gold_l")
-    # Strands.
-    for (x0, y0, l, dx) in [(cx - 14, 22, 12, 1), (cx + 2, 20, 14, -1), (cx + 16, 24, 10, -1), (cx - 26, 30, 10, 1)]:
-        for k in range(l):
-            c.set(x0 + (k // 4) * dx, y0 + k, "gold_d")
+    c = Canvas(96, 124)
+    cx = 48
+    c.ellipse(cx, 44, 36, 37, "gold")
+    for y in range(44, 122):
+        k = (y - 44) / 78
+        half = 36 + 8 * k + 1.6 * math.sin(y / 5.0)
+        for x in range(int(cx - half), int(cx + half) + 1):
+            c.set(x, y, "gold")
+    # Wavy strands.
+    for x0 in range(cx - 40, cx + 41, 7):
+        for y in range(50, 120):
+            x = int(x0 + 2 * math.sin(y / 6.0 + x0))
+            if c.get(x, y):
+                c.set(x, y, "gold_d")
+    # The ends of the hair, softly uneven.
+    for x in range(96):
+        cut = 112 + int(4 * math.sin(x / 4.0) + 3 * math.sin(x / 9.0))
+        for y in range(cut, 124):
+            c.set(x, y, 0)
     c.outline()
     return c
 
 
-def closeup_braid():
-    c = Canvas(20, 52)
-    for i in range(7):
-        y = 1 + i * 7
-        x = 10 + (2 if i % 2 else -2)
-        c.ellipse(x, y + 4, 6, 4.5, "gold")
-        c.set(x - 3, y + 2, "gold_l")
-        c.set(x - 2, y + 1, "gold_l")
-        c.set(x - 1, y + 1, "gold_l")
-        for k in range(-3, 4):
-            c.set(x + k, y + 7 + (1 if abs(k) > 2 else 0), "gold_d")
-    c.rect(6, 49, 13, 51, "heart")
+def closeup_head():
+    """Sofa's face for the prologue close-up, 96 x 124: face, side-swept bangs
+    and the locks falling in front of her shoulders. Eyes, blush and mouth are
+    drawn by the keychain so she can look around and smile."""
+    import math
+    c = Canvas(96, 124)
+    cx = 48
+    # A soft face with a small chin.
+    c.ellipse(cx, 50, 24, 21, "skin")
+    c.ellipse(cx, 58, 19.5, 18, "skin")
+    for x in range(cx - 13, cx + 14):
+        c.set(x, 75 - (1 if abs(x - cx) > 9 else 0), "skin_d")
+    # Hair cap and side-swept bangs: longer on her left, a parting on the right.
+    for x in range(cx - 30, cx + 31):
+        t = (x - (cx - 30)) / 60
+        edge = 30 + int(round(9 * (1 - t) + 2 * math.sin(math.pi * ((x - cx + 30) % 15) / 15)))
+        for y in range(6, edge + 1):
+            if ((x - cx) / 37) ** 2 + ((y - 44) / 37) ** 2 <= 1:
+                c.set(x, y, "gold")
+        c.set(x, edge, "gold_d")
+    # Locks along the cheeks and over the shoulders, gently waving.
+    for side in (-1, 1):
+        for y in range(34, 116):
+            wave = 1.5 * math.sin(y / 6.0 + side)
+            inner = 21.5 if y < 60 else 19 + (y - 60) * 0.25
+            width = 7 if y < 96 else 7 - (y - 96) * 0.3
+            for k in range(int(max(width, 1))):
+                x = int(cx + side * (inner + k) + wave)
+                c.set(x, y, "gold_d" if k == 0 or (y + k) % 9 == 0 else "gold")
+    # Shine on the crown.
+    for (x0, y0, n) in [(cx - 20, 14, 10), (cx - 5, 9, 9), (cx + 12, 13, 7)]:
+        for k in range(n):
+            c.set(x0 + k, y0 + (k * k) // 20, "gold_l")
+            c.set(x0 + k, y0 + 1 + (k * k) // 20, "gold_l")
+    # A few strands in the bangs.
+    for (x0, y0, l) in [(cx - 18, 20, 13), (cx - 4, 17, 13), (cx + 16, 18, 9)]:
+        for k in range(l):
+            c.set(x0 + k // 4, y0 + k, "gold_d")
+    # Eyebrows and a tiny nose.
+    for side in (-1, 1):
+        for k in range(6):
+            c.set(cx + side * (7 + k), 43 - (1 if 1 <= k <= 3 else 0), "gold_d")
+    c.set(cx, 60, "skin_d")
+    c.set(cx + 1, 61, "skin_d")
     c.outline()
     return c
 
@@ -974,7 +1003,7 @@ def closeup_hand(kind):
     return c
 
 
-CLOSEUP = {"cu_head": closeup_head(), "cu_braid": closeup_braid(), "cu_body": closeup_body(),
+CLOSEUP = {"cu_head": closeup_head(), "cu_hair_back": closeup_hair_back(), "cu_body": closeup_body(),
            "cu_fingers": closeup_hand("fingers"), "cu_palm": closeup_hand("palm"),
            "cu_fist": closeup_hand("fist")}
 
@@ -1033,8 +1062,9 @@ def hero_parts():
         parts[f"{who}_torso_back"] = sprite(g[f"{up}_TORSO_BACK"], keys)
         parts[f"{who}_pj_front"] = sprite(g[f"{up}_TORSO_FRONT"], pj)
         parts[f"{who}_pj_side"] = sprite(g[f"{up}_TORSO_SIDE"], pj)
-    parts["sofa_braid"] = sprite(BRAID, SOFA)
-    parts["sofa_braid_back"] = sprite(BRAID_BACK, SOFA)
+    parts["sofa_hair_front"] = sprite(SOFA_HAIR_FRONT, SOFA)
+    parts["sofa_hair_side"] = sprite(SOFA_HAIR_SIDE, SOFA)
+    parts["sofa_hair_back"] = sprite(SOFA_HAIR_BACK, SOFA)
     return parts
 
 

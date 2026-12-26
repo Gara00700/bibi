@@ -517,6 +517,9 @@ class Handler(BaseHTTPRequestHandler):
                 reply = pets.mood(db, couple_id, code, numbers[0])
             elif name == "hand" and args in (["0"], ["1"]):
                 reply = pets.hand(db, couple_id, code, args == ["1"])
+            elif (name == "hand" and 3 <= len(args) <= 2 + pets.TAP_BATCH and args[0] in ("0", "1")
+                  and numbers[1] <= 65535 and all(gap <= pets.TAP_GAP_MAX for gap in numbers[2:])):
+                reply = pets.hand(db, couple_id, code, args[0] == "1", numbers[1], numbers[2:])
             elif name == "score" and len(args) == 1 and numbers[0] <= 999:
                 reply = pets.score(db, couple_id, code, numbers[0], today())
             elif name == "seen" and len(args) == 1:

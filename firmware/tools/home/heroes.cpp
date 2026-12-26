@@ -1,7 +1,9 @@
 // Character sheet: both heroes in every view, pose and expression, on a plain background.
 #include <cstdio>
+#include <initializer_list>
 #include "home_actor.h"
 #include "home_gfx.h"
+#include "home_prologue.h"
 using namespace home;
 static void save(const Frame &f, const uint16_t *lut, const char *path) {
     FILE *out = std::fopen(path, "wb");
@@ -60,16 +62,13 @@ int main(int, char **argv) {
                 draw_actor(f, a, 500);
             }
     });
-    // 3: prologue close-up
-    sheet([&] {
-        f.blit(HS_CU_BODY, 29, 106);
-        f.blit(HS_CU_HEAD, 31, 30);
-        f.rect(31 + 35, 80 - 3, 31 + 37, 80 + 3, HC_INK); f.rect(31 + 34, 78, 31 + 38, 82, HC_INK); f.rect(66, 78, 67, 79, HC_WHITE);
-        f.rect(31 + 55, 77, 31 + 57, 83, HC_INK); f.rect(31 + 54, 78, 31 + 58, 82, HC_INK); f.rect(86, 78, 87, 79, HC_WHITE);
-        f.rect(57, 89, 62, 90, HC_BLUSH); f.rect(92, 89, 97, 90, HC_BLUSH);
-        f.put(74, 95, HC_INK); f.rect(75, 96, 79, 96, HC_INK); f.put(80, 95, HC_INK);
-        f.blit(HS_CU_BRAID, 35, 86);
-        f.blit(HS_CU_PALM, 108, 84);
-    });
+    // 3..5: the prologue close-up at three moments
+    for (uint32_t t : {3300u, 4300u, 6200u}) {
+        PrologueView v;
+        prologue_render(f, t, false, false, 900, v);
+        relight(v.light, lut);
+        std::snprintf(path, sizeof(path), "%s/heroes_%d.ppm", argv[1], page++);
+        save(f, lut, path);
+    }
     return 0;
 }

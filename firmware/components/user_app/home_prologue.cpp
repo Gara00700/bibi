@@ -62,54 +62,68 @@ int ease_back(uint32_t t, uint32_t t0, uint32_t t1) {
     return base + bump;
 }
 
-void eye(Frame &f, int x, int y, int look, bool blink, bool happy) {
+// A big eye with lashes and two highlights. side: -1 her right eye (viewer's
+// left), +1 the other; the lash flicks outwards.
+void eye(Frame &f, int x, int y, int side, int look, bool blink, bool happy) {
     x += look;
-    if (blink) {
-        f.rect(x - 2, y + 1, x + 2, y + 2, HC_INK);
+    const int ox = x + side * 4;
+    if (blink || happy) {
+        const int d = happy ? -1 : 1;  // happy: an arch; closed: a soft curve down
+        f.put(x - 3, y + 1 - d, HC_INK);
+        f.rect(x - 2, y + 1 - d * 0, x - 2, y + 1, HC_INK);
+        f.rect(x - 1, y + 1 + d, x + 1, y + 1 + d, HC_INK);
+        f.rect(x - 1, y + 2 + d, x + 1, y + 2 + d, HC_INK);
+        f.put(x + 2, y + 1, HC_INK);
+        f.put(x + 3, y + 1 - d, HC_INK);
+        f.put(ox + side, y - d, HC_INK);
         return;
     }
-    if (happy) {
-        f.rect(x - 3, y + 1, x - 2, y + 2, HC_INK);
-        f.rect(x - 1, y - 1, x + 1, y, HC_INK);
-        f.rect(x + 2, y + 1, x + 3, y + 2, HC_INK);
-        return;
-    }
-    f.rect(x - 1, y - 3, x + 1, y + 3, HC_INK);
-    f.rect(x - 2, y - 2, x + 2, y + 2, HC_INK);
-    f.rect(x - 1, y - 2, x, y - 1, HC_WHITE);
-    f.put(x + 1, y + 2, HC_WHITE);
+    f.rect(x - 2, y - 3, x + 2, y + 3, HC_IRIS);
+    f.rect(x - 2, y + 1, x + 2, y + 3, HC_IRIS_L);
+    f.rect(x - 1, y - 2, x + 1, y + 1, HC_INK);
+    f.rect(x - 3, y - 3, x - 3, y + 2, HC_INK);
+    f.rect(x + 3, y - 3, x + 3, y + 2, HC_INK);
+    f.rect(x - 3, y - 4, x + 3, y - 4, HC_INK);
+    f.rect(x - 2, y - 5, x + 2, y - 5, HC_INK);
+    f.put(ox, y - 5, HC_INK);
+    f.put(ox + side, y - 6, HC_INK);
+    f.rect(x - 2, y - 3, x - 1, y - 2, HC_WHITE);
+    f.put(x + 1, y + 1, HC_WHITE);
+    f.rect(x - 1, y + 4, x + 1, y + 4, HC_SKIN_D);
 }
 
 enum class CloseMouth { smile, grin, o };
 
-void closeup(Frame &f, int hy, int look, bool blink, bool happy, CloseMouth mouth, int braid_lag, bool body) {
-    const int hx = 31;
-    if (body) f.blit(HS_CU_BODY, 29, hy + 76);
+void closeup(Frame &f, int hy, int look, bool blink, bool happy, CloseMouth mouth, int hair_lag, bool body) {
+    const int hx = 29;
+    // Loose hair behind; it bounces a little after the jump.
+    f.blit(HS_CU_HAIR_BACK, hx, hy + hair_lag);
+    if (body) f.blit(HS_CU_BODY, 29, hy + 74);
     f.blit(HS_CU_HEAD, hx, hy);
-    eye(f, hx + 36, hy + 50, look, blink, happy);
-    eye(f, hx + 56, hy + 50, look, blink, happy);
-    f.rect(hx + 26, hy + 59, hx + 31, hy + 60, HC_BLUSH);
-    f.rect(hx + 61, hy + 59, hx + 66, hy + 60, HC_BLUSH);
-    const int mx = hx + 46, my = hy + 65;
+    eye(f, hx + 38, hy + 52, -1, look, blink, happy);
+    eye(f, hx + 58, hy + 52, 1, look, blink, happy);
+    f.rect(hx + 27, hy + 61, hx + 32, hy + 62, HC_BLUSH);
+    f.rect(hx + 64, hy + 61, hx + 69, hy + 62, HC_BLUSH);
+    f.put(hx + 28, hy + 61, HC_PINK);
+    f.put(hx + 65, hy + 61, HC_PINK);
+    const int mx = hx + 48, my = hy + 67;
     switch (mouth) {
         case CloseMouth::smile:
-            f.put(mx - 3, my, HC_INK);
-            f.rect(mx - 2, my + 1, mx + 2, my + 1, HC_INK);
-            f.put(mx + 3, my, HC_INK);
+            f.put(mx - 2, my, HC_MOUTH);
+            f.rect(mx - 1, my + 1, mx + 1, my + 1, HC_MOUTH);
+            f.put(mx + 2, my, HC_MOUTH);
             break;
         case CloseMouth::grin:
-            f.rect(mx - 4, my - 1, mx + 4, my + 3, HC_INK);
-            f.rect(mx - 3, my, mx + 3, my + 2, HC_MOUTH);
-            f.rect(mx - 3, my, mx + 3, my, HC_WHITE);
-            f.rect(mx - 1, my + 2, mx + 1, my + 2, HC_BLUSH);
+            f.rect(mx - 3, my - 1, mx + 3, my + 1, HC_MOUTH);
+            f.rect(mx - 2, my + 2, mx + 2, my + 2, HC_MOUTH);
+            f.rect(mx - 2, my - 1, mx + 2, my - 1, HC_WHITE);
+            f.rect(mx - 1, my + 1, mx + 1, my + 2, HC_LIP);
             break;
         case CloseMouth::o:
-            f.rect(mx - 1, my - 1, mx + 1, my + 2, HC_INK);
-            f.put(mx, my, HC_MOUTH);
-            f.put(mx, my + 1, HC_MOUTH);
+            f.rect(mx - 1, my - 1, mx + 1, my + 1, HC_MOUTH);
+            f.put(mx, my + 1, HC_LIP);
             break;
     }
-    f.blit(HS_CU_BRAID, hx + 4, hy + 56 + braid_lag);
 }
 
 // Igor behind the sofa: the sofa (from the room picture) covers his body.
@@ -165,14 +179,14 @@ void prologue_render(Frame &f, uint32_t t, bool auto_reach, bool with_key, uint3
         int braid_lag = 0;
         if (t < t_jump) {
             hy = 158 - (158 - 96) * ease_out(t, t_peek, 1150) / 1000;
-            if (t >= 800 && t < 1000) look = 2;
-            else if (t >= 1000 && t < 1250) look = -2;
+            if (t >= 800 && t < 1000) look = 1;
+            else if (t >= 1000 && t < 1250) look = -1;
             mouth = CloseMouth::o;
         } else {
             const int p = ease_back(t, t_jump, t_knock);
             hy = 96 + (30 - 96) * p / 1000;
-            // The braid trails the jump and settles with a bounce.
-            if (t < t_knock) braid_lag = (1000 - p) * 7 / 1000 + 1;
+            // The hair trails the jump and settles with a bounce.
+            if (t < t_knock) braid_lag = (1000 - p) * 5 / 1000 + 1;
             else if (t < t_knock + 360) braid_lag = (t - t_knock) < 180 ? -2 : 1;
         }
         if (t >= t_hello && t < t_hello + 700) {

@@ -586,6 +586,22 @@ class PetTests(CoupleTests):
         self.assertEqual(self.pet_line(CODE_A, KEY_A)[8], "none")
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/hand/2", device=KEY_A)[0], 400)
 
+    def test_heart_taps_reach_the_partner_in_rhythm(self):
+        # A taps three times; B's keychain is not on the heart screen, so it is called.
+        self.assertEqual(self.pet(CODE_A, KEY_A, "hand/0/1/0/180/420"), "HAND 0\n")
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8], "tap")
+        # B opens the heart and gets A's rhythm; old firmware reads only "HAND 0".
+        self.assertEqual(self.pet(CODE_B, KEY_B, "hand/0"), "HAND 0 1 0 180 420\n")
+        # B answers; A hears it.
+        self.assertEqual(self.pet(CODE_B, KEY_B, "hand/1/7/0/250"), "HAND 0 7 0 250\n")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "hand/0"), "HAND 1 7 0 250\n")
+        with patch("time.time", return_value=time.time() + 30):   # stale taps are not replayed
+            self.assertEqual(self.pet(CODE_A, KEY_A, "hand/0"), "HAND 0\n")
+        # Limits: at most 8 taps, gaps up to 3 s.
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/hand/0/2/0/3001", device=KEY_A)[0], 400)
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/hand/0/2/" + "/".join(["10"] * 9),
+                                   device=KEY_A)[0], 400)
+
     def test_a_drawing_becomes_a_photo_for_the_partner(self):
         import struct
         stroke = struct.pack("<BH", 2, 3) + struct.pack("<HHHHHH", 100, 100, 200, 120, 300, 300)

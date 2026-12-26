@@ -23,6 +23,9 @@ GIFT_KINDS = 27             # shop::Item values
 MOODS = 8                   # together.h: mood_count; 1..8, 0 clears
 MOOD_FRESH = 12 * 3600      # a mood shows for twelve hours
 HAND_FRESH = 3.5            # seconds a "holding" report lasts
+TAP_FRESH = 10              # seconds a batch of heart taps is still played to the partner
+TAP_GAP_MAX = 3000          # ms between two taps in a batch
+TAP_BATCH = 8
 HAND_TELL_EVERY = 30        # the partner is called to hold hands at most this often
 WAVE_EVERY = 120            # seconds between two "I miss you" waves of one keychain
 TEAM_BONUS = 10             # coins when both played "Ловля" the same day
@@ -68,6 +71,8 @@ def initialize(db):
                                                   PRIMARY KEY(couple_id, day));
         CREATE TABLE IF NOT EXISTS pet_hands (device TEXT PRIMARY KEY, holding INTEGER NOT NULL, at REAL NOT NULL,
                                               told REAL);
+        CREATE TABLE IF NOT EXISTS pet_taps (device TEXT PRIMARY KEY, seq INTEGER NOT NULL, gaps TEXT NOT NULL,
+                                             at REAL NOT NULL, told REAL);
         CREATE TABLE IF NOT EXISTS pet_moods (person TEXT PRIMARY KEY, mood INTEGER NOT NULL, at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS pet_web_gifts (user INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY(user, day));
         CREATE TABLE IF NOT EXISTS pet_near (couple_id INTEGER PRIMARY KEY, secret BLOB NOT NULL,
@@ -515,9 +520,14 @@ def web_mood(db, couple_id, user_id, value):
     return None if devices else "no_partner"
 
 
-def hand(db, couple_id, code, holding):
+def hand(db, couple_id, code, holding, seq=None, gaps=()):
     """A finger on the heart of this keychain (or not). Replies HAND <1 while the
-    partner holds too>. The first hold calls the partner's keychain."""
+    partner holds too>. The first hold calls the partner's keychain.
+
+    Taps on the heart come as a batch: a running number and the gaps between the
+    taps in ms. The reply then adds the partner's latest fresh batch,
+    HAND <theirs> <seq> <gap> <gap> ..., so their keychain beats in the same
+    rhythm. Old firmware reads only the first number."""
     now = time.time()
     partners = _partners(db, couple_id, code)
     row = db.execute("SELECT told FROM pet_hands WHERE device=?", (code,)).fetchone()
@@ -533,4 +543,21 @@ def hand(db, couple_id, code, holding):
         # Let go: the call to hold hands is over.
         db.execute(f"DELETE FROM pet_events WHERE kind='hand' AND device IN ({','.join('?' * len(partners))})",
                    partners)
-    return f"HAND {int(theirs)}\n"
+    if seq is not None and gaps and partners:
+        row = db.execute("SELECT told FROM pet_taps WHERE device=?", (code,)).fetchone()
+        tap_told = row["told"] if row else None
+        db.execute("INSERT OR REPLACE INTO pet_taps VALUES (?,?,?,?,?)",
+                   (code, seq, " ".join(map(str, gaps)), now, tap_told))
+        # Call the partner's keychain if it is not on the heart screen already.
+        watching = any(now - r["at"] < HAND_FRESH for r in db.execute(
+            f"SELECT at FROM pet_hands WHERE device IN ({','.join('?' * len(partners))})", partners))
+        if not watching and (tap_told is None or now - tap_told > HAND_TELL_EVERY):
+            _notify(db, partners, "tap")
+            db.execute("UPDATE pet_taps SET told=? WHERE device=?", (now, code))
+    taps = ""
+    if partners:
+        row = db.execute(f"SELECT seq, gaps, at FROM pet_taps WHERE device IN ({','.join('?' * len(partners))}) "
+                         "ORDER BY at DESC LIMIT 1", partners).fetchone()
+        if row and now - row["at"] < TAP_FRESH:
+            taps = f" {row['seq']} {row['gaps']}"
+    return f"HAND {int(theirs)}{taps}\n"
