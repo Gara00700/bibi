@@ -1077,45 +1077,63 @@ void hide_notice() {
     lv_anim_start(&fall);
 }
 
-void pop_in(lv_obj_t *panel) {
-    // The buttons of a ring start near the middle and spring out to their places.
-    lv_obj_update_layout(panel);
-    lv_area_t box;
-    lv_obj_get_coords(panel, &box);
-    const int cx = (box.x1 + box.x2) / 2, cy = (box.y1 + box.y2) / 2;
+namespace {
+// Only one ring can be visible. Its controls are permanent LVGL objects.
+// Move the whole group on one clock, without changing styles or running
+// a layout pass for every coordinate of every button and caption.
+struct RingItem {
+    lv_obj_t *object;
+    int16_t x, y, dx, dy;
+};
+RingItem ring_items[32];
+unsigned ring_count;
+
+void move_ring(void *, int32_t remaining) {
+    for (unsigned i = 0; i < ring_count; ++i) {
+        const auto &item = ring_items[i];
+        lv_obj_move_to(item.object, item.x - item.dx * remaining / 1024,
+                       item.y - item.dy * remaining / 1024);
+    }
+}
+
+void collect_ring(lv_obj_t *panel) {
     const uint32_t count = lv_obj_get_child_count(panel);
-    int order = 0;
     for (uint32_t i = 0; i < count; ++i) {
-        lv_obj_t *child = lv_obj_get_child(panel, static_cast<int32_t>(i));
+        lv_obj_t *child = lv_obj_get_child(panel, i);
         if (lv_obj_is_hidden(child)) continue;
         if (lv_obj_get_width(child) >= 400 && lv_obj_get_height(child) >= 400) {
-            pop_in(child);  // a page holding a ring of its own
+            collect_ring(child);
             continue;
         }
-        lv_area_t area;
-        lv_obj_get_coords(child, &area);
-        const int dx = (area.x1 + area.x2) / 2 - cx, dy = (area.y1 + area.y2) / 2 - cy;
-        if (std::abs(dx) + std::abs(dy) < 60) continue;  // the words in the middle stay
-        lv_anim_t out;
-        lv_anim_init(&out);
-        lv_anim_set_var(&out, child);
-        lv_anim_set_user_data(&out, reinterpret_cast<void *>(static_cast<intptr_t>((dx & 0xFFFF) << 16 | (dy & 0xFFFF))));
-        lv_anim_set_values(&out, 0, 1000);
-        lv_anim_set_duration(&out, 300);
-        lv_anim_set_delay(&out, static_cast<uint32_t>(order++ * 14));
-        lv_anim_set_path_cb(&out, lv_anim_path_overshoot);
-        lv_anim_set_custom_exec_cb(&out, [](lv_anim_t *anim, int32_t value) {
-            const auto packed = static_cast<int32_t>(reinterpret_cast<intptr_t>(lv_anim_get_user_data(anim)));
-            const int dx = static_cast<int16_t>(packed >> 16), dy = static_cast<int16_t>(packed & 0xFFFF);
-            auto *object = static_cast<lv_obj_t *>(anim->var);
-            const int left = 1000 - value;
-            lv_obj_set_style_translate_x(object, -dx * left * 55 / 100000, 0);
-            lv_obj_set_style_translate_y(object, -dy * left * 55 / 100000, 0);
-        });
-        // Start pulled in, before the first frame.
-        lv_obj_set_style_translate_x(child, -dx * 55 / 100, 0);
-        lv_obj_set_style_translate_y(child, -dy * 55 / 100, 0);
-        lv_anim_start(&out);
+        const int x = lv_obj_get_x(child), y = lv_obj_get_y(child);
+        const int dx = x + (lv_obj_get_width(child) - lv_obj_get_width(panel)) / 2;
+        const int dy = y + (lv_obj_get_height(child) - lv_obj_get_height(panel)) / 2;
+        if (std::abs(dx) + std::abs(dy) < 60 || ring_count >= 32) continue;
+        ring_items[ring_count++] = {child, static_cast<int16_t>(x), static_cast<int16_t>(y),
+                                    static_cast<int16_t>(dx / 8), static_cast<int16_t>(dy / 8)};
+    }
+}
+}  // namespace
+
+void pop_in(lv_obj_t *panel) {
+    // Restore exact endpoints even when switching pages mid-animation.
+    lv_anim_delete(ring_items, move_ring);
+    move_ring(nullptr, 0);
+    ring_count = 0;
+    lv_obj_update_layout(panel);
+    collect_ring(panel);
+    if (!ring_count) return;
+    lv_anim_t out;
+    lv_anim_init(&out);
+    lv_anim_set_var(&out, ring_items);
+    lv_anim_set_values(&out, 1024, 0);
+    lv_anim_set_duration(&out, 260);
+    lv_anim_set_path_cb(&out, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&out, move_ring);
+    lv_anim_set_completed_cb(&out, [](lv_anim_t *) { ring_count = 0; });
+    if (!lv_anim_start(&out)) {
+        move_ring(nullptr, 0);
+        ring_count = 0;
     }
 }
 
@@ -1268,6 +1286,8 @@ void refresh_settings_rows() {
         lv_obj_t *row = lv_obj_get_child(settings_list, i);
         lv_area_t area;
         lv_obj_get_coords(row, &area);
+        // Rows outside the viewport need no new styles until they enter it.
+        if (area.y2 < list_area.y1 || area.y1 > list_area.y2) continue;
         // translate_x moves the row itself, so measure from its untranslated top.
         const int distance = (area.y1 + area.y2) / 2 - middle;
         // Eight brightness steps are enough; rows are restyled only when their
@@ -1279,7 +1299,8 @@ void refresh_settings_rows() {
         if (reinterpret_cast<intptr_t>(lv_obj_get_user_data(row)) == key + 1) continue;
         lv_obj_set_user_data(row, reinterpret_cast<void *>(key + 1));
         // Rows follow the curve of the round screen and fade towards its edge.
-        lv_obj_set_style_translate_x(row, curve, 0);
+        const int base = (lv_obj_get_width(settings_list) - lv_obj_get_width(row)) / 2;
+        lv_obj_move_to(row, base + curve, lv_obj_get_y(row));
         lv_obj_set_style_bg_opa(row, centered ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         const bool risky = i + 1 == count;
         const lv_color_t dim = lv_color_hex(0x3A322D);

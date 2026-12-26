@@ -67,8 +67,8 @@ enum class ServerStatus { waiting, ready, retrying };
 static std::atomic<ServerStatus> album_connection{ServerStatus::waiting};
 static lv_image_dsc_t photo_dsc = {};
 static constexpr int32_t photo_closed_side = 2;
-static constexpr int32_t photo_border_only_side = 418;
-static constexpr int32_t photo_settle_start_side = 358;
+static constexpr int32_t photo_border_only_side = 318;
+static constexpr int32_t photo_settle_start_side = 214;
 static int32_t photo_side = photo_closed_side;
 static int32_t photo_render_side = photo_closed_side;
 static uint16_t *photo_preview_pixels = nullptr;
@@ -95,8 +95,9 @@ static uint32_t reaction_sequence;
 static uint32_t pending_reaction;
 static int32_t photo_start_side;
 static int32_t photo_target_side;
-static int32_t photo_transition_step;
-static int32_t photo_transition_steps;
+static int32_t photo_elapsed_ms;
+static int32_t photo_duration_ms;
+static uint32_t photo_last_tick;
 static unsigned photo_frames;
 static int64_t photo_transition_started;
 static int64_t photo_resample_us;
@@ -509,6 +510,17 @@ static lv_area_t photo_area(lv_obj_t *object, int32_t side) {
             bounds.x1 + offset + side - 1, bounds.y1 + offset + side - 1};
 }
 
+// RGB565 is opaque. Never redraw the pet/room underneath a covered tile.
+// Outside the current square, keep the real background visible.
+static void photo_cover(lv_event_t *event) {
+    if (!current_photo) return;
+    const auto area = photo_area(photo_image, photo_render_side);
+    const auto *tile = lv_event_get_cover_area(event);
+    if (tile && tile->x1 >= area.x1 && tile->x2 <= area.x2 &&
+        tile->y1 >= area.y1 && tile->y2 <= area.y2)
+        lv_event_set_cover_res(event, LV_COVER_RES_COVER);
+}
+
 static void draw_photo(lv_event_t *event) {
     if (!current_photo) return;
     const auto area = photo_area(photo_image, photo_render_side);
@@ -521,7 +533,7 @@ static void draw_photo(lv_event_t *event) {
         return;
     }
 
-    // The final few percent reveal the edge of the correctly positioned
+    // The last part reveals the edge of the correctly positioned
     // full-size photo. Pixels already on screen do not have to move again.
     const auto previous_clip = layer->_clip_area;
     layer->_clip_area = {LV_MAX(area.x1, previous_clip.x1), LV_MAX(area.y1, previous_clip.y1),
@@ -589,13 +601,16 @@ static void render_photo_at(int32_t side, bool new_image = false) {
     if (!new_image && previous_side >= photo_border_only_side && side >= photo_border_only_side) {
         invalidate_photo_border(previous_side, side);
     } else {
-        const auto dirty = photo_area(photo_image, LV_MAX(previous_side, side));
+        // Keep the exposed border separate on close, so the still-covered
+        // centre also takes the fast path. All edges align to the LCD grid.
+        if (!new_image && previous_side > side) invalidate_photo_border(previous_side, side);
+        const auto dirty = photo_area(photo_image, new_image ? LV_MAX(previous_side, side) : side);
         lv_obj_invalidate_area(photo_image, &dirty);
     }
 }
 
 static bool set_photo_side(int32_t side) {
-    const int32_t even_side = side >= photo_border_only_side ? ((side - 2) & ~3) + 2 : side & ~1;
+    const int32_t even_side = (side & ~3) + 2;
     if (even_side == photo_side) return false;
     photo_side = even_side;
     render_photo_at(photo_side);
@@ -679,7 +694,11 @@ static void finish_photo_transition() {
 }
 
 static void photo_transition_tick(lv_timer_t *timer) {
-    const int32_t t = (++photo_transition_step * 1024) / photo_transition_steps;
+    // Pace by elapsed time, bounding jumps after a long LCD transfer.
+    const uint32_t now = lv_tick_get();
+    photo_elapsed_ms += LV_MIN(now - photo_last_tick, 48u);
+    photo_last_tick = now;
+    const int32_t t = LV_MIN(1024, photo_elapsed_ms * 1024 / photo_duration_ms);
     const int32_t eased = ease_smooth(t);
     const int32_t side = photo_start_side + (photo_target_side - photo_start_side) * eased / 1024;
     const auto frame_started = esp_timer_get_time();
@@ -689,7 +708,7 @@ static void photo_transition_tick(lv_timer_t *timer) {
         ++photo_reveal_frames;
     }
     photo_resample_us += esp_timer_get_time() - frame_started;
-    const bool done = photo_transition_step >= photo_transition_steps;
+    const bool done = t == 1024;
     const bool closing = photo_folding;
     if (done) {
         lv_timer_pause(timer);
@@ -730,8 +749,9 @@ static void animate_photo(bool fold) {
         return;
     }
     photo_start_side = photo_side;
-    photo_transition_step = 0;
-    photo_transition_steps = LV_MAX(5, 32 * std::abs(photo_target_side - photo_side) /
+    photo_last_tick = lv_tick_get();
+    photo_elapsed_ms = 0;
+    photo_duration_ms = LV_MAX(140, (fold ? 480 : 560) * std::abs(photo_target_side - photo_side) /
                                        (photo_full_side - photo_closed_side));
     photo_frames = 0;
     photo_resample_us = 0;
@@ -1116,9 +1136,10 @@ void photo_sync_ui_init(void) {
     lv_obj_set_clickable(photo_image, false);
     lv_obj_set_scrollable(photo_image, false);
     lv_obj_center(photo_image);
+    lv_obj_add_event_cb(photo_image, photo_cover, LV_EVENT_COVER_CHECK, nullptr);
     lv_obj_add_event_cb(photo_image, draw_photo, LV_EVENT_DRAW_MAIN, nullptr);
     lv_obj_set_hidden(photo_panel, true);
-    photo_transition_timer = lv_timer_create(photo_transition_tick, 22, nullptr);
+    photo_transition_timer = lv_timer_create(photo_transition_tick, 16, nullptr);
     if (photo_transition_timer) lv_timer_pause(photo_transition_timer);
     photo_dismiss_timer = lv_timer_create([](lv_timer_t *) {
         if (photo_sync_is_open()) animate_photo(true);

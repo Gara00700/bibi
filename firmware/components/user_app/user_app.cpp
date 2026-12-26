@@ -62,6 +62,16 @@ static uint32_t last_battery_read;
 static uint32_t next_moment;
 static bool tracking_touch;
 static bool screen_asleep;
+// Manual sleep is latched separately from idle dimming and face-down sleep.
+// PWR is polled via GPIO, so it remains available with touch disabled.
+static bool manual_sleep;
+
+static void set_manual_sleep(bool locked) {
+    if (manual_sleep == locked) return;
+    manual_sleep = locked;
+    lv_indev_enable(nullptr, !locked);
+    ESP_LOGI("BIBI", "Manual sleep %s", locked ? "on" : "off");
+}
 static uint8_t screen_brightness = 255;
 static bool waking_up;
 static uint32_t wake_started;
@@ -339,6 +349,7 @@ static void update_battery(uint32_t now) {
 static uint32_t brightness_changed_at;  // the screen's draw moves the cell voltage
 
 static void set_brightness(uint8_t brightness) {
+    if (manual_sleep && brightness) return;
     if (brightness == screen_brightness) return;
     brightness_changed_at = lv_tick_get();
     Lcd_SetBacklight(brightness);
@@ -457,6 +468,7 @@ static void set_charging(bool on, int percent) {
     if (on) {
         low_warned = critical_warned = full_shown = false;
         pending_low = -1;
+        if (manual_sleep) return;
         if (fx_allowed()) {
             wake_for(now);
             power_fx_plugged(percent);
@@ -809,6 +821,7 @@ static void bmi160_tick(lv_timer_t *) {
     previous_x = x;
     previous_y = y;
     previous_z = z;
+    if (manual_sleep) return;  // Keep the step counter and motion baseline current.
     // Low-pass gravity vector, then a second slower filter for physical-looking inertia.
     tilt_x += (static_cast<int>(x) - tilt_x) / 5;
     tilt_y += (static_cast<int>(y) - tilt_y) / 5;
@@ -2763,6 +2776,7 @@ static void start_new_egg() {
 
 // Wakes the screen for something the puppy needs right now.
 static void call_attention(const char *text) {
+    if (manual_sleep) return;
     const uint32_t now = lv_tick_get();
     last_activity = now;
     if (screen_asleep) {
@@ -2874,6 +2888,7 @@ static void tama_tick(lv_timer_t *) {
 static void environment_tick(lv_timer_t *) {
     if (photo_pairing_locked() || pairing_unlocking || wifi_startup_wait || wifi_setup_open) return;
     const uint32_t now = lv_tick_get();
+    if (settings_open || pet_panel_open() || photo_sync_is_open()) return;
     if (now - last_environment_read < 15000) return;
     last_environment_read = now;
     double temperature, humidity;
@@ -3006,9 +3021,10 @@ static void close_reset_screen() {
 
 // PWR on the home screen: a short press puts BIBI to sleep or wakes it, a
 // hold of about a second opens the settings. Elsewhere PWR goes back at once.
-static constexpr uint32_t settings_hold_ms = 800;
+static constexpr uint32_t settings_hold_ms = 520;
 
 static void sleep_now() {
+    set_manual_sleep(true);
     close_care();
     screen_asleep = true;
     waking_up = false;
@@ -3043,6 +3059,12 @@ static void settings_tick(lv_timer_t *) {
         stable = raw;
         toggle = stable;
         release = !stable;
+    }
+    if (manual_sleep) {
+        if (!toggle) return;
+        set_manual_sleep(false);
+        wake_now(now);
+        if (!update_open) return;
     }
     if (update_open) {
         if (toggle) {
@@ -3189,6 +3211,7 @@ static void settings_tick(lv_timer_t *) {
 }
 
 void bibi_photo_visibility_changed(bool open) {
+    if (open) set_manual_sleep(false);
     const uint32_t now = lv_tick_get();
     if (open) {
         close_care();
@@ -3222,7 +3245,7 @@ static void photo_button_tick(lv_timer_t *) {
         changed_at = now;
     } else if (stable != sampled && now - changed_at >= 40) {
         stable = sampled;
-        if (stable && !wifi_setup_open && !wifi_startup_wait && !pairing_open &&
+        if (stable && !manual_sleep && !wifi_setup_open && !wifi_startup_wait && !pairing_open &&
             !update_open && !photo_pairing_locked()) photo_sync_toggle();
     }
 }
@@ -3569,7 +3592,7 @@ void bibi_update_progress(int percent) {
 }
 
 bool bibi_couple_notify(const char *kind, int together) {
-    if (!couple_notice_timer || !bibi_photo_auto_ready()) return false;
+    if (manual_sleep || !couple_notice_timer || !bibi_photo_auto_ready()) return false;
     const bool dog = std::strcmp(kind, "dog") == 0;
     // "r-<reaction>": the partner reacted to a photo from this keychain's holder.
     const lv_image_dsc_t *icon = nullptr;
