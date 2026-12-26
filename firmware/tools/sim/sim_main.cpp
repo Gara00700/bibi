@@ -24,6 +24,7 @@
 #include "pet.h"
 #include "photo_reactions.h"
 #include "ui.h"
+#include "home_view.h"
 
 namespace {
 constexpr int side = 466;
@@ -90,6 +91,50 @@ PetLook look(genes::Species species, uint32_t variant) {
     return {genes::pack(genes::random(species, seed)), 900, 0};
 }
 
+// The flat at a local time (seconds since 1970, Moscow), advancing with sim_ms.
+int64_t flat_base;
+uint32_t flat_ms0;
+bool flat_time(int64_t &seconds, int &ms) {
+    const uint32_t e = sim_ms - flat_ms0;
+    seconds = flat_base + e / 1000;
+    ms = static_cast<int>(e % 1000);
+    return true;
+}
+
+int64_t local_at(int y, int mo, int d, int h, int mi) {
+    y -= mo <= 2;
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (static_cast<int64_t>(era) * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60;
+}
+
+void flat_scene(const char *name, int64_t at, int frames, int every = 1, const char *clock = "") {
+    flat_base = at;
+    flat_ms0 = sim_ms;
+    lv_label_set_text(ui::clock_label, clock);
+    for (lv_obj_t *other : {ui::settings_panel, ui::reset_panel, ui::pairing_panel, ui::wifi_panel,
+                            ui::update_panel, ui::welcome_panel})
+        lv_obj_set_hidden(other, true);
+    lv_obj_set_hidden(ui::battery_ring, false);
+    home_view_set_visible(true);
+    home_view_wake();
+    drawn_pixels = 0;
+    int saved = 0;
+    for (int i = 0; i < frames; ++i) {
+        for (int sub = 0; sub < 2; ++sub) {
+            sim_ms += 20;
+            lv_timer_handler();
+        }
+        lv_refr_now(nullptr);
+        if (i % every == 0) save(name, saved++);
+    }
+    home_view_set_visible(false);
+    lv_obj_set_hidden(ui::battery_ring, true);
+    std::printf("cost %s: %.1f%% of the screen redrawn per frame\n", name, 100.0 * drawn_pixels / frames / (side * side));
+}
+
 struct Scene {
     const char *name;
     std::function<void()> play;
@@ -118,6 +163,13 @@ int main(int argc, char **argv) {
     lv_obj_set_scrollable(screen, false);
     pet_init(screen);
     room::init(screen);
+    pet_set_visible(false);
+    {
+        HomeHooks hooks;
+        hooks.local_time = flat_time;
+        hooks.needs_wifi = [] { return false; };
+        home_view_init(screen, hooks);
+    }
     ui::build_home(screen);
     ui::build_panels(screen, "https://bibi.example/");
     catch_game_init(screen);
@@ -129,6 +181,26 @@ int main(int argc, char **argv) {
     lv_obj_set_hidden(ui::care_hint, true);
 
     const std::vector<Scene> scenes = {
+        {"flat-breakfast", [] { flat_scene("flat-breakfast", local_at(2026, 12, 28, 7, 51) + 5, 300, 2, "07:51"); }},
+        {"flat-work-tea", [] { flat_scene("flat-work-tea", local_at(2026, 12, 29, 14, 56) + 50, 300, 2, "14:57"); }},
+        {"flat-bath", [] { flat_scene("flat-bath", local_at(2026, 12, 30, 8, 8) + 40, 300, 2, "08:09"); }},
+        {"flat-evening", [] { flat_scene("flat-evening", local_at(2026, 12, 28, 20, 10), 50, 2, "20:10"); }},
+        {"flat-night", [] { flat_scene("flat-night", local_at(2026, 12, 28, 2, 30), 50, 2, "02:30"); }},
+        {"prologue", [] {
+            flat_base = local_at(2026, 12, 31, 19, 0);
+            flat_ms0 = sim_ms;
+            lv_label_set_text(ui::clock_label, "");
+            home_view_start_prologue(true, 0);
+            int saved = 0;
+            for (int i = 0; i < 700 && home_view_prologue_active(); ++i) {
+                for (int sub = 0; sub < 2; ++sub) {
+                    sim_ms += 20;
+                    lv_timer_handler();
+                }
+                lv_refr_now(nullptr);
+                if (i % 3 == 0) save("prologue", saved++);
+            }
+        }},
         {"idle", [] { pet_set_base(PetMood::idle); run("idle", 120, [](int) {}); }},
         {"happy", [] { mood_scene("happy", PetMood::happy); }},
         {"excited", [] { mood_scene("excited", PetMood::excited); }},
