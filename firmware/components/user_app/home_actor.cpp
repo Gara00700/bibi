@@ -214,6 +214,8 @@ void face_front(Frame &f, int hx, int hy, const ActorDraw &a, bool blink) {
             case Eyes::wide: {
                 const int sx = eyes == Eyes::side_left ? -1 : eyes == Eyes::side_right ? 1 : 0;
                 f.rect(x + sx, ey, x + sx + 1, ey + 2, HC_INK);
+                // Eye colour in the lower half: Sofa green, Igor brown.
+                f.rect(x + sx, ey + 2, x + sx + 1, ey + 2, a.who == Who::sofa ? HC_IRIS : HC_IRIS_IGOR);
                 f.put(x + sx, ey, HC_WHITE);
                 if (eyes == Eyes::wide) f.put(x + sx + 1, ey + 2, HC_WHITE);
                 if (eyes == Eyes::sad) {
@@ -304,6 +306,7 @@ void face_side(Frame &f, const Placer &p, int hy, const ActorDraw &a, bool blink
             break;
         default:
             f.rect(ex, ey, ex + 1, ey + 2, HC_INK);
+            f.rect(ex, ey + 2, ex + 1, ey + 2, a.who == Who::sofa ? HC_IRIS : HC_IRIS_IGOR);
             f.put(p.flip ? ex : ex + 1, ey, HC_WHITE);
             if (eyes == Eyes::wide) f.put(p.flip ? ex + 1 : ex, ey + 2, HC_WHITE);
             break;

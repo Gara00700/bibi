@@ -96,8 +96,10 @@ color("screen", 0x9FE3FF, SCREEN)
 color("screen_d", 0x6BB8E0, SCREEN)
 color("flame", 0xFF7A45, GLOW)
 color("moon", 0xFFF1B8, STAR)
-color("iris", 0x6A3F2E)
-color("iris_l", 0xA86B45)
+color("iris", 0x2E7A4C)       # Sofa: green eyes
+color("iris_l", 0x5DB57B)
+color("iris_igor", 0x6A3F2E)  # Igor: brown eyes
+color("iris_igor_l", 0xA86B45)
 color("lip", 0xE0707E)
 color("emote", 0xFFF4E0, GLOW)      # emotes stay readable at night
 color("emote_heart", 0xFF6F8E, GLOW)

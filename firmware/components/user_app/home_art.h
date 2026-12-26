@@ -8,7 +8,7 @@ extern "C" {
 
 typedef struct { uint8_t w, h; const uint8_t *px; } home_sprite_t;
 
-#define HOME_PALETTE_SIZE 125
+#define HOME_PALETTE_SIZE 127
 extern const uint32_t home_palette_rgb[HOME_PALETTE_SIZE];
 extern const uint8_t home_palette_class[HOME_PALETTE_SIZE];
 extern const uint8_t home_shade[HOME_PALETTE_SIZE];  /* a darker twin, for shadows */
@@ -150,9 +150,11 @@ enum {
     HC_MOON = 119,
     HC_IRIS = 120,
     HC_IRIS_L = 121,
-    HC_LIP = 122,
-    HC_EMOTE = 123,
-    HC_EMOTE_HEART = 124,
+    HC_IRIS_IGOR = 122,
+    HC_IRIS_IGOR_L = 123,
+    HC_LIP = 124,
+    HC_EMOTE = 125,
+    HC_EMOTE_HEART = 126,
 };
 
 enum home_sprite_id {
