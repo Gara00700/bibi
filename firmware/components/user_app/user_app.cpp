@@ -22,6 +22,7 @@
 #include "freertos/FreeRTOS.h"
 #include "haptics.h"
 #include "home_gift.h"
+#include "home_life.h"
 #include "home_view.h"
 #include "i2c_bsp.h"
 #include "lcd_touch_bsp.h"
@@ -75,6 +76,13 @@ static int battery_shown = -1;
 static bool gesture_used;
 static uint32_t last_wave;
 static uint32_t handled_event;
+// Whose keychain this is: 0 Sofa, 1 Igor. Commands go to this hero.
+static int8_t me_hero = -1;
+
+static int me() {
+    if (me_hero < 0) me_hero = gift_state() == GiftState::normal ? 1 : 0;  // the gift is Sofa's
+    return me_hero;
+}
 static lv_timer_t *couple_notice_timer;
 
 static void start_awake_cycle(uint32_t) {}  // the old pet's idle moments; nothing now
@@ -637,7 +645,8 @@ void bibi_couple_event(const CoupleStatus &status) {
                        !wifi_startup_wait && !reset_open && !update_open;
     const char *kind = status.kind;
     const bool known = std::strcmp(kind, "hand") == 0 || std::strcmp(kind, "tap") == 0 ||
-                       std::strcmp(kind, "mood") == 0 || std::strcmp(kind, "wave") == 0;
+                       std::strcmp(kind, "mood") == 0 || std::strcmp(kind, "wave") == 0 ||
+                       std::strcmp(kind, "cmd") == 0;
     if (known && !ready) return;  // the same event comes again with the next poll
     if ((std::strcmp(kind, "hand") == 0 || std::strcmp(kind, "tap") == 0) && together_open_now()) {
         // Already together on screen: the live task shows it.
@@ -651,6 +660,16 @@ void bibi_couple_event(const CoupleStatus &status) {
         call_attention(text);
     } else if (std::strcmp(kind, "wave") == 0) {
         call_attention("Половинка думает о тебе");
+    } else if (std::strcmp(kind, "cmd") == 0 && status.arg < 2u * home::command_count) {
+        // The partner gave their hero a command: the same scene plays here. It
+        // does not light up the screen; it waits for the next look.
+        const int which = static_cast<int>(status.arg / 2), hero = static_cast<int>(status.arg % 2);
+        home_view_remote_command(which, hero);
+        if (!screen_asleep && !together_open_now()) {
+            char text[80];
+            home::command_notice(which, hero, text, sizeof(text));
+            say(text);
+        }
     }
     // Anything else was for the old pet: drop it.
     handled_event = status.event;
@@ -662,6 +681,20 @@ void bibi_couple_reply(CoupleRequest request, const char *reply) {
         if (!reply) say("Не получилось. Нет связи");
         else if (std::strncmp(reply, "NO", 2) == 0) say("Сначала нужен брелок половинки");
         else say("«Скучаю» летит к половинке");
+    } else if (request == CoupleRequest::command) {
+        // CMD <hex of UTF-8>: the hero's line from the server; CMD -: our own.
+        char hex[200] = "";
+        if (reply && std::sscanf(reply, "CMD %199s", hex) == 1 && std::strcmp(hex, "-") != 0) {
+            char line[100];
+            size_t n = 0;
+            for (const char *c = hex; c[0] && c[1] && n + 1 < sizeof(line); c += 2) {
+                auto v = [](char d) { return d >= '0' && d <= '9' ? d - '0' : d >= 'a' && d <= 'f' ? d - 'a' + 10 : -1; };
+                if (v(c[0]) < 0 || v(c[1]) < 0) return;
+                line[n++] = static_cast<char>(v(c[0]) << 4 | v(c[1]));
+            }
+            line[n] = 0;
+            home_view_command_line(line);
+        }
     } else if (request == CoupleRequest::meet) {
         unsigned long value = 0;
         if (reply && std::sscanf(reply, "MET %lu", &value) == 1 && !screen_asleep) say("Встреча! Вы рядом");
@@ -992,6 +1025,7 @@ static void refresh_settings_values() {
     char network[64];
     bibi_wifi_describe(network, sizeof(network));
     lv_label_set_text(ui::wifi_value, network);
+    lv_label_set_text(ui::me_value, me() ? "Игорь" : "Софа");
     lv_label_set_text(ui::near_value, !near_enabled() ? "Выкл, бережёт батарею" :
                                       near_partner_here() ? "Половинка рядом" : "Ищем половинку");
     if (!update_asked) lv_label_set_text_fmt(ui::update_value, "Сборка %d, проверить", BIBI_FIRMWARE_BUILD);
@@ -1069,6 +1103,13 @@ void ui::action(ui::Action id) {
             bibi_ota_check_now();
             lv_label_set_text(ui::update_value, "Проверяем…");
             break;
+        case ui::Action::me_toggle: {
+            me_hero = static_cast<int8_t>(1 - me());
+            const uint8_t value = static_cast<uint8_t>(me_hero);
+            save_blob("me", &value, sizeof(value));
+            refresh_settings_values();
+            break;
+        }
         case ui::Action::near_toggle: {
             near_enable(!near_enabled());
             const uint8_t near_off = near_enabled() ? 0 : 1;
@@ -1359,6 +1400,13 @@ void user_ui_init(void) {
     uint8_t said = 0;
     load_blob("pillow", &said, sizeof(said));
     hooks.pillow_said = said != 0;
+    uint8_t me_saved = 0;
+    if (load_blob("me", &me_saved, sizeof(me_saved))) me_hero = static_cast<int8_t>(me_saved ? 1 : 0);
+    hooks.me = [] { return me(); };
+    hooks.command = [](int which, int hero) {
+        if (!couple_link_request(CoupleRequest::command, static_cast<uint32_t>(which * 2 + hero)))
+            ESP_LOGW("BIBI", "A request is waiting; the command stays on this keychain");
+    };
     hooks.pillow_seen = [] {
         uint8_t one = 1;
         save_blob("pillow", &one, sizeof(one));

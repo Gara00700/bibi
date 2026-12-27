@@ -11,6 +11,7 @@ from unittest.mock import patch
 with patch.dict(os.environ, {"BIBI_DEVICE_KEY": "test-device-key"}):
     import app
     import couple
+    import together as link
 
 KEY_A = "a" * 64
 KEY_B = "b" * 64
@@ -383,6 +384,22 @@ class PetTests(CoupleTests):
         for bad in ("gift/5", "score/12", "visit/6", "me/1/3/6/1", "act/0/1", "wave/1"):
             self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
         self.assertEqual(self.call("POST", "/app-api/couple/pets/gift", {}, self.me)[0], 404)
+
+    def test_hero_commands_reach_the_partner_with_a_line(self):
+        import hero_lines
+        # Without a DeepSeek key the keychain uses its own line.
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": ""}):
+            self.assertEqual(self.pet(CODE_A, KEY_A, "cmd/3"), "CMD -\n")   # Igor kisses Sofa
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["cmd", "3"])
+        self.assertTrue(self.pet(CODE_A, KEY_A, "cmd/3").startswith("WAIT "))
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/cmd/12", device=KEY_A)[0], 400)
+        # With DeepSeek: a short line in glyphs the keychain can draw.
+        fake = lambda body: {"choices": [{"message": {"content": "«Иди ко мне, солнце! 😊»"}}]}
+        with app.ACCOUNTS.connect() as db:
+            reply = link.command(db, 1, "other", 2, 21, "2099-01-01", ask_api=fake)
+        self.assertEqual(bytes.fromhex(reply.split()[1]).decode(), "Иди ко мне, солнце!")
+        self.assertEqual(hero_lines.clean("a" * 80)[-1], "…")
+        self.assertIsNone(hero_lines.ask(0, 0, 12, ask_api=lambda body: {}))   # a broken reply
 
     def test_moods_travel_to_the_partner(self):
         self.assertEqual(self.pet(CODE_A, KEY_A, "mood/3"), "OK\n")

@@ -216,7 +216,49 @@ static void test_render_and_diff() {
     CHECK(lum(night[HC_PLUM]) < lum(lut[HC_PLUM]) && lum(lamp[HC_PLUM]) > lum(night[HC_PLUM]), "light levels");
 }
 
+// Commands play over the plan and hand the heroes back to it afterwards.
+static void test_commands() {
+    Config cfg;
+    int played = 0;
+    for (int k = 0; k < 40; ++k) {
+        const int64_t s = day0(k % 7) + 8 * 3600 + k * 1789 % (14 * 3600);
+        World base;
+        life_at(at(s), cfg, base);
+        for (int c = 0; c < command_count; ++c)
+            for (int actor = 0; actor < 2; ++actor) {
+                if (!command_possible(base, c, actor)) continue;
+                Interrupt cmd;
+                cmd.command = static_cast<int8_t>(c);
+                cmd.actor = static_cast<uint8_t>(actor);
+                cmd.start = s;
+                const uint32_t len = command_length(at(s), cfg, cmd);
+                CHECK(len > 1500 && len < 45000, "%s lasts %u ms", command_title(c), len);
+                World w;
+                bool said = false;
+                for (uint32_t t = 0; t < len; t += 250) {
+                    life_at(at(s + t / 1000, static_cast<int>(t % 1000)), cfg, w, &cmd);
+                    said = said || (w.bubble.who == actor && w.bubble.text && w.bubble.text[0]);
+                    CHECK(w.hero[actor].busy, "%s: the hero is busy during it", command_title(c));
+                }
+                CHECK(said, "%s: the hero says something", command_title(c));
+                // Long after, the world is the plan's again.
+                World later, plain;
+                life_at(at(s + len / 1000 + 90), cfg, later, &cmd);
+                life_at(at(s + len / 1000 + 90), cfg, plain);
+                for (int who = 0; who < 2; ++who)
+                    CHECK(later.hero[who].draw.x == plain.hero[who].draw.x && later.hero[who].room == plain.hero[who].room,
+                          "%s: back to the plan", command_title(c));
+                ++played;
+            }
+    }
+    CHECK(played > 50, "commands were possible only %d times", played);
+    char text[64];
+    command_notice(static_cast<int>(Command::kiss), 1, text, sizeof(text));
+    CHECK(std::strcmp(text, "Игорь поцеловал Софу") == 0, "notice: %s", text);
+}
+
 int main() {
+    test_commands();
     test_clock();
     test_deterministic();
     test_stories_and_days();

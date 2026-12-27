@@ -12,6 +12,8 @@ import hmac
 import secrets
 import time
 
+import hero_lines
+
 MOODS = 8                   # together.h: mood_count; 1..8, 0 clears
 MOOD_FRESH = 12 * 3600      # a mood shows for twelve hours
 HAND_FRESH = 3.5            # seconds a "holding" report lasts
@@ -23,7 +25,12 @@ WAVE_EVERY = 120            # seconds between two "I miss you" waves of one keyc
 MEET_EVERY = 3 * 3600       # a meeting nearby counts once per three hours
 
 
+COMMANDS = 6                # home_life.h: Command
+COMMAND_EVERY = 4           # seconds between two commands of one keychain
+
+
 def initialize(db):
+    hero_lines.initialize(db)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS pet_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, kind TEXT NOT NULL,
@@ -39,6 +46,7 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS pet_near (couple_id INTEGER PRIMARY KEY, secret BLOB NOT NULL,
                                              met_at INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS pet_meets (device TEXT PRIMARY KEY, at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS hero_commands (device TEXT PRIMARY KEY, at REAL NOT NULL);
     """)
 
 
@@ -219,3 +227,22 @@ def hand(db, couple_id, code, holding, seq=None, gaps=()):
         if row and now - row["at"] < TAP_FRESH:
             taps = f" {row['seq']} {row['gaps']}"
     return f"HAND {int(theirs)}{taps}\n"
+
+
+# ------------------------------------------------------- commands to the heroes
+
+def command(db, couple_id, code, value, hour, day, ask_api=None):
+    """One of you told their hero to do something (value = command * 2 + hero,
+    hero 0 Sofa, 1 Igor). The partner's keychain plays the same scene; the
+    reply carries the hero's line: CMD <hex of UTF-8>, or CMD - for the
+    keychain's own line. WAIT <seconds> when sent too often."""
+    now = time.time()
+    last = db.execute("SELECT at FROM hero_commands WHERE device=?", (code,)).fetchone()
+    if last and now - last[0] < COMMAND_EVERY:
+        return f"WAIT {int(COMMAND_EVERY - (now - last[0])) + 1}\n"
+    db.execute("INSERT OR REPLACE INTO hero_commands VALUES (?,?)", (code, now))
+    _notify(db, _partners(db, couple_id, code), "cmd", value)
+    line = None
+    if hero_lines._allowed_today(db, couple_id, day):
+        line = hero_lines.ask(value // 2, value % 2, hour, ask_api)
+    return f"CMD {line.encode().hex() if line else '-'}\n"

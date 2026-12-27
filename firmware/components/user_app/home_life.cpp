@@ -161,11 +161,16 @@ uint32_t path_ms(Pos from, Pos to) {
 // --------------------------------------------------------------------------
 // Story scripts. Steps run one after another for each role; SYNC waits for
 // both. Role 0 and 1 are mapped to Sofa and Igor by the plan.
-enum Op : uint8_t { GO, DO, FACE, EMOTE, SAY, PROP, SYNC, WAIT, EXPR, HOLD, TOSS, SHOW, HAT, HOP };
+enum Op : uint8_t { GO, DO, FACE, EMOTE, SAY, PROP, SYNC, WAIT, EXPR, HOLD, TOSS, SHOW, HAT, HOP,
+                    GOP,     // walk up to the other hero
+                    FACEP,   // turn to the other hero
+};
+constexpr uint8_t keep_pose = 255;  // DO: hold the pose the hero already has
 enum PropId : uint8_t { P_PLATES, P_PANCAKE_LEFT, P_PANCAKE_PAN, P_MUG_DESK, P_LAPTOP, P_BLANKET, P_TOILET, P_CURTAIN,
                         P_BAG, P_BOOK, P_FOAM };
 constexpr uint8_t own_bed = 250;     // spot: this role's side of the bed
 constexpr uint8_t mug_of_0 = 250;    // item: role 0's mug
+constexpr uint8_t mug_of_1 = 251;    // item: role 1's mug
 constexpr uint8_t side_of_0 = 250;   // blanket pulled to role 0
 constexpr uint8_t side_of_1 = 251;
 
@@ -325,6 +330,90 @@ const Story stories[] = {
     STORY(hall, "blanket", blanket, blanket_lines, "тянет одеяло", "не отдаёт одеяло"),
     STORY(hall, "welcome", welcome, welcome_lines, "вернулись домой", "встречает"),
 };
+
+// --------------------------------------------------------------------------
+// Commands: role 0 is the hero who was asked, role 1 the other one.
+#define S_GOP(w) {w, GOP, 0, 0, 0}
+#define S_FACEP(w) {w, FACEP, 0, 0, 0}
+#define S_KEEP(w, ms) {w, DO, keep_pose, 0, ms}
+
+const Step cmd_kiss[] = {
+    S_GOP(0), S_FACEP(0), S_FACEP(1),
+    S_SYNC,
+    S_EXPR(0, happy, smile), S_SAY(0, 0, 2200), S_DO(0, hug, 0, 1700), S_EMO(0, hearts, 2000),
+    S_EXPR(1, happy, smile), S_KEEP(1, 400), S_EMO(1, heart, 1800), S_KEEP(1, 1300),
+    S_SYNC,
+    S_DO(0, stand, 0, 700), S_KEEP(1, 700),
+};
+const Step cmd_hug[] = {
+    S_GOP(0), S_FACEP(0), S_FACEP(1),
+    S_SYNC,
+    S_EXPR(0, closed, smile), S_SAY(0, 0, 2400), S_DO(0, hug, 0, 2400), S_EMO(0, hearts, 2400),
+    S_EXPR(1, closed, smile), S_EMO(1, hearts, 2400), S_KEEP(1, 2400),
+    S_SYNC,
+    S_EXPR(0, happy, smile), S_DO(0, stand, 0, 600), S_EXPR(1, happy, smile), S_KEEP(1, 600),
+};
+const Step cmd_tea[] = {
+    S_GO(0, k_stove), S_FACE(0, right), S_EMO(0, steam, 2400), S_DO(0, reach, 25, 2600),
+    {0, HOLD, mug_of_1, 0, 0}, S_GOP(0), S_FACEP(0), S_FACEP(1),
+    S_SYNC,
+    S_SAY(0, 0, 2200), S_DO(0, hand_out, 0, 1100), S_HOLD(0, none), S_EXPR(0, happy, smile), S_DO(0, stand, 0, 900),
+    S_EXPR(1, happy, smile), S_KEEP(1, 900), S_EMO(1, heart, 1500), S_KEEP(1, 1100),
+};
+const Step cmd_tidy[] = {
+    S_GO(0, k_sink), S_FACE(0, back), S_PROP(0, P_FOAM, 1), S_DO(0, type, 20, 4200), S_EMO(0, drop, 1500),
+    S_PROP(0, P_PLATES, 0), S_PROP(0, P_PANCAKE_LEFT, 0), S_PROP(0, P_FOAM, 0), S_FACE(0, front),
+    S_EXPR(0, happy, open), S_SAY(0, 0, 2000), S_DO(0, cheer, 24, 1200), S_EMO(0, spark, 1200),
+    S_EXPR(0, open, smile), S_DO(0, stand, 0, 600),
+    S_KEEP(1, 100),
+};
+const Step cmd_dance[] = {
+    S_GOP(0), S_FACEP(0), S_FACEP(1),
+    S_SYNC,
+    S_FACE(0, front), S_EXPR(0, happy, open), S_SAY(0, 0, 2000), S_DO(0, dance, 22, 3200), S_EMO(0, note, 3200),
+    S_EXPR(1, happy, open), S_KEEP(1, 1200), S_EMO(1, note, 2000), S_KEEP(1, 2000),
+    S_SYNC,
+    S_EXPR(0, happy, smile), S_DO(0, stand, 0, 500), S_EXPR(1, open, smile), S_KEEP(1, 500),
+};
+const Step cmd_joke[] = {
+    S_GOP(0), S_FACEP(0), S_FACEP(1),
+    S_SYNC,
+    S_FACE(0, front), S_EXPR(0, wink, tongue), S_SAY(0, 0, 2200), S_DO(0, shrug, 0, 900), S_DO(0, dance, 14, 1500),
+    S_KEEP(1, 2400),
+    S_SYNC,
+    S_EXPR(1, happy, open), S_SAY(1, 1, 1600), S_EMO(1, note, 1600), S_KEEP(1, 1600),
+    S_EXPR(0, happy, grin), S_DO(0, cheer, 26, 1600),
+    S_SYNC,
+    S_EXPR(0, open, smile), S_DO(0, stand, 0, 400), S_EXPR(1, open, smile), S_KEEP(1, 400),
+};
+
+struct CommandInfo {
+    const Step *steps;
+    int count;
+    bool needs_partner;
+    const char *title;
+    const char *done[2];      // «поцеловала» / «поцеловал»
+    const char *object[2];    // whom: «Игоря» / «Софу»
+    const char *lines[2][3];  // what the hero says, Sofa's and Igor's
+};
+#define CMD(arr, partner, title, d0, d1, o0, o1, ...) \
+    {arr, static_cast<int>(sizeof(arr) / sizeof(arr[0])), partner, title, {d0, d1}, {o0, o1}, __VA_ARGS__}
+const CommandInfo commands[command_count] = {
+    CMD(cmd_kiss, true, "Поцеловать", "поцеловала", "поцеловал", "Игоря", "Софу",
+        {{"Чмок!", "Люблю тебя", "Мой хороший"}, {"Чмок!", "Люблю тебя", "Моя хорошая"}}),
+    CMD(cmd_hug, true, "Обнять", "обняла", "обнял", "Игоря", "Софу",
+        {{"Иди ко мне", "Обнимашки!", "Скучала"}, {"Иди ко мне", "Обнимашки!", "Скучал"}}),
+    CMD(cmd_tea, true, "Чай", "принесла чай", "принёс чай", "Игорю", "Софе",
+        {{"Твой чай", "Осторожно, горячо", "С мёдом, как любишь"}, {"Твой чай", "Осторожно, горячо", "С лимоном, как любишь"}}),
+    CMD(cmd_tidy, false, "Убрать", "навела порядок", "навёл порядок", "", "",
+        {{"Порядок!", "Блестит!", "Готово"}, {"Порядок!", "Блестит!", "Готово"}}),
+    CMD(cmd_dance, true, "Танец", "танцует для", "танцует для", "Игоря", "Софы",
+        {{"Потанцуем?", "Это наш танец", "Ля-ля-ля"}, {"Потанцуем?", "Это наш танец", "Ля-ля-ля"}}),
+    CMD(cmd_joke, true, "Рассмешить", "смешит", "смешит", "Игоря", "Софу",
+        {{"Смотри, я пингвин!", "Угадай, кто я?", "Бе-бе-бе"}, {"Смотри, я пингвин!", "Угадай, кто я?", "Бе-бе-бе"}}),
+};
+const char *const laugh_lines[] = {"Ха-ха!", "Ну ты даёшь", "Хи-хи"};
+
 enum StoryId { st_breakfast, st_work_tea, st_busy_bath, st_blanket, st_welcome, st_count };
 
 // --------------------------------------------------------------------------
@@ -629,10 +718,29 @@ void set_prop(Props &p, uint8_t id, uint8_t v, int sofa_role) {
     }
 }
 
-// Runs a story from the given start positions up to `t` (ms). With t beyond
-// the end it yields the final state and the story length.
-void eval_story(int id, bool swap, const Pos start[2], const bool pj[2], uint32_t t, StoryEval &e) {
-    const Story &st = stories[id];
+struct Script {
+    const Step *steps;
+    int count;
+    const char *const *lines;
+};
+
+// Where a hero stands to reach the other one: beside them on the floor.
+Pos beside(const Pos &other, const Pos &me) {
+    Pos p = other;
+    if (other.room == hall && other.y < 80) return pos_of(Spot::h_bed_edge);  // in bed
+    const bool left = me.x < other.x ? true : other.x > 120 ? true : other.x < 30 ? false : me.x <= other.x;
+    p.x = other.x + (left ? -15 : 15);
+    if (p.y < 94) p.y = 96;  // sitting on the sofa or at the desk: stand in front
+    if (p.x < 12) p.x = 12;
+    if (p.x > 143) p.x = 143;
+    return p;
+}
+
+// Runs a script from the given start positions up to `t` (ms). With t beyond
+// the end it yields the final state and the length. init: the heroes' poses
+// at the start (by hero), or nullptr.
+void eval_steps(const Script &st, bool swap, const Pos start[2], const bool pj[2], const ActorDraw *init,
+                uint32_t t, StoryEval &e) {
     e = StoryEval();
     const int who_of_role[2] = {swap ? 1 : 0, swap ? 0 : 1};
     const int sofa_role = swap ? 1 : 0;
@@ -645,9 +753,20 @@ void eval_story(int id, bool swap, const Pos start[2], const bool pj[2], uint32_
         s.d.y = from.y;
         s.d.pyjamas = pj[who_of_role[r]];
         s.visible = from.room != outside;
+        if (init) {
+            const ActorDraw &d0 = init[who_of_role[r]];
+            s.d.pose = d0.pose == Pose::walk ? Pose::stand : d0.pose;
+            s.d.face = d0.face;
+            s.d.item = d0.item;
+            s.d.eyes = d0.eyes;
+            s.d.mouth = d0.mouth;
+            s.d.x = d0.x;
+            s.d.y = d0.y;
+        }
         // Already in bed: keep lying.
         if (from.room == hall && from.y < 80) s.d.pose = Pose::lie;
     }
+    const Pos role_start[2] = {e.sim[0].pos, e.sim[1].pos};
     uint32_t toss_at = 0, toss_ms = 0;
     int toss_x0 = 0, toss_y0 = 0, toss_x1 = 0, toss_y1 = 0;
     for (int i = 0; i < st.count; ++i) {
@@ -701,8 +820,37 @@ void eval_story(int id, bool swap, const Pos start[2], const bool pj[2], uint32_
                 s.pose_started = s.clock;
                 break;
             }
+            case GOP:
+            case FACEP: {
+                const Pos other = role_start[1 - step.who];
+                if (step.op == FACEP) {
+                    if (s.d.pose != Pose::lie && s.d.pose != Pose::sit && s.d.pose != Pose::sit_read &&
+                        s.d.pose != Pose::sit_type && s.d.pose != Pose::sit_lean)
+                        s.d.face = other.x > s.pos.x ? Face::right : Face::left;
+                    break;
+                }
+                const Pos to = beside(other, s.pos);
+                if (s.d.pose == Pose::lie) {
+                    s.pos = pos_of(Spot::h_bed_edge);
+                    s.d.pose = Pose::stand;
+                }
+                Seg segs[8];
+                const int n = path(s.pos, to, segs);
+                for (int k = 0; k < n; ++k) {
+                    if (!s.done && t >= s.clock && t < s.clock + segs[k].ms) apply_walk(s, segs[k], t - s.clock);
+                    s.clock += segs[k].ms;
+                }
+                s.pos = to;
+                s.d.x = to.x;
+                s.d.y = to.y;
+                s.d.pose = Pose::stand;
+                s.d.face = other.x > to.x ? Face::right : Face::left;
+                s.frame10 = 0;
+                s.pose_started = s.clock;
+                break;
+            }
             case DO:
-                s.d.pose = static_cast<Pose>(step.a);
+                if (step.a != keep_pose) s.d.pose = static_cast<Pose>(step.a);
                 s.frame10 = step.b;
                 s.pose_started = s.clock;
                 if (!s.done && t >= s.clock && t < s.clock + step.ms) {
@@ -747,6 +895,7 @@ void eval_story(int id, bool swap, const Pos start[2], const bool pj[2], uint32_
                 break;
             case HOLD:
                 if (step.a == mug_of_0) s.d.item = who_of_role[0] == 0 ? Item::mug_s : Item::mug_i;
+                else if (step.a == mug_of_1) s.d.item = who_of_role[1] == 0 ? Item::mug_s : Item::mug_i;
                 else s.d.item = static_cast<Item>(step.a);
                 break;
             case EMOTE:
@@ -788,6 +937,7 @@ void eval_story(int id, bool swap, const Pos start[2], const bool pj[2], uint32_
     for (auto &s : e.sim) {
         if (s.clock > end) end = s.clock;
     }
+    (void)role_start;
     e.length = end;
     for (auto &s : e.sim) {
         if (!s.done) {
@@ -805,6 +955,11 @@ void eval_story(int id, bool swap, const Pos start[2], const bool pj[2], uint32_
         e.props.fly_x = toss_x0 + (toss_x1 - toss_x0) * k / 1000;
         e.props.fly_y = toss_y0 + (toss_y1 - toss_y0) * k / 1000 - 30 * k * (1000 - k) / 250000;
     }
+}
+
+void eval_story(int id, bool swap, const Pos start[2], const bool pj[2], uint32_t t, StoryEval &e) {
+    const Story &st = stories[id];
+    eval_steps(Script{st.steps, st.count, st.lines}, swap, start, pj, nullptr, t, e);
 }
 
 // --------------------------------------------------------------------------
@@ -1013,7 +1168,7 @@ Clock clock_from_local(int64_t local) {
     return c;
 }
 
-void life_at(const Clock &clock, const Config &config, World &w) {
+static void life_base(const Clock &clock, const Config &config, World &w) {
     ensure_plan(clock, config);
     const Plan &p = cached;
     w = World();
@@ -1228,6 +1383,157 @@ int life_plan_text(const Clock &clock, const Config &config, char *out, int capa
     }
     if (n >= capacity) n = capacity - 1;
     return n;
+}
+
+}  // namespace home
+
+// ---------------------------------------------------------------- commands
+
+namespace home {
+namespace {
+
+const char *command_line(const Interrupt &cmd) {
+    if (cmd.line && cmd.line[0]) return cmd.line;
+    const uint32_t pick = static_cast<uint32_t>(cmd.start) % 3;
+    return commands[cmd.command].lines[cmd.actor][pick];
+}
+
+bool in_sight(const Hero &h) { return h.room != outside && h.visible; }
+
+// Plays the command over a world computed without it.
+void apply_command(const Clock &clock, const Config &config, const Interrupt &cmd, World &w) {
+    if (cmd.command < 0 || cmd.command >= command_count) return;
+    const int64_t now_ms = clock.seconds * 1000 + clock.ms;
+    const int64_t start_ms = cmd.start * 1000 + cmd.start_ms;
+    if (now_ms < start_ms) return;
+    const uint32_t t = static_cast<uint32_t>(now_ms - start_ms > 600000 ? 600000 : now_ms - start_ms);
+    Clock start = clock_from_local(cmd.start);
+    start.ms = cmd.start_ms;
+    World w0;
+    life_base(start, config, w0);
+    const CommandInfo &info = commands[cmd.command];
+    if (!command_possible(w0, cmd.command, cmd.actor)) return;
+    Pos pos[2];
+    ActorDraw init[2];
+    bool pj[2];
+    for (int who = 0; who < 2; ++who) {
+        pos[who] = {w0.hero[who].room, w0.hero[who].draw.x, w0.hero[who].draw.y};
+        init[who] = w0.hero[who].draw;
+        pj[who] = w0.hero[who].draw.pyjamas;
+    }
+    const char *lines[2] = {command_line(cmd), laugh_lines[static_cast<uint32_t>(cmd.start / 7) % 3]};
+    StoryEval e;
+    eval_steps(Script{info.steps, info.count, lines}, cmd.actor == 1, pos, pj, init, t, e);
+    if (t < e.length) {
+        for (int r = 0; r < 2; ++r) {
+            const int who = cmd.actor == 1 ? 1 - r : r;
+            if (r == 1 && !info.needs_partner) continue;
+            Hero &h = w.hero[who];
+            const Sim &sim = e.sim[r];
+            h.draw = sim.at_t;
+            h.draw.who = who ? Who::igor : Who::sofa;
+            h.draw.pyjamas = pj[who];
+            h.room = sim.pos_t.room;
+            h.visible = sim.visible_t && sim.pos_t.room != outside;
+            h.busy = true;
+            h.emote = Emote::none;
+            if (sim.emote != Emote::none && t - sim.emote_at < sim.emote_ms) {
+                h.emote = sim.emote;
+                h.emote_age = t - sim.emote_at;
+            }
+        }
+        if (e.props.foam) w.props.foam = true;
+        if (cmd.command == static_cast<int>(Command::tidy) && t > e.length / 2) {
+            w.props.plates = 0;
+            w.props.pancake_left = false;
+            w.props.foam = false;
+        }
+        if (e.bubble.who >= 0) w.bubble = e.bubble;
+        w.focus = w.hero[cmd.actor].room == outside ? w.focus : w.hero[cmd.actor].room;
+        // The light goes on where the hero walks in the dark.
+        for (int who = 0; who < 2; ++who) {
+            const Room r = w.hero[who].room;
+            if (r < room_count && w.light[r].day < 800) w.light[r].lamp = 1000;
+        }
+        return;
+    }
+    // Afterwards each one walks back to what the plan has them doing now.
+    const uint32_t after = t - e.length;
+    for (int r = 0; r < 2; ++r) {
+        if (r == 1 && !info.needs_partner) continue;
+        const int who = cmd.actor == 1 ? 1 - r : r;
+        Hero &h = w.hero[who];
+        if (h.room == outside) continue;
+        const Pos from = e.sim[r].pos;
+        const Pos to = {h.room, h.draw.x, h.draw.y};
+        Seg segs[8];
+        const int n = path(from, to, segs);
+        uint32_t acc = 0;
+        for (int k = 0; k < n; ++k) {
+            if (after < acc + segs[k].ms) {
+                Sim sim;
+                sim.d = h.draw;
+                sim.d.pose = Pose::stand;
+                sim.d.item = Item::none;
+                apply_walk(sim, segs[k], after - acc);
+                h.draw = sim.at_t;
+                h.room = segs[k].room;
+                h.visible = !segs[k].hidden;
+                break;
+            }
+            acc += segs[k].ms;
+        }
+    }
+    if (cmd.command == static_cast<int>(Command::tidy)) {
+        w.props.plates = 0;
+        w.props.pancake_left = false;
+    }
+}
+
+}  // namespace
+
+const char *command_title(int command) {
+    return command >= 0 && command < command_count ? commands[command].title : "";
+}
+
+void command_notice(int command, int actor, char *out, int capacity) {
+    if (command < 0 || command >= command_count || capacity <= 0) return;
+    const CommandInfo &info = commands[command];
+    const char *name = actor ? "Игорь" : "Софа";
+    if (info.object[actor][0]) std::snprintf(out, static_cast<size_t>(capacity), "%s %s %s", name, info.done[actor], info.object[actor]);
+    else std::snprintf(out, static_cast<size_t>(capacity), "%s %s", name, info.done[actor]);
+}
+
+bool command_possible(const World &w, int command, int actor) {
+    if (command < 0 || command >= command_count || actor < 0 || actor > 1) return false;
+    const Hero &me = w.hero[actor], &other = w.hero[1 - actor];
+    if (!in_sight(me) || me.draw.pose == Pose::lie) return false;
+    if (commands[command].needs_partner && !in_sight(other)) return false;
+    return true;
+}
+
+uint32_t command_length(const Clock &start, const Config &config, const Interrupt &cmd) {
+    if (cmd.command < 0 || cmd.command >= command_count) return 0;
+    World w0;
+    life_base(start, config, w0);
+    Pos pos[2];
+    ActorDraw init[2];
+    bool pj[2];
+    for (int who = 0; who < 2; ++who) {
+        pos[who] = {w0.hero[who].room, w0.hero[who].draw.x, w0.hero[who].draw.y};
+        init[who] = w0.hero[who].draw;
+        pj[who] = w0.hero[who].draw.pyjamas;
+    }
+    const CommandInfo &info = commands[cmd.command];
+    const char *lines[2] = {"", ""};
+    StoryEval e;
+    eval_steps(Script{info.steps, info.count, lines}, cmd.actor == 1, pos, pj, init, UINT32_MAX, e);
+    return e.length;
+}
+
+void life_at(const Clock &clock, const Config &config, World &w, const Interrupt *command) {
+    life_base(clock, config, w);
+    if (command) apply_command(clock, config, *command, w);
 }
 
 }  // namespace home

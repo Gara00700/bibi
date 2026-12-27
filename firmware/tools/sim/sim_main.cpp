@@ -173,6 +173,16 @@ int main(int argc, char **argv) {
                 if (i % 3 == 0) save("prologue", saved++);
             }
         }},
+        {"commands", [] {
+            flat_scene("commands-before", local_at(2026, 12, 29, 20, 30), 2, 1, "20:30");
+            home_view_set_visible(true);
+            home_view_open_commands(1);
+            run("commands", 8, [](int) {});
+            lv_obj_set_hidden(ui::battery_ring, false);
+            home_view_give_command(0, 1);
+            run("command-kiss", 150, [](int) {});
+            home_view_set_visible(false);
+        }},
         {"settings", [] {
             lv_label_set_text(ui::vibration_value, "Средне");
             lv_label_set_text(ui::near_value, "Половинка рядом");

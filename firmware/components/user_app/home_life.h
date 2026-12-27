@@ -94,9 +94,28 @@ struct Config {
 const char *spot_name(Spot spot);
 Room spot_room(Spot spot);
 
+// A command one of you gave your hero («Поцелуй», «Убери вещи»...): a short
+// scene that plays over the day's plan, then everyone walks back to it.
+enum class Command : uint8_t { kiss, hug, tea, tidy, dance, joke, count };
+struct Interrupt {
+    int8_t command = -1;      // Command, or -1 for none
+    uint8_t actor = 0;        // 0 Sofa, 1 Igor
+    int64_t start = 0;        // local seconds when it began
+    int16_t start_ms = 0;
+    const char *line = nullptr;  // what the hero says; nullptr: a line of our own
+};
+constexpr int command_count = static_cast<int>(Command::count);
+const char *command_title(int command);           // «Поцеловать»
+// «Игорь поцеловал Софу», for the partner's keychain.
+void command_notice(int command, int actor, char *out, int capacity);
+// Whether the command can play now (both at home and in sight when it needs the other).
+bool command_possible(const World &w, int command, int actor);
+// The length of the scene in ms, from the world at its start.
+uint32_t command_length(const Clock &start, const Config &config, const Interrupt &cmd);
+
 // The world at one moment. Cheap enough to call every frame; the day plan is
 // cached inside and rebuilt when the date or the config changes.
-void life_at(const Clock &clock, const Config &config, World &out);
+void life_at(const Clock &clock, const Config &config, World &out, const Interrupt *command = nullptr);
 
 // Debug and tests: the stories of a day as text, and the story names.
 int life_stories_count();

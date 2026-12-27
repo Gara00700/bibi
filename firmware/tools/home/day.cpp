@@ -143,6 +143,25 @@ int main(int argc, char **argv) {
             t += 1000 / fps;
             if (t >= (key ? prologue::t_key_end : prologue::t_end) + 1500) break;
         }
+    } else if (mode == "command") {
+        // argv[4]: command number, argv[5]: actor 0 Sofa / 1 Igor.
+        Interrupt cmd;
+        cmd.command = static_cast<int8_t>(std::atoi(argv[4]));
+        cmd.actor = static_cast<uint8_t>(std::atoi(argv[5]));
+        cmd.start = base;
+        const uint32_t len = command_length(clock_from_local(base), config, cmd);
+        const int fps = 12;
+        for (int i = 0; i * 1000 / fps < static_cast<int>(len) + 4000; ++i) {
+            const int64_t ms = static_cast<int64_t>(i) * 1000 / fps;
+            Clock c = clock_from_local(base + ms / 1000);
+            c.ms = static_cast<int>(ms % 1000);
+            life_at(c, config, w, &cmd);
+            const Room room = w.hero[cmd.actor].room == outside ? hall : w.hero[cmd.actor].room;
+            relight(w.light[room], lut);
+            render_room(frame, w, room, static_cast<uint32_t>(ms));
+            save(dir, i, lut);
+            meta(m, i, w, room, base + ms / 1000);
+        }
     } else if (mode == "wake") {
         const int count = std::atoi(argv[4]);
         uint32_t r = 12345;

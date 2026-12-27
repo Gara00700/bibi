@@ -146,6 +146,19 @@ def main():
         subprocess.run([str(binary), "prologue", str(folder), variant] + (["key"] if key else []), check=True)
         decorate(folder, 12, name, label=False)
         shutil.rmtree(folder, ignore_errors=True)
+    elif mode == "command":
+        names = ["kiss", "hug", "tea", "tidy", "dance", "joke"]
+        cmd = names.index(sys.argv[2])
+        actor = int(sys.argv[3]) if len(sys.argv) > 3 else 1
+        when = sys.argv[4] if len(sys.argv) > 4 else "2026-12-29 20:30"
+        d = dt.datetime.strptime(when, "%Y-%m-%d %H:%M")
+        start = int((d - dt.datetime(1970, 1, 1)).total_seconds())
+        name = f"command_{sys.argv[2]}"
+        folder = OUT / name
+        shutil.rmtree(folder, ignore_errors=True)
+        subprocess.run([str(binary), "command", str(folder), str(start), str(cmd), str(actor)], check=True)
+        decorate(folder, 12, name)
+        shutil.rmtree(folder, ignore_errors=True)
     elif mode == "wake":
         date = sys.argv[2] if len(sys.argv) > 2 else "2026-12-28"
         folder = OUT / "wake"

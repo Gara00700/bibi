@@ -466,6 +466,9 @@ class Handler(BaseHTTPRequestHandler):
             elif (name == "hand" and 3 <= len(args) <= 2 + link.TAP_BATCH and args[0] in ("0", "1")
                   and numbers[1] <= 65535 and all(gap <= link.TAP_GAP_MAX for gap in numbers[2:])):
                 reply = link.hand(db, couple_id, code, args[0] == "1", numbers[1], numbers[2:])
+            elif name == "cmd" and len(args) == 1 and numbers[0] < 2 * link.COMMANDS:
+                hour = datetime.now(ZoneInfo("Europe/Moscow")).hour
+                reply = link.command(db, couple_id, code, numbers[0], hour, today())
             elif name == "seen" and len(args) == 1:
                 link.seen(db, code, numbers[0])
                 reply = "OK\n"

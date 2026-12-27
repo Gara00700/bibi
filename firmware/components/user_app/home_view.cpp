@@ -84,6 +84,24 @@ const char *local_line;   // a line from a tap («Вообще-то наш.»)
 int local_line_who = -1;
 uint32_t local_line_until;
 
+// Commands to the heroes.
+Interrupt command;
+char command_text[100];
+uint32_t command_until;          // lv tick: after this the command is forgotten
+int pending_command = -1, pending_hero = 0;
+uint32_t pending_at;
+lv_obj_t *ring, *ring_title, *ring_buttons[command_count];
+int ring_hero = 1;
+
+const Interrupt *active_command() {
+    if (command.command < 0) return nullptr;
+    if (static_cast<int32_t>(command_until - lv_tick_get()) <= 0) {
+        command.command = -1;
+        return nullptr;
+    }
+    return &command;
+}
+
 // Touch.
 uint32_t pressed_at;
 bool pressing;
@@ -419,7 +437,7 @@ void flat_tick(uint32_t now) {
     Clock clock;
     get_clock(clock);
     const uint32_t t0 = micros();
-    life_at(clock, config, world);
+    life_at(clock, config, world, active_command());
     apply_overrides(now);
     // Room change: a quick dip to dark and back.
     Light light = world.light[room];
@@ -606,6 +624,91 @@ void tick(lv_timer_t *) {
     flat_tick(now);
 }
 
+void close_ring() {
+    if (ring) lv_obj_set_hidden(ring, true);
+}
+
+void say_status(const char *text, uint32_t now) {
+    lv_label_set_text(status_label, text);
+    status_until = now + 2600;
+}
+
+void start_command(int which, int hero, bool remote) {
+    close_ring();
+    const uint32_t now = lv_tick_get();
+    Clock clock;
+    get_clock(clock);
+    World w;
+    life_at(clock, config, w);
+    if (!command_possible(w, which, hero)) {
+        if (!remote) {
+            const Hero &other = w.hero[1 - hero];
+            say_status(w.hero[hero].draw.pose == Pose::lie ? "Тсс, спит" :
+                       other.room == outside ? (hero ? "Софы нет дома" : "Игоря нет дома") :
+                       "Сейчас не выйдет", now);
+        }
+        return;
+    }
+    command = Interrupt();
+    command.command = static_cast<int8_t>(which);
+    command.actor = static_cast<uint8_t>(hero);
+    command.start = clock.seconds;
+    command.start_ms = static_cast<int16_t>(clock.ms);
+    command_text[0] = 0;
+    command_until = now + command_length(clock, config, command) + 60000;
+    // Watch it where it happens.
+    if (w.hero[hero].room != outside && w.hero[hero].room != room) go_room(w.hero[hero].room, now);
+    if (!remote && hooks.command) hooks.command(which, hero);
+}
+
+void open_ring(int hero, uint32_t now) {
+    if (!ring) return;
+    ring_hero = hero;
+    lv_label_set_text(ring_title, hero ? "Что сделать Игорю?" : "Что сделать Софе?");
+    lv_obj_set_hidden(ring, false);
+    lv_obj_move_foreground(ring);
+    (void)now;
+}
+
+void build_ring(lv_obj_t *screen) {
+    ring = lv_obj_create(screen);
+    lv_obj_remove_style_all(ring);
+    lv_obj_set_size(ring, side + 1, side + 1);
+    lv_obj_set_pos(ring, 0, 0);
+    lv_obj_set_style_bg_color(ring, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(ring, LV_OPA_60, 0);
+    lv_obj_set_scrollable(ring, false);
+    lv_obj_add_event_cb(ring, [](lv_event_t *) { close_ring(); }, LV_EVENT_CLICKED, nullptr);
+    ring_title = text(ring, &bibi_font_20, cream);
+    lv_obj_align(ring_title, LV_ALIGN_CENTER, 0, 0);
+    for (int i = 0; i < command_count; ++i) {
+        const float angle = (-90 + 60 * i) * 0.0174533f;
+        lv_obj_t *b = lv_button_create(ring);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_size(b, 128, 52);
+        lv_obj_align(b, LV_ALIGN_CENTER, static_cast<int>(lv_trigo_cos(static_cast<int16_t>(-90 + 60 * i)) * 150 / 32767),
+                     static_cast<int>(lv_trigo_sin(static_cast<int16_t>(-90 + 60 * i)) * 150 / 32767));
+        (void)angle;
+        lv_obj_set_style_radius(b, 26, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(0x251D19), 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(0x3B2219), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(b, lv_color_hex(0xFF8A5B), 0);
+        lv_obj_set_style_border_width(b, 2, 0);
+        lv_obj_t *l = text(b, &bibi_font_16, cream);
+        lv_label_set_text(l, command_title(i));
+        lv_obj_center(l);
+        lv_obj_add_event_cb(b, [](lv_event_t *e) {
+            const int which = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+            close_ring();
+            start_command(which, ring_hero, false);
+            lv_event_stop_bubbling(e);
+        }, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+        ring_buttons[i] = b;
+    }
+    lv_obj_set_hidden(ring, true);
+}
+
 }  // namespace
 
 void home_view_init(lv_obj_t *screen, const HomeHooks &h) {
@@ -691,6 +794,7 @@ void home_view_init(lv_obj_t *screen, const HomeHooks &h) {
     lv_label_set_text(hl, "Мы дома!");
     lv_obj_center(hl);
 
+    build_ring(screen);
     lv_display_add_event_cb(lv_display_get_default(), on_refr_ready, LV_EVENT_REFR_READY, nullptr);
     timer = lv_timer_create(tick, 33, nullptr);
 }
@@ -700,7 +804,10 @@ void home_view_set_visible(bool v) {
     if (v == visible) return;
     visible = v;
     lv_obj_set_hidden(canvas, !v && mode == Mode::flat);
-    if (!v && mode == Mode::flat) hide_overlay();
+    if (!v && mode == Mode::flat) {
+        hide_overlay();
+        close_ring();
+    }
     if (v) full_redraw = true;
 }
 
@@ -710,12 +817,19 @@ void home_view_wake() {
     if (mode != Mode::flat || !canvas) return;
     Clock clock;
     get_clock(clock);
-    life_at(clock, config, world);
+    life_at(clock, config, world, active_command());
     room = world.focus;
     manual_room = false;
     fading = false;
     full_redraw = true;
     perf.wake_at = lv_tick_get();
+    // A command the partner gave while the screen was dark.
+    if (pending_command >= 0 && lv_tick_get() - pending_at < 30 * 60 * 1000) {
+        const int which = pending_command;
+        pending_command = -1;
+        start_command(which, pending_hero, true);
+        if (command.command >= 0) room = world.hero[pending_hero].room == outside ? room : world.hero[pending_hero].room;
+    }
 }
 
 bool home_view_touch(lv_event_t *event) {
@@ -794,6 +908,12 @@ bool home_view_touch(lv_event_t *event) {
         Rect b;
         if (!hero_bounds(world, who, room, b)) continue;
         if (wx >= b.x0 - 3 && wx <= b.x1 + 3 && wy >= b.y0 - 3 && wy <= b.y1 + 3) {
+            // Your own hero takes commands; the other one waves.
+            const int me = hooks.me ? hooks.me() : 1;
+            if (who == me && world.hero[who].draw.pose != Pose::lie && !active_command()) {
+                open_ring(who, now);
+                return true;
+            }
             overrides[who].who = who;
             overrides[who].pose = Pose::wave;
             overrides[who].emote = world.hero[who].draw.pose == Pose::lie ? Emote::zzz : Emote::none;
@@ -928,6 +1048,29 @@ void home_view_paint_hero(uint16_t *dst, int w, int h, int who, bool happy) {
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x) dst[y * w + x] = colors[tmp->at(x0 + x / scale, y0 + y / scale)];
 }
+
+void home_view_command_line(const char *line) {
+    if (command.command < 0 || !line) return;
+    std::snprintf(command_text, sizeof(command_text), "%s", line);
+    command.line = command_text;
+}
+
+void home_view_remote_command(int which, int hero) {
+    if (which < 0 || which >= command_count || hero < 0 || hero > 1) return;
+    if (visible && mode == Mode::flat) {
+        start_command(which, hero, true);
+    } else {
+        pending_command = which;
+        pending_hero = hero;
+        pending_at = lv_tick_get();
+    }
+}
+
+bool home_view_commands_open() { return ring && !lv_obj_is_hidden(ring); }
+
+void home_view_open_commands(int hero) { open_ring(hero, lv_tick_get()); }
+
+void home_view_give_command(int which, int hero) { start_command(which, hero, false); }
 
 int home_view_plan_text(char *out, int capacity) {
     Clock clock;

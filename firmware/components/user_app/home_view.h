@@ -15,6 +15,9 @@ struct HomeHooks {
     bool (*needs_wifi)() = nullptr;          // a new keychain: end the prologue with the key
     void (*pillow_seen)() = nullptr;         // remember the «Вообще-то наш» tap
     bool pillow_said = false;
+    int (*me)() = nullptr;                   // whose keychain: 0 Sofa, 1 Igor
+    // A command given here (home_life.h: Command, hero 0/1): send it to the partner.
+    void (*command)(int command, int hero) = nullptr;
 };
 
 void home_view_init(lv_obj_t *screen, const HomeHooks &hooks);
@@ -44,6 +47,15 @@ void home_view_welcome_home(void (*done)());
 // Paints Sofa (0) or Igor (1) standing, three times larger, on black into a
 // w x h RGB565 buffer (90 x 120 fits a hero). For the heart screen.
 void home_view_paint_hero(uint16_t *dst, int w, int h, int who, bool happy);
+
+// Commands to the heroes. The server's line for the running command (UTF-8),
+// and a command the partner gave: it plays now, or when the screen wakes
+// within half an hour.
+void home_view_command_line(const char *line);
+void home_view_remote_command(int command, int hero);
+bool home_view_commands_open();
+void home_view_open_commands(int hero);   // the ring of commands (also for previews)
+void home_view_give_command(int command, int hero);
 
 int home_view_plan_text(char *out, int capacity);
 int home_view_perf_text(char *out, int capacity);
