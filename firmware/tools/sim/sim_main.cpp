@@ -193,13 +193,30 @@ int main(int argc, char **argv) {
             run("invite-question", 10, [](int) {});
             home_view_set_visible(false);
         }},
+        {"shop", [] {
+            flat_scene("shop-before", local_at(2026, 12, 29, 20, 40), 2, 1, "20:40");
+            home_view_set_visible(true);
+            lv_obj_set_hidden(ui::battery_ring, false);
+            const int8_t worn[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+            home_view_shop_state(47, 0, worn);
+            home_view_open_shop();
+            run("shop-walls", 10, [](int) {});
+            for (int i = 0; i < 15; ++i) home_view_shop_step_for_preview(1);
+            run("shop-blanket", 10, [](int) {});
+            const int8_t on[8] = {1, -1, -1, 9, -1, 15, -1, -1};
+            home_view_shop_state(7, 1u << 1 | 1u << 9 | 1u << 15, on);
+            run("shop-bought", 10, [](int) {});
+            home_view_close_shop();
+            run("shop-after", 10, [](int) {});
+            home_view_set_visible(false);
+        }},
         {"settings", [] {
             lv_label_set_text(ui::volume_value, "Громко");
             lv_label_set_text(ui::vibration_value, "В сценках");
             lv_label_set_text(ui::me_value, "Игорь");
             lv_label_set_text(ui::near_value, "Половинка рядом");
             lv_label_set_text(ui::wifi_value, "Телефон: iPhone Ани");
-            lv_label_set_text(ui::update_value, "Сборка 22, проверить");
+            lv_label_set_text(ui::update_value, "Сборка 23, проверить");
             lv_obj_set_hidden(ui::settings_panel, false);
             lv_obj_update_layout(ui::settings_panel);
             ui::scroll_settings_to(1, false);

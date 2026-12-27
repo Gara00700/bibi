@@ -29,7 +29,7 @@ FLAGS = ["-O2", "-g0", "-DLV_CONF_INCLUDE_SIMPLE", "-DBIBI_SIMULATOR", f"-I{HERE
 APP_SOURCES = ["icons.cpp", "together.cpp", "power_fx.cpp", "update_fx.cpp", "reaction_art.c", "ui.cpp",
                "photo_reactions.cpp", "bibi_font_16.c", "bibi_font_20.c", "bibi_font_26.c",
                "home_art.c", "home_gfx.cpp", "home_actor.cpp", "home_life.cpp", "home_scene.cpp", "home_prologue.cpp",
-               "home_view.cpp"]
+               "home_view.cpp", "home_shop.cpp"]
 
 
 def compile_one(source: Path, object_file: Path, cpp=False):

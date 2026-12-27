@@ -26,6 +26,7 @@ uint32_t seen_event;
 
 // Sync task only.
 char reply[160];
+char shop_page[256];
 EXT_RAM_BSS_ATTR char lines_page[4096];  // PSRAM: read once in hours
 TickType_t lines_at;
 bool lines_once;
@@ -158,13 +159,24 @@ void couple_link_run(const CoupleStatus &status) {
             case CoupleRequest::reply: std::snprintf(path, sizeof(path), "pet/reply/%" PRIu32, ask_arg); break;
             case CoupleRequest::box_leave: std::snprintf(path, sizeof(path), "pet/box/leave"); break;
             case CoupleRequest::box_open: std::snprintf(path, sizeof(path), "pet/box/open"); break;
+            case CoupleRequest::shop: break;
+            case CoupleRequest::buy:
+                std::snprintf(path, sizeof(path), "pet/buy/%" PRIu32 "/%" PRIu32, ask_arg & 0xFF, ask_arg >> 8);
+                break;
+            case CoupleRequest::wear: std::snprintf(path, sizeof(path), "pet/wear/%" PRIu32, ask_arg); break;
+            case CoupleRequest::wear_off: std::snprintf(path, sizeof(path), "pet/wear/off/%" PRIu32, ask_arg); break;
             default: std::snprintf(path, sizeof(path), "pet/cmd/%" PRIu32, ask_arg); break;
         }
-        const bool ok = call(path, true, reply, sizeof(reply));
+        const bool shop = ask == CoupleRequest::shop || ask == CoupleRequest::buy || ask == CoupleRequest::wear ||
+                          ask == CoupleRequest::wear_off;
+        const bool ok = ask == CoupleRequest::shop || call(path, true, reply, sizeof(reply));
         if (!ok) ESP_LOGW(TAG, "%s: no answer", path);
+        const bool state = shop && call("pet/home", false, shop_page, sizeof(shop_page) - 1) &&
+                           std::strncmp(shop_page, "WALLET ", 7) == 0;
         if (lvgl_lock(1000)) {
             request = CoupleRequest::none;
-            bibi_couple_reply(ask, ok ? reply : nullptr);
+            if (ask != CoupleRequest::shop) bibi_couple_reply(ask, ok ? reply : nullptr);
+            if (shop) bibi_shop_state(state ? shop_page : nullptr);
             lvgl_unlock();
         }
     }

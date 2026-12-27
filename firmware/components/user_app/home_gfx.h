@@ -29,6 +29,10 @@ struct Light {
     bool operator!=(const Light &o) const { return !(*this == o); }
 };
 
+// Things bought in the shop recolour palette entries (home_shop.cpp).
+void set_palette_override(int index, uint32_t rgb);
+void clear_palette_overrides();
+
 // RGB565 colours for every palette index under the given light.
 void relight(const Light &light, uint16_t out[256]);
 

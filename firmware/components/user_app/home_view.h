@@ -30,6 +30,11 @@ struct HomeHooks {
     void (*box_open)() = nullptr;
     void (*box_saved)(bool waiting) = nullptr;   // remember an unopened box across restarts
     bool box_waiting = false;
+    // The shop (home_shop.h): false when a request already waits. The answer comes back
+    // through home_view_shop_reply and home_view_shop_state.
+    bool (*shop_buy)(int item) = nullptr;
+    bool (*shop_wear)(int item, bool on) = nullptr;
+    void (*shop_open)() = nullptr;           // ask the server for the wallet
 };
 
 void home_view_init(lv_obj_t *screen, const HomeHooks &hooks);
@@ -79,3 +84,13 @@ void home_view_give_command(int command, int hero);
 
 int home_view_plan_text(char *out, int capacity);
 int home_view_perf_text(char *out, int capacity);
+
+// The shop: swipe up on the flat. The shared wallet (coins < 0: not known yet),
+// owned items as bits and the item worn in each of the 8 slots (-1 none).
+void home_view_open_shop();
+bool home_view_shop_open();
+void home_view_close_shop();
+void home_view_shop_state(int coins, uint32_t owned, const int8_t worn[8]);
+// The server's answer to a purchase or a change: BOUGHT/POOR/OWNED/OK/NOT_OWNED, nullptr offline.
+void home_view_shop_reply(const char *reply);
+void home_view_shop_step_for_preview(int step);   // the next item, as a swipe does (previews)

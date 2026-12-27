@@ -8,6 +8,7 @@
 #include "home_life.h"
 #include "home_prologue.h"
 #include "home_scene.h"
+#include "home_shop.h"
 
 #ifdef BIBI_SIMULATOR
 #include "home_gift.h"
@@ -421,8 +422,11 @@ void push(uint32_t now) {
     cur = t;
 }
 
+bool palette_dirty;   // the shop changed a colour: relight even under the same light
+
 void set_light(const Light &l) {
-    if (l != shown_light) {
+    if (l != shown_light || palette_dirty) {
+        palette_dirty = false;
         shown_light = l;
         relight(l, lut);
         full_redraw = true;
@@ -880,6 +884,130 @@ void show_question() {
     feel(Feel::hello);
 }
 
+
+// ------------------------------------------------------------------------
+// The shop: one thing at a time on a card, the room behind it already wearing it.
+int shop_coins = -1;              // unknown until the server answers
+uint32_t shop_owned;              // bit per item
+int8_t shop_worn[shop_slots] = {-1, -1, -1, -1, -1, -1, -1, -1};
+int shop_index;
+bool shop_busy;                   // a request is on its way
+lv_obj_t *shop, *shop_name, *shop_price, *shop_count, *shop_button, *shop_button_label;
+
+const char *coin_word(int n) {
+    const int d = n % 10, h = n % 100;
+    if (d == 1 && h != 11) return "монета";
+    if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return "монеты";
+    return "монет";
+}
+
+void shop_repaint() {
+    shop_apply(shop_worn, shop && !lv_obj_is_hidden(shop) ? shop_index : -1);
+    palette_dirty = true;
+}
+
+void shop_show() {
+    if (!shop) return;
+    static char price[48], count[48];
+    const ShopItem &item = shop_item(shop_index);
+    lv_label_set_text(shop_name, item.name);
+    const bool owned = shop_owned >> shop_index & 1;
+    const bool worn = shop_worn[item.slot] == shop_index;
+    if (worn) std::snprintf(price, sizeof(price), "Уже у нас дома");
+    else if (owned) std::snprintf(price, sizeof(price), "Наше, лежит в шкафу");
+    else std::snprintf(price, sizeof(price), "%d %s", item.price, coin_word(item.price));
+    lv_label_set_text(shop_price, price);
+    if (shop_coins < 0) std::snprintf(count, sizeof(count), "%d/%d — считаем монеты…", shop_index + 1, shop_items);
+    else std::snprintf(count, sizeof(count), "%d/%d — у нас %d %s", shop_index + 1, shop_items, shop_coins,
+                       coin_word(shop_coins));
+    lv_label_set_text(shop_count, count);
+    lv_label_set_text(shop_button_label, shop_busy ? "Секунду…" : worn ? "Снять" : owned ? "Надеть" :
+                                         shop_coins >= 0 && shop_coins < item.price ? "Копим" : "Купить");
+    shop_repaint();
+    if (item.room != room) go_room(static_cast<Room>(item.room), lv_tick_get());
+}
+
+void shop_step(int step) {
+    shop_index = (shop_index + step + shop_items) % shop_items;
+    feel(Feel::tap);
+    shop_show();
+}
+
+void close_shop() {
+    if (!shop || lv_obj_is_hidden(shop)) return;
+    lv_obj_set_hidden(shop, true);
+    shop_repaint();
+}
+
+void shop_press(lv_event_t *e) {
+    lv_event_stop_bubbling(e);
+    if (shop_busy) return;
+    const ShopItem &item = shop_item(shop_index);
+    const uint32_t now = lv_tick_get();
+    const bool owned = shop_owned >> shop_index & 1;
+    if (!owned) {
+        if (shop_coins < 0) {
+            say_status("Нет связи с сервером", now);
+            return;
+        }
+        if (shop_coins < item.price) {
+            say_status("Монеты капают за встречи и сюрпризы", now);
+            return;
+        }
+        if (!hooks.shop_buy || !hooks.shop_buy(shop_index)) return;
+    } else {
+        const bool on = shop_worn[item.slot] != shop_index;
+        if (!hooks.shop_wear || !hooks.shop_wear(shop_index, on)) return;
+    }
+    shop_busy = true;
+    shop_show();
+}
+
+void build_shop(lv_obj_t *screen) {
+    shop = lv_obj_create(screen);
+    lv_obj_remove_style_all(shop);
+    lv_obj_set_size(shop, side + 1, side + 1);
+    lv_obj_set_pos(shop, 0, 0);
+    lv_obj_set_scrollable(shop, false);
+    lv_obj_set_gesture_bubble(shop, false);
+    lv_obj_add_event_cb(shop, [](lv_event_t *) { close_shop(); }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(shop, [](lv_event_t *e) {
+        const lv_event_code_t c = lv_event_get_code(e);
+        if (c == LV_EVENT_GESTURE_LEFT) shop_step(1);
+        else if (c == LV_EVENT_GESTURE_RIGHT) shop_step(-1);
+        else if (c == LV_EVENT_GESTURE_DOWN || c == LV_EVENT_GESTURE_UP) close_shop();
+        else return;
+        lv_indev_wait_release(lv_indev_active());
+    }, LV_EVENT_ALL, nullptr);
+
+    lv_obj_t *card = box(shop, 0x251D19, 28);
+    lv_obj_set_style_bg_opa(card, LV_OPA_90, 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0xFF8A5B), 0);
+    lv_obj_set_style_border_width(card, 2, 0);
+    lv_obj_set_size(card, 330, 176);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, 112);
+    lv_obj_set_hidden(card, false);
+    lv_obj_set_clickable(card, true);
+    lv_obj_add_event_cb(card, [](lv_event_t *e) { lv_event_stop_bubbling(e); }, LV_EVENT_CLICKED, nullptr);
+    shop_name = text(card, &bibi_font_20, cream);
+    lv_obj_set_width(shop_name, 290);
+    lv_obj_set_style_text_align(shop_name, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(shop_name, LV_ALIGN_TOP_MID, 0, 12);
+    shop_price = text(card, &bibi_font_16, 0xFFD27A);
+    lv_obj_align(shop_price, LV_ALIGN_TOP_MID, 0, 46);
+    shop_button = pill(card, "", 0, 26, 180, shop_press, 0);
+    shop_button_label = lv_obj_get_child(shop_button, 0);
+    shop_count = text(card, &bibi_font_16, 0xC9B8AC);
+    lv_obj_align(shop_count, LV_ALIGN_BOTTOM_MID, 0, -6);
+
+    auto arrow = [](lv_event_t *e) {
+        lv_event_stop_bubbling(e);
+        shop_step(static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e))));
+    };
+    pill(shop, "<", -188, 0, 52, arrow, -1);
+    pill(shop, ">", 188, 0, 52, arrow, 1);
+    lv_obj_set_hidden(shop, true);
+}
 }  // namespace
 
 void home_view_init(lv_obj_t *screen, const HomeHooks &h) {
@@ -967,6 +1095,7 @@ void home_view_init(lv_obj_t *screen, const HomeHooks &h) {
 
     build_ring(screen);
     build_invites(screen);
+    build_shop(screen);
     lv_display_add_event_cb(lv_display_get_default(), on_refr_ready, LV_EVENT_REFR_READY, nullptr);
     timer = lv_timer_create(tick, 33, nullptr);
 }
@@ -980,6 +1109,7 @@ void home_view_set_visible(bool v) {
         hide_overlay();
         close_ring();
         if (invite_ring) lv_obj_set_hidden(invite_ring, true);
+        close_shop();
         if (question && question_kind) {
             lv_obj_set_hidden(question, true);
             question_pending = true;
@@ -1329,3 +1459,43 @@ int home_view_perf_text(char *out, int capacity) {
                          static_cast<unsigned>(avg), static_cast<unsigned>(perf.render_us_max),
                          static_cast<unsigned>(free_internal()));
 }
+
+void home_view_shop_state(int coins, uint32_t owned, const int8_t worn[8]) {
+    shop_coins = coins;
+    shop_owned = owned;
+    for (int i = 0; i < shop_slots; ++i) shop_worn[i] = worn[i];
+    shop_busy = false;
+    if (shop && !lv_obj_is_hidden(shop)) shop_show();
+    else shop_repaint();
+}
+
+void home_view_shop_reply(const char *reply) {
+    shop_busy = false;
+    const uint32_t now = lv_tick_get();
+    if (!reply) say_status("Нет связи, попробуем ещё", now);
+    else if (std::strncmp(reply, "BOUGHT", 6) == 0) {
+        say_status("Купили! Уже дома", now);
+        feel(Feel::sparkle);
+    } else if (std::strncmp(reply, "POOR", 4) == 0) say_status("Монет пока не хватает", now);
+    if (shop && !lv_obj_is_hidden(shop)) shop_show();
+}
+
+void home_view_open_shop() {
+    if (!shop || mode != Mode::flat) return;
+    close_ring();
+    if (invite_ring) lv_obj_set_hidden(invite_ring, true);
+    // Start with something for the room on screen.
+    for (int i = 0; i < shop_items; ++i)
+        if (shop_item(i).room == room) {
+            shop_index = i;
+            break;
+        }
+    lv_obj_set_hidden(shop, false);
+    lv_obj_move_foreground(shop);
+    shop_show();
+    if (hooks.shop_open) hooks.shop_open();
+}
+
+bool home_view_shop_open() { return shop && !lv_obj_is_hidden(shop); }
+void home_view_close_shop() { close_shop(); }
+void home_view_shop_step_for_preview(int step) { shop_step(step); }

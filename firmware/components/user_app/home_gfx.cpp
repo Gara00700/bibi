@@ -29,7 +29,20 @@ const Rgb sky_day[3] = {{0x7F, 0xB7, 0xE6}, {0xA9, 0xD2, 0xEE}, {0xE7, 0xEF, 0xE
 const Rgb sky_dusk[3] = {{0x6A, 0x5C, 0xA8}, {0xE8, 0x8A, 0x8C}, {0xFF, 0xC4, 0x86}};
 const Rgb sky_night[3] = {{0x1A, 0x16, 0x3A}, {0x2A, 0x22, 0x52}, {0x45, 0x2E, 0x62}};
 
+uint32_t overrides[HOME_PALETTE_SIZE];
+bool overridden[HOME_PALETTE_SIZE];
+
 }  // namespace
+
+void set_palette_override(int index, uint32_t rgb) {
+    if (index <= 0 || index >= HOME_PALETTE_SIZE) return;
+    overrides[index] = rgb;
+    overridden[index] = true;
+}
+
+void clear_palette_overrides() {
+    for (bool &o : overridden) o = false;
+}
 
 void relight(const Light &light, uint16_t out[256]) {
     const int amb = max3(light.day * 95 / 100, light.lamp * 80 / 100, light.garland * 18 / 100);
@@ -39,7 +52,7 @@ void relight(const Light &light, uint16_t out[256]) {
             out[i] = 0;
             continue;
         }
-        const Rgb base = unpack(home_palette_rgb[i]);
+        const Rgb base = unpack(overridden[i] ? overrides[i] : home_palette_rgb[i]);
         Rgb c = base;
         switch (home_palette_class[i]) {
             case normal:

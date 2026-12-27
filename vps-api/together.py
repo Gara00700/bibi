@@ -13,6 +13,7 @@ import secrets
 import time
 
 import hero_lines
+import home_shop
 
 MOODS = 8                   # together.h: mood_count; 1..8, 0 clears
 MOOD_FRESH = 12 * 3600      # a mood shows for twelve hours
@@ -122,7 +123,7 @@ def near(db, couple_id, code, day):
     return f"NEAR {near_token(secret, code, day)} {near_token(secret, partners[0], day)}\n"
 
 
-def meet(db, couple_id, code):
+def meet(db, couple_id, code, day=None):
     """Both keychains saw each other over Bluetooth: MET 0 once in three hours
     per keychain, otherwise WAIT <seconds>."""
     partners = _partners(db, couple_id, code)
@@ -135,6 +136,8 @@ def meet(db, couple_id, code):
     db.execute("INSERT OR REPLACE INTO pet_meets VALUES (?,?)", (code, now))
     _near_secret(db, couple_id)
     db.execute("UPDATE pet_near SET met_at=? WHERE couple_id=?", (now, couple_id))
+    if day:
+        home_shop.reward(db, couple_id, "meet", day)
     return "MET 0\n"
 
 
@@ -315,13 +318,15 @@ def pending_invite(db, couple_id, receiver):
     return None
 
 
-def answer_invite(db, couple_id, receiver, answer):
+def answer_invite(db, couple_id, receiver, answer, day=None):
     """OK <kind> <answer>, or GONE when there is nothing fresh to answer."""
     row = pending_invite(db, couple_id, receiver)
     if row is None:
         return "GONE\n"
     db.execute("UPDATE hero_invites SET answer=? WHERE id=?", (answer, row["id"]))
     _notify(db, _devices_of(db, couple_id, row["sender"]), "ans", row["kind"] * 4 + answer)
+    if day and answer == 1:
+        home_shop.reward(db, couple_id, "invite", day)
     return f"OK {row['kind']} {answer}\n"
 
 
@@ -334,13 +339,15 @@ def leave_box(db, couple_id, sender):
     return "OK\n"
 
 
-def open_box(db, couple_id, receiver):
+def open_box(db, couple_id, receiver, day=None):
     row = db.execute("SELECT * FROM hero_boxes WHERE couple_id=? AND opened=0 AND sender<>? ORDER BY id DESC",
                      (couple_id, receiver)).fetchone()
     if row is None or row["sender"] in _devices_of(db, couple_id, receiver):
         return "GONE\n"
     db.execute("UPDATE hero_boxes SET opened=? WHERE id=?", (int(time.time()), row["id"]))
     _notify(db, _devices_of(db, couple_id, row["sender"]), "opened", 0)
+    if day:
+        home_shop.reward(db, couple_id, "box", day)
     return "OK\n"
 
 

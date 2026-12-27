@@ -446,6 +446,32 @@ class PetTests(CoupleTests):
         self.assertIn("opened", kinds)
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/invite/4", device=KEY_A)[0], 400)
 
+    def test_shared_wallet_rewards_and_shop(self):
+        lines = lambda: dict(l.split(" ", 1) for l in
+                             self.call("GET", f"/api/devices/{CODE_A}/pet/home", device=KEY_A)[1].decode().splitlines())
+        self.assertEqual(lines()["WALLET"], "32")               # 30 to start + 2 for today's look
+        self.assertEqual(lines()["WALLET"], "32")               # the look counts once a day
+        self.assertEqual(self.pet(CODE_A, KEY_A, "near/meet"), "MET 0\n")
+        self.assertEqual(lines()["WALLET"], "37")               # a meeting nearby
+        # One purchase, retried with the same operation id, spends once.
+        self.assertEqual(self.pet(CODE_A, KEY_A, "buy/15/777"), "POOR 37\n")     # the blanket costs 40
+        self.assertEqual(self.pet(CODE_A, KEY_A, "buy/0/778"), "BOUGHT 22\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "buy/0/778"), "BOUGHT 22\n")   # same op: the same answer
+        self.assertEqual(lines()["WALLET"], "22")
+        self.assertEqual(lines()["OWN"], "0")
+        self.assertEqual(lines()["WORN"], "0:0")                # put on at once
+        self.assertEqual(self.pet(CODE_A, KEY_A, "buy/0/779"), "OWNED\n")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "wear/1"), "NOT_OWNED\n")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "wear/off/0"), "OK\n")
+        self.assertEqual(lines()["WORN"], "-")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "wear/0"), "OK\n")
+        # The second keychain sees the same wallet and things.
+        theirs = self.call("GET", f"/api/devices/{CODE_B}/pet/home", device=KEY_B)[1].decode()
+        self.assertIn("WALLET 22", theirs)
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/buy/99/1", device=KEY_A)[0], 400)
+        for bad in ("wear/abc", "wear/off/x", "box/meet", "buy/0/off"):
+            self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
+
     def test_moods_travel_to_the_partner(self):
         self.assertEqual(self.pet(CODE_A, KEY_A, "mood/3"), "OK\n")
         self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["mood", "3"])

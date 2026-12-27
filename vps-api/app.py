@@ -16,6 +16,7 @@ from accounts import Accounts, COOKIE_NAME, SESSION_TTL
 import couple
 import drawing
 import together as link
+import home_shop
 
 
 # The first BIBI was built with one shared key. It keeps working until it is
@@ -331,6 +332,9 @@ class Handler(BaseHTTPRequestHandler):
         if action == "album":
             with ALBUM_LOCK:
                 self.device_album(code, couple_id, holder)
+        elif action == "pet/home":
+            with ACCOUNTS.connect() as db:
+                self.text(home_shop.state(db, couple_id, today()))
         elif action == "pet/lines":
             with ACCOUNTS.connect() as db:
                 self.text(link.lines(db, couple_id, today()))
@@ -453,14 +457,15 @@ class Handler(BaseHTTPRequestHandler):
         """pet/seen/<event>, pet/wave, pet/mood/<1..8>, pet/hand/<0|1>[/<seq>/<gap>...], pet/near/meet.
         The old pets' addresses (me, visit, propose, ...) answer 400 now."""
         name, args = parts[0], parts[1:]
-        if not all(SMALL.fullmatch(arg) for arg in args if not (name in ("near", "box") and arg == args[0])):
+        words = {"near": ("meet",), "box": ("leave", "open"), "wear": ("off",)}
+        if not all(SMALL.fullmatch(arg) for arg in args if not (arg is args[0] and arg in words.get(name, ()))):
             self.error(400, "invalid_pet")
             return
         numbers = [int(arg) for arg in args if arg.isdecimal()]
         reply = None
         with ACCOUNTS.connect() as db:
             if name == "near" and args == ["meet"]:
-                reply = link.meet(db, couple_id, code)
+                reply = link.meet(db, couple_id, code, today())
             elif name == "wave" and not args:
                 reply = link.wave(db, couple_id, code)
             elif name == "mood" and len(args) == 1 and numbers[0] <= link.MOODS:
@@ -476,9 +481,16 @@ class Handler(BaseHTTPRequestHandler):
             elif name == "invite" and len(args) == 1 and 1 <= numbers[0] <= link.INVITES:
                 reply = link.invite(db, couple_id, code, numbers[0])
             elif name == "reply" and len(args) == 1 and 1 <= numbers[0] <= link.ANSWERS:
-                reply = link.answer_invite(db, couple_id, code, numbers[0])
+                reply = link.answer_invite(db, couple_id, code, numbers[0], today())
             elif name == "box" and args in (["leave"], ["open"]):
-                reply = (link.leave_box if args == ["leave"] else link.open_box)(db, couple_id, code)
+                reply = (link.leave_box(db, couple_id, code) if args == ["leave"]
+                         else link.open_box(db, couple_id, code, today()))
+            elif name == "buy" and len(args) == 2 and numbers[0] < len(home_shop.ITEMS):
+                reply = home_shop.buy(db, couple_id, numbers[0], args[1])
+            elif name == "wear" and len(args) == 1 and numbers[0] < len(home_shop.ITEMS):
+                reply = home_shop.wear(db, couple_id, numbers[0])
+            elif name == "wear" and len(args) == 2 and args[0] == "off" and numbers[0] < home_shop.SLOTS:
+                reply = home_shop.wear(db, couple_id, 0, numbers[0])
             elif name == "seen" and len(args) == 1:
                 link.seen(db, code, numbers[0])
                 reply = "OK\n"
@@ -617,7 +629,7 @@ class Handler(BaseHTTPRequestHandler):
                     elif path == "invite" and type(value) is int and 1 <= value <= link.INVITES:
                         reply = link.invite(db, info["id"], me, value)
                     elif path == "invite/reply" and type(value) is int and 1 <= value <= link.ANSWERS:
-                        reply = link.answer_invite(db, info["id"], me, value)
+                        reply = link.answer_invite(db, info["id"], me, value, today())
                     else:
                         self.error(400, "invalid_invite")
                         return

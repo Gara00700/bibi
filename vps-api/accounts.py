@@ -22,6 +22,7 @@ from pathlib import Path
 
 import couple
 import together as link
+import home_shop
 
 
 SESSION_TTL = 30 * 24 * 60 * 60
@@ -116,6 +117,7 @@ class Accounts:
                     db.execute(f"ALTER TABLE devices ADD COLUMN {name} {kind}")
             couple.initialize(db)
             link.initialize(db)
+            home_shop.initialize(db)
             if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
                 self.migrate_single_device(db)
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

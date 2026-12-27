@@ -18,12 +18,14 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "haptics.h"
 #include "speaker.h"
 #include "home_gift.h"
 #include "home_life.h"
+#include "home_shop.h"
 #include "home_view.h"
 #include "i2c_bsp.h"
 #include "lcd_touch_bsp.h"
@@ -441,9 +443,11 @@ static void bibi_touch(lv_event_t *event) {
         return;
     }
     if (code == LV_EVENT_GESTURE_UP) {
-        if (!screen_asleep) {
+        // Swipe up opens the shop over the flat.
+        if (!screen_asleep && home_view_visible()) {
             gesture_used = true;
-            say("Свайп вниз — Вместе");
+            last_activity = lv_tick_get();
+            home_view_open_shop();
         }
         return;
     }
@@ -744,10 +748,41 @@ void bibi_couple_reply(CoupleRequest request, const char *reply) {
     } else if (request == CoupleRequest::box_leave) {
         if (!reply) say("Сюрприз не ушёл. Нет связи");
         else if (std::strncmp(reply, "NO", 2) == 0) say("Сначала нужен брелок половинки");
+    } else if (request == CoupleRequest::buy || request == CoupleRequest::wear ||
+               request == CoupleRequest::wear_off) {
+        home_view_shop_reply(reply);
     } else if (request == CoupleRequest::meet) {
         unsigned long value = 0;
         if (reply && std::sscanf(reply, "MET %lu", &value) == 1 && !screen_asleep) say("Встреча! Вы рядом");
     }
+}
+
+// WALLET <coins>\nOWN <item> ...|-\nWORN <slot>:<item> ...|-
+void bibi_shop_state(const char *state) {
+    if (!state) {
+        home_view_shop_reply(nullptr);
+        return;
+    }
+    int coins = -1;
+    uint32_t owned = 0;
+    int8_t worn[home::shop_slots];
+    for (auto &w : worn) w = -1;
+    for (const char *line = state; line && *line;) {
+        int used = 0, a = 0, b = 0;
+        if (std::sscanf(line, "WALLET %d", &a) == 1) coins = a;
+        else if (std::strncmp(line, "OWN ", 4) == 0) {
+            for (const char *p = line + 4; std::sscanf(p, "%d%n", &a, &used) == 1; p += used)
+                if (a >= 0 && a < home::shop_items) owned |= 1u << a;
+        } else if (std::strncmp(line, "WORN ", 5) == 0) {
+            for (const char *p = line + 5; std::sscanf(p, " %d:%d%n", &a, &b, &used) == 2; p += used)
+                if (a >= 0 && a < home::shop_slots && b >= 0 && b < home::shop_items) worn[a] = static_cast<int8_t>(b);
+        }
+        line = std::strchr(line, '\n');
+        if (line) ++line;
+    }
+    if (coins < 0) return;
+    save_blob("worn", worn, sizeof(worn));
+    home_view_shop_state(coins, owned, worn);
 }
 
 // ------------------------------------------------------------- startup
@@ -1498,7 +1533,24 @@ void user_ui_init(void) {
         uint8_t one = 1;
         save_blob("pillow", &one, sizeof(one));
     };
+    hooks.shop_open = [] { couple_link_request(CoupleRequest::shop, 0); };
+    hooks.shop_buy = [](int item) {
+        const uint32_t op = (esp_random() & 0xFFFFFF) | 1;
+        if (couple_link_request(CoupleRequest::buy, static_cast<uint32_t>(item) | op << 8)) return true;
+        say("Подожди секунду");
+        return false;
+    };
+    hooks.shop_wear = [](int item, bool on) {
+        const bool sent = on ? couple_link_request(CoupleRequest::wear, static_cast<uint32_t>(item))
+                             : couple_link_request(CoupleRequest::wear_off, home::shop_item(item).slot);
+        if (!sent) say("Подожди секунду");
+        return sent;
+    };
     home_view_init(screen, hooks);
+    // What the flat wore last time, until the server tells.
+    int8_t worn[home::shop_slots];
+    for (auto &w : worn) w = -1;
+    if (load_blob("worn", worn, sizeof(worn))) home_view_shop_state(-1, 0, worn);
     gift_init();
     gift_set_reporters(home_view_plan_text, home_view_perf_text);
     lv_timer_create([](lv_timer_t *) { home_view_service(); }, 200, nullptr);
