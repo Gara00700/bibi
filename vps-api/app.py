@@ -15,7 +15,8 @@ from zoneinfo import ZoneInfo
 from accounts import Accounts, COOKIE_NAME, SESSION_TTL
 import couple
 import drawing
-import pets
+import together as link
+import home_shop
 
 
 # The first BIBI was built with one shared key. It keeps working until it is
@@ -278,12 +279,13 @@ class Handler(BaseHTTPRequestHandler):
             day = today()
             with ACCOUNTS.connect() as db:
                 self.json_response(200, {
-                    "care": couple.care_summary(db, info["id"], day), "dates": couple.dates(db, info["id"]),
+                    "dates": couple.dates(db, info["id"]),
                     "togetherSince": info["together_since"],
                     "togetherDays": couple.together_days(info["together_since"], day)})
-        elif path == "pets":
+        elif path in ("moods", "pets"):
             with ACCOUNTS.connect() as db:
-                self.json_response(200, pets.web_summary(db, info["id"], user["id"], today(), info["partner"]))
+                self.json_response(200, {"moods": link.web_moods(db, user["id"], info["partner"]),
+                                         **link.web_together(db, info["id"], user["id"])})
         elif path.startswith(("photo/", "thumb/")):
             kind, _, version = path.partition("/")
             if not self.photo_visible(info["id"], version):
@@ -330,21 +332,15 @@ class Handler(BaseHTTPRequestHandler):
         if action == "album":
             with ALBUM_LOCK:
                 self.device_album(code, couple_id, holder)
-        elif action == "pet/family":
-            query = urlparse(self.path).query
-            after = query.removeprefix("after=") if query.startswith("after=") else "0"
-            if not SMALL.fullmatch(after):
-                self.error(400, "invalid_after")
-                return
-            with ALBUM_LOCK, ACCOUNTS.connect() as db:
-                lines = pets.family_lines(db, couple_id, int(after))
-            if lines is None:
-                self.error(404, "no_family")
-            else:
-                self.text(lines)
+        elif action == "pet/home":
+            with ACCOUNTS.connect() as db:
+                self.text(home_shop.state(db, couple_id, today()))
+        elif action == "pet/lines":
+            with ACCOUNTS.connect() as db:
+                self.text(link.lines(db, couple_id, today()))
         elif action == "pet/near":
             with ACCOUNTS.connect() as db:
-                self.text(pets.near(db, couple_id, code, today()))
+                self.text(link.near(db, couple_id, code, today()))
         elif action == "photo" or action.startswith("photo/"):
             with ALBUM_LOCK:
                 version = action.removeprefix("photo").removeprefix("/")
@@ -385,7 +381,7 @@ class Handler(BaseHTTPRequestHandler):
                 lines.insert(0, f"TOGETHER {together}\n")
             if display >= 5:
                 with ACCOUNTS.connect() as db:
-                    lines.insert(0, pets.status_line(db, couple_id, code))
+                    lines.insert(0, link.status_line(db, couple_id, code))
         self.text("".join(lines))
 
     def device_post(self, code, action):
@@ -458,69 +454,45 @@ class Handler(BaseHTTPRequestHandler):
         self.text("OK\n")
 
     def pet_post(self, code, couple_id, parts):
-        """pet/me/<phase>/<stage>/<form>/<generation>[/<genes>[/<hex name>]], pet/visit/<genes>,
-        pet/propose/<genes>[/<mother>/<father>], pet/answer/yes/<genes>[/<mother>/<father>], pet/answer/no, pet/act/<care>/<time>,
-        pet/seen/<event>, pet/name/<hex name> (the shared pet), pet/duel/join|leave, pet/duel/score|done/<n>,
-        pet/near/meet."""
+        """pet/seen/<event>, pet/wave, pet/mood/<1..8>, pet/hand/<0|1>[/<seq>/<gap>...], pet/near/meet.
+        The old pets' addresses (me, visit, propose, ...) answer 400 now."""
         name, args = parts[0], parts[1:]
-        text = None
-        if name in ("me", "name") and args and not SMALL.fullmatch(args[-1]) and (name == "name" or len(args) == 6):
-            text = pets.decode_name(args[-1])
-            args = args[:-1]
-            if text is None:
-                self.error(400, "invalid_name")
-                return
-        if not all(SMALL.fullmatch(arg) for arg in args if not (name in ("answer", "duel", "near") and arg == args[0])):
+        words = {"near": ("meet",), "box": ("leave", "open"), "wear": ("off",)}
+        if not all(SMALL.fullmatch(arg) for arg in args if not (arg is args[0] and arg in words.get(name, ()))):
             self.error(400, "invalid_pet")
             return
         numbers = [int(arg) for arg in args if arg.isdecimal()]
-        form_ok = lambda form: 0 <= form < pets.FORMS
-        genes_ok = lambda genes: 0 <= genes < pets.GENES_LIMIT
         reply = None
         with ACCOUNTS.connect() as db:
-            if (name == "me" and len(args) in (4, 5) and numbers[0] <= 2 and numbers[1] <= 4 and form_ok(numbers[2])
-                    and (len(args) == 4 or genes_ok(numbers[4]))):
-                pets.report(db, code, *numbers, **({"name": text} if text is not None else {}))
-                reply = "OK\n"
-            elif name == "name" and not args and text is not None:
-                reply = "OK\n" if pets.rename_family(db, couple_id, text) else None
-                if reply is None:
-                    self.error(409, "no_family")
-                    return
-            elif name == "visit" and len(args) == 1 and genes_ok(numbers[0]):
-                reply = pets.visit(db, couple_id, code, numbers[0])
-            elif name == "propose" and len(args) in (1, 3) and all(map(genes_ok, numbers)):
-                reply = pets.propose(db, couple_id, code, numbers[0], tuple(numbers[1:]) or (0, 0))
-            elif name == "answer" and args == ["no"]:
-                reply = pets.answer(db, couple_id, code, False, 0)
-            elif name == "answer" and len(args) in (2, 4) and args[0] == "yes" and all(map(genes_ok, numbers)):
-                reply = pets.answer(db, couple_id, code, True, numbers[0], tuple(numbers[1:]) or (0, 0))
-            elif name == "act" and len(args) == 2 and numbers[0] < pets.CARE_KINDS:
-                reply = pets.act(db, couple_id, code, numbers[0], numbers[1])
-                if reply is None:
-                    self.error(409, "no_family")
-                    return
-            elif name == "gift" and len(args) == 1 and numbers[0] < pets.GIFT_KINDS:
-                reply = pets.gift(db, couple_id, code, numbers[0])
-            elif name == "near" and args == ["meet"]:
-                reply = pets.meet(db, couple_id, code)
+            if name == "near" and args == ["meet"]:
+                reply = link.meet(db, couple_id, code, today())
             elif name == "wave" and not args:
-                reply = pets.wave(db, couple_id, code)
-            elif name == "duel" and args == ["join"]:
-                reply = pets.duel_join(db, couple_id, code)
-            elif name == "duel" and args == ["leave"]:
-                reply = pets.duel_leave(db, couple_id, code)
-            elif (name == "duel" and len(args) == 2 and args[0] in ("score", "done") and SMALL.fullmatch(args[1])
-                  and int(args[1]) <= 999):
-                reply = pets.duel_score(db, couple_id, code, int(args[1]), args[0] == "done")
-            elif name == "mood" and len(args) == 1 and numbers[0] <= pets.MOODS:
-                reply = pets.mood(db, couple_id, code, numbers[0])
+                reply = link.wave(db, couple_id, code)
+            elif name == "mood" and len(args) == 1 and numbers[0] <= link.MOODS:
+                reply = link.mood(db, couple_id, code, numbers[0])
             elif name == "hand" and args in (["0"], ["1"]):
-                reply = pets.hand(db, couple_id, code, args == ["1"])
-            elif name == "score" and len(args) == 1 and numbers[0] <= 999:
-                reply = pets.score(db, couple_id, code, numbers[0], today())
+                reply = link.hand(db, couple_id, code, args == ["1"])
+            elif (name == "hand" and 3 <= len(args) <= 2 + link.TAP_BATCH and args[0] in ("0", "1")
+                  and numbers[1] <= 65535 and all(gap <= link.TAP_GAP_MAX for gap in numbers[2:])):
+                reply = link.hand(db, couple_id, code, args[0] == "1", numbers[1], numbers[2:])
+            elif name == "cmd" and len(args) == 1 and numbers[0] // 2 in link.RING:
+                hour = datetime.now(ZoneInfo("Europe/Moscow")).hour
+                reply = link.command(db, couple_id, code, numbers[0], hour, today())
+            elif name == "invite" and len(args) == 1 and 1 <= numbers[0] <= link.INVITES:
+                reply = link.invite(db, couple_id, code, numbers[0])
+            elif name == "reply" and len(args) == 1 and 1 <= numbers[0] <= link.ANSWERS:
+                reply = link.answer_invite(db, couple_id, code, numbers[0], today())
+            elif name == "box" and args in (["leave"], ["open"]):
+                reply = (link.leave_box(db, couple_id, code) if args == ["leave"]
+                         else link.open_box(db, couple_id, code, today()))
+            elif name == "buy" and len(args) == 2 and numbers[0] < len(home_shop.ITEMS):
+                reply = home_shop.buy(db, couple_id, numbers[0], args[1])
+            elif name == "wear" and len(args) == 1 and numbers[0] < len(home_shop.ITEMS):
+                reply = home_shop.wear(db, couple_id, numbers[0])
+            elif name == "wear" and len(args) == 2 and args[0] == "off" and numbers[0] < home_shop.SLOTS:
+                reply = home_shop.wear(db, couple_id, 0, numbers[0])
             elif name == "seen" and len(args) == 1:
-                pets.seen(db, code, numbers[0])
+                link.seen(db, code, numbers[0])
                 reply = "OK\n"
         if reply is None:
             self.error(400, "invalid_pet")
@@ -639,30 +611,42 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response(200, {"ok": True, "photoDisplaySeconds": seconds})
             elif path == "together":
                 self.together(user, info, data)
-            elif path == "pets/wave":
+            elif path in ("wave", "pets/wave"):
                 with ACCOUNTS.connect() as db:
-                    refused = pets.web_wave(db, info["id"], user["id"])
+                    refused = link.web_wave(db, info["id"], user["id"])
                 if refused is None:
                     self.json_response(200, {"ok": True})
                 elif refused == "no_partner":
                     self.error(400, "no_partner")
                 else:
                     self.json_response(200, {"ok": False, "wait": refused})
-            elif path == "pets/mood":
+            elif path in ("invite", "invite/reply", "box"):
+                me = f"user:{user['id']}"
+                value = data.get("kind") if path == "invite" else data.get("answer")
+                with ACCOUNTS.connect() as db:
+                    if path == "box":
+                        reply = link.leave_box(db, info["id"], me)
+                    elif path == "invite" and type(value) is int and 1 <= value <= link.INVITES:
+                        reply = link.invite(db, info["id"], me, value)
+                    elif path == "invite/reply" and type(value) is int and 1 <= value <= link.ANSWERS:
+                        reply = link.answer_invite(db, info["id"], me, value, today())
+                    else:
+                        self.error(400, "invalid_invite")
+                        return
+                word = reply.split()[0]
+                if word == "NO":
+                    self.error(400, "no_partner")
+                else:
+                    self.json_response(200, {"ok": word in ("OK", "INVITED"), "reply": word,
+                                             "wait": int(reply.split()[1]) if word == "WAIT" else 0})
+            elif path in ("mood", "pets/mood"):
                 value = data.get("mood")
-                if type(value) is not int or not 0 <= value <= pets.MOODS:
+                if type(value) is not int or not 0 <= value <= link.MOODS:
                     self.error(400, "invalid_mood")
                     return
                 with ACCOUNTS.connect() as db:
-                    refused = pets.web_mood(db, info["id"], user["id"], value)
+                    refused = link.web_mood(db, info["id"], user["id"], value)
                 self.json_response(200, {"ok": True, "delivered": refused is None})
-            elif path == "pets/gift":
-                with ACCOUNTS.connect() as db:
-                    refused = pets.web_gift(db, info["id"], user["id"], today())
-                if refused == "no_partner":
-                    self.error(400, "no_partner")
-                else:
-                    self.json_response(200, {"ok": refused is None})
             elif path.startswith("devices/"):
                 code = path.removeprefix("devices/")
                 if data.get("remove") is True:
@@ -683,9 +667,7 @@ class Handler(BaseHTTPRequestHandler):
         couple_id = info["id"]
         action = data.get("action")
         with ACCOUNTS.connect() as db:
-            if action in ("feed", "play"):
-                result = {"care": couple.care(db, couple_id, user["id"], action, today())}
-            elif action == "heart":
+            if action == "heart":
                 targets = couple.recipients(db, couple_id, user["id"])
                 busy = db.execute("SELECT COUNT(*) FROM device_events WHERE seen=0 AND device IN (%s)"
                                   % ",".join("?" * len(targets)), targets).fetchone()[0] if targets else 0

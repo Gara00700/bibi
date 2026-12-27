@@ -11,6 +11,7 @@ from unittest.mock import patch
 with patch.dict(os.environ, {"BIBI_DEVICE_KEY": "test-device-key"}):
     import app
     import couple
+    import together as link
 
 KEY_A = "a" * 64
 KEY_B = "b" * 64
@@ -179,7 +180,7 @@ class CoupleTests(BibiTestCase):
             self.assertEqual(self.call("GET", f"/api/devices/{CODE_B}/photo/{surprise}", device=KEY_B)[1],
                              self.pixels)
 
-    def test_dates_care_and_settings_are_shared(self):
+    def test_dates_and_settings_are_shared(self):
         result = self.json("POST", "/app-api/couple/together",
                            {"action": "date", "title": "Встреча", "starts": int(time.time()) - 2}, self.me)
         for code, key in ((CODE_A, KEY_A), (CODE_B, KEY_B)):
@@ -187,9 +188,6 @@ class CoupleTests(BibiTestCase):
         self.json("POST", "/app-api/couple/together", {"action": "remove_date", "id": result["dates"][0]["id"]},
                   self.her)
         self.assertEqual(self.line(self.album_lines(CODE_A, KEY_A), "PAIR").split()[4], "none")
-        self.json("POST", "/app-api/couple/together", {"action": "feed"}, self.me)
-        self.assertEqual(self.json("POST", "/app-api/couple/together", {"action": "play"}, self.her)["care"]["people"], 2)
-        self.assertEqual(self.line(self.album_lines(CODE_B, KEY_B), "PAIR").split()[4], "dog")
         self.json("POST", "/app-api/couple/display", {"photoDisplaySeconds": 30}, self.her)
         self.assertIn("SHOW 30", self.album_lines(CODE_A, KEY_A))
 
@@ -337,8 +335,7 @@ class MigrationTests(BibiTestCase):
             self.assertEqual(db.execute("SELECT holder FROM devices WHERE code=?", (code,)).fetchone()[0], 2)
             self.assertEqual([tuple(r) for r in db.execute("SELECT user_id, kind FROM reactions")], [(2, "laugh")])
             self.assertEqual(len(couple.dates(db, info["id"])), 1)
-            self.assertEqual(couple.care_summary(db, info["id"], "2026-11-30")["feed"], 1)
-        self.assertEqual(self.call("GET", f"/api/devices/{code}/pairing", device=key)[1], b"PAIRED\n")
+            self.assertEqual(self.call("GET", f"/api/devices/{code}/pairing", device=key)[1], b"PAIRED\n")
         self.assertEqual(self.call("GET", f"/api/devices/{code}/album", device="wrong")[0], 401)
 
 
@@ -352,119 +349,9 @@ class PetTests(CoupleTests):
     def pet_line(self, code, key):
         return self.line(self.album_lines(code, key, 5), "PET").split()[1:]
 
-    def grow_up(self):
-        self.pet(CODE_A, KEY_A, "me/1/3/6/1")   # alive adult ginger, first generation
-        self.pet(CODE_B, KEY_B, "me/1/3/5/2")   # alive adult spotty, second generation
-
-    def fill_love(self):
-        for hours in range(4):
-            with patch("time.time", return_value=time.time() + hours * 3 * 3600 + 1):
-                self.pet(CODE_A, KEY_A, "visit/6")
-        # B's keychain shows the visits and acknowledges them.
-        while (line := self.pet_line(CODE_B, KEY_B))[7] != "0":
-            self.pet(CODE_B, KEY_B, f"seen/{line[7]}")
-
     def test_old_album_formats_have_no_pet_line(self):
         self.assertIsNone(self.line(self.album_lines(CODE_A, KEY_A, 4), "PET"))
         self.assertEqual(self.pet_line(CODE_A, KEY_A), ["0", "-1", "-1", "-1", "0", "0", "0", "0", "none", "0"])
-
-    def test_visits_fill_love_and_reach_the_partner(self):
-        self.grow_up()
-        self.assertEqual(self.pet(CODE_A, KEY_A, "visit/6"), "LOVE 1\n")
-        self.assertTrue(self.pet(CODE_A, KEY_A, "visit/6").startswith("WAIT "))
-        line = self.pet_line(CODE_B, KEY_B)
-        self.assertEqual(line[:4], ["1", "1", "3", "6"])   # love, and A's puppy as the partner
-        self.assertEqual(line[8:], ["visit", "6"])
-        self.pet(CODE_B, KEY_B, f"seen/{line[7]}")
-        self.assertEqual(self.pet_line(CODE_B, KEY_B)[7:], ["0", "none", "0"])
-        # B's own visit counts on its own clock.
-        self.assertEqual(self.pet(CODE_B, KEY_B, "visit/5"), "LOVE 2\n")
-
-    def test_proposal_needs_love_and_two_grown_puppies(self):
-        self.pet(CODE_A, KEY_A, "me/1/3/6/1")
-        self.pet(CODE_B, KEY_B, "me/1/2/2/1")   # still a teen
-        self.assertEqual(self.pet(CODE_A, KEY_A, "propose/6"), "NO love\n")
-        self.fill_love()
-        self.assertEqual(self.pet(CODE_A, KEY_A, "propose/6"), "NO partner_young\n")
-        self.pet(CODE_B, KEY_B, "me/1/3/5/2")
-        self.assertEqual(self.pet(CODE_A, KEY_A, "propose/6"), "OK\n")
-        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["proposal", "6"])
-        # The proposer cannot accept its own proposal.
-        self.assertEqual(self.pet(CODE_A, KEY_A, "answer/yes/6"), "NO expired\n")
-
-    def test_declined_proposal_tells_the_proposer(self):
-        self.grow_up()
-        self.fill_love()
-        self.pet(CODE_A, KEY_A, "propose/6")
-        self.assertEqual(self.pet(CODE_B, KEY_B, "answer/no"), "OK\n")
-        self.assertEqual(self.pet_line(CODE_A, KEY_A)[8], "declined")
-        self.assertEqual(self.pet(CODE_B, KEY_B, "answer/yes/5"), "NO expired\n")
-
-    def test_wedding_starts_a_shared_puppy(self):
-        self.grow_up()
-        self.fill_love()
-        self.pet(CODE_A, KEY_A, "propose/6")
-        reply = self.pet(CODE_B, KEY_B, "answer/yes/5")
-        self.assertTrue(reply.startswith("FAMILY "), reply)
-        family = reply.split()[1]
-        for code, key in ((CODE_A, KEY_A), (CODE_B, KEY_B)):
-            line = self.pet_line(code, key)
-            self.assertEqual(line[5:7], [family, "0"])
-            self.assertEqual(line[8:], ["wedding", family])
-        status, body, _ = self.call("GET", f"/api/devices/{CODE_A}/pet/family?after=0", device=KEY_A)
-        header = body.decode().split()
-        self.assertEqual((header[0], header[1], header[4:7]), ("FAMILY", family, ["3", "6", "5"]))
-        started = int(header[2])
-        # Actions get increasing numbers; times never go back or into the future.
-        first = self.pet(CODE_A, KEY_A, f"act/11/{started + 120}").split()
-        second = self.pet(CODE_B, KEY_B, f"act/0/{started + 60}").split()
-        third = self.pet(CODE_B, KEY_B, "act/9/9999999999").split()
-        self.assertEqual([first[1], second[1], third[1]], ["1", "2", "3"])
-        self.assertEqual(int(second[2]), int(first[2]))
-        self.assertLessEqual(int(third[2]), int(time.time()))
-        status, body, _ = self.call("GET", f"/api/devices/{CODE_B}/pet/family?after=1", device=KEY_B)
-        lines = body.decode().splitlines()
-        self.assertEqual([line.split()[0] for line in lines[2:]], ["2", "3"])
-        self.assertEqual(lines[2].split()[2], "0")
-        self.assertEqual(self.pet_line(CODE_B, KEY_B)[6], "3")
-        # A married couple does not visit or propose again.
-        self.assertEqual(self.pet(CODE_A, KEY_A, "visit/6"), "NO family\n")
-        self.assertEqual(self.pet(CODE_A, KEY_A, "propose/6"), "NO family\n")
-
-    def test_genes_and_names_reach_the_partner_and_the_family(self):
-        name = "Бублик".encode().hex()
-        self.pet(CODE_A, KEY_A, f"me/1/3/6/1/123456/{name}")
-        self.pet(CODE_B, KEY_B, "me/1/3/5/2/654321")
-        lines = self.album_lines(CODE_B, KEY_B, 5)
-        self.assertEqual(self.line(lines, "PET").split()[5], "123456")
-        self.assertEqual(self.line(lines, "PARTNER"), f"PARTNER {name}")
-        self.assertIsNone(self.line(self.album_lines(CODE_A, KEY_A, 5), "PARTNER"))
-        self.fill_love()
-        self.pet(CODE_A, KEY_A, "propose/123456")
-        family = self.pet(CODE_B, KEY_B, "answer/yes/654321").split()[1]
-        self.assertEqual(self.pet(CODE_B, KEY_B, f"name/{'Пончик'.encode().hex()}"), "OK\n")
-        status, body, _ = self.call("GET", f"/api/devices/{CODE_A}/pet/family", device=KEY_A)
-        lines = body.decode().splitlines()
-        self.assertEqual(lines[0].split()[5:], ["123456", "654321"])
-        self.assertEqual(lines[1], f"NAMES {'Пончик'.encode().hex()} {name} - 0 0 0 0")
-        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/name/zz", device=KEY_A)[0], 400)
-        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/name/{('я' * 13).encode().hex()}",
-                                   device=KEY_A)[0], 400)
-
-    def test_gifts_waves_and_the_team_bonus(self):
-        self.assertEqual(self.pet(CODE_A, KEY_A, "gift/5"), "OK\n")
-        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["gift", "5"])
-        self.assertEqual(self.pet(CODE_A, KEY_A, "wave"), "OK\n")
-        self.assertTrue(self.pet(CODE_A, KEY_A, "wave").startswith("WAIT "))
-        self.assertEqual(self.pet(CODE_A, KEY_A, "score/12"), "TEAM 12 -1\n")
-        self.assertEqual(self.pet(CODE_A, KEY_A, "score/9"), "TEAM 12 -1\n")   # the best counts
-        self.assertEqual(self.pet(CODE_B, KEY_B, "score/7"), "TEAM 7 12\n")
-        self.assertEqual(self.pet(CODE_B, KEY_B, "score/8"), "TEAM 8 12\n")
-        with app.ACCOUNTS.connect() as db:
-            team = [tuple(r) for r in db.execute("SELECT device, arg FROM pet_events WHERE kind='team' ORDER BY device")]
-        self.assertEqual(team, [(CODE_A, 19), (CODE_B, 19)])   # once a day, for both
-        for bad in ("gift/27", "score/1000", "wave/1"):
-            self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
 
     def test_keychains_nearby_know_each_other_and_meet(self):
         status, body, _ = self.call("GET", f"/api/devices/{CODE_A}/pet/near", device=KEY_A)
@@ -476,98 +363,133 @@ class PetTests(CoupleTests):
         with patch("app.today", return_value="2099-01-01"):
             tomorrow = self.call("GET", f"/api/devices/{CODE_A}/pet/near", device=KEY_A)[1].decode().split()
         self.assertNotEqual(tomorrow[1], mine)            # a new token every day
-        # Both see each other: one heart for the couple, a reward for each keychain.
-        self.assertEqual(self.pet(CODE_A, KEY_A, "near/meet"), "MET 1\n")
-        self.assertEqual(self.pet(CODE_B, KEY_B, "near/meet"), "MET 1\n")
+        # Both see each other: each keychain's meeting counts once in three hours.
+        self.assertEqual(self.pet(CODE_A, KEY_A, "near/meet"), "MET 0\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "near/meet"), "MET 0\n")
         self.assertTrue(self.pet(CODE_A, KEY_A, "near/meet").startswith("WAIT "))
         with patch("time.time", return_value=time.time() + 3 * 3600 + 1):
-            self.assertEqual(self.pet(CODE_B, KEY_B, "near/meet"), "MET 2\n")
+            self.assertEqual(self.pet(CODE_B, KEY_B, "near/meet"), "MET 0\n")
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/near/x", device=KEY_A)[0], 400)
 
-    def test_actions_need_a_family_and_valid_numbers(self):
-        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/act/0/1", device=KEY_A)[0], 409)
-        self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/pet/family", device=KEY_A)[0], 404)
-        for bad in ("act/24/1", "me/1/3/10/1", "visit/x", "answer/maybe", "me/1/3"):
-            self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
-        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/visit/6", device=KEY_B)[0], 401)
-
-    def test_web_app_sees_both_pets_and_can_wave(self):
-        name = "Бублик".encode().hex()
-        self.pet(CODE_A, KEY_A, f"me/1/3/6/1/123456/{name}")
-        summary = self.json("GET", "/app-api/couple/pets", cookie=self.me)
-        self.assertEqual([(p["who"], p["name"], p["genes"]) for p in summary["pets"]], [("me", "Бублик", 123456)])
-        self.assertEqual((summary["love"], summary["family"], summary["team"]["me"]), (0, None, -1))
-        self.pet(CODE_A, KEY_A, "score/12")
-        hers = self.json("GET", "/app-api/couple/pets", cookie=self.her)
-        self.assertEqual((hers["pets"][0]["who"], hers["team"]), ("partner", {"me": -1, "partner": 12, "bonus": False}))
-        # A wave from the app reaches the partner's keychain only, once in two minutes.
-        self.assertEqual(self.json("POST", "/app-api/couple/pets/wave", {}, self.me), {"ok": True})
+    def test_waves_from_keychain_and_web_reach_the_partner(self):
+        self.assertEqual(self.pet(CODE_A, KEY_A, "wave"), "OK\n")
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8], "wave")
+        self.assertTrue(self.pet(CODE_A, KEY_A, "wave").startswith("WAIT "))
+        self.pet(CODE_B, KEY_B, f"seen/{self.pet_line(CODE_B, KEY_B)[7]}")
+        self.assertEqual(self.json("POST", "/app-api/couple/wave", {}, self.me), {"ok": True})
         self.assertEqual(self.pet_line(CODE_B, KEY_B)[8], "wave")
         self.assertEqual(self.pet_line(CODE_A, KEY_A)[8], "none")
-        self.assertFalse(self.json("POST", "/app-api/couple/pets/wave", {}, self.me)["ok"])
-        # A free treat from the app, once a day.
-        self.pet(CODE_B, KEY_B, f"seen/{self.pet_line(CODE_B, KEY_B)[7]}")
-        self.assertEqual(self.json("POST", "/app-api/couple/pets/gift", {}, self.me), {"ok": True})
-        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["gift", "2"])
-        self.assertEqual(self.json("POST", "/app-api/couple/pets/gift", {}, self.me), {"ok": False})
-        self.grow_up()
-        self.fill_love()
-        self.pet(CODE_A, KEY_A, "propose/123456")
-        self.pet(CODE_B, KEY_B, "answer/yes/654321")
-        family = self.json("GET", "/app-api/couple/pets", cookie=self.me)["family"]
-        self.assertEqual((family["mother"]["genes"], family["father"]["genes"]), (123456, 654321))
-        self.assertEqual(self.json("GET", "/app-api/couple/pets", cookie=self.me)["history"], [])
-
-    def test_grandparents_travel_with_the_proposal(self):
-        self.grow_up()
-        self.fill_love()
-        self.assertEqual(self.pet(CODE_A, KEY_A, "propose/123456/11/12"), "OK\n")
-        self.pet(CODE_B, KEY_B, f"answer/yes/{1 << 27}/21/22")   # a dachshund answers
-        status, body, _ = self.call("GET", f"/api/devices/{CODE_A}/pet/family", device=KEY_A)
-        lines = body.decode().splitlines()
-        self.assertEqual(lines[0].split()[5:], ["123456", str(1 << 27)])
-        self.assertEqual(lines[1].split()[4:], ["11", "12", "21", "22"])
-        family = self.json("GET", "/app-api/couple/pets", cookie=self.me)["family"]
-        self.assertEqual(family["grandparents"], [11, 12, 21, 22])
-        for bad in (f"propose/{1 << 28}", "propose/1/2", f"propose/1/2/{1 << 28}"):
+        self.assertFalse(self.json("POST", "/app-api/couple/wave", {}, self.me)["ok"])
+        # The old pets' addresses are gone.
+        for bad in ("gift/5", "score/12", "visit/6", "me/1/3/6/1", "act/0/1", "wave/1"):
             self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
+        self.assertEqual(self.call("POST", "/app-api/couple/pets/gift", {}, self.me)[0], 404)
 
-    def test_catch_together_live(self):
-        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/join"), "WAIT\n")
-        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8], "duel")          # B is invited
-        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/join"), "WAIT\n")
-        self.assertEqual(self.pet(CODE_B, KEY_B, "duel/score/3"), "NO duel\n")   # not started yet
-        go = self.pet(CODE_B, KEY_B, "duel/join").split()
-        self.assertEqual(go[0], "GO")
-        self.assertTrue(2500 <= int(go[2]) <= 3000)
-        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/join").split()[:2], go[:2])  # the same bones
-        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/score/4"), "SCORE 0 0\n")
-        self.assertEqual(self.pet(CODE_B, KEY_B, "duel/score/6"), "SCORE 4 0\n")
-        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/done/9"), "SCORE 6 0\n")
-        self.assertEqual(self.pet(CODE_B, KEY_B, "duel/score/2"), "SCORE 9 1\n")   # never goes down
-        self.assertEqual(self.pet(CODE_A, KEY_A, "duel/score/1"), "SCORE 6 0\n")
-        # A game nobody joined is forgotten after a minute; leaving drops it at once.
-        with patch("time.time", return_value=time.time() + 3600):
-            self.assertEqual(self.pet(CODE_B, KEY_B, "duel/join"), "WAIT\n")
-            self.assertEqual(self.pet(CODE_B, KEY_B, "duel/leave"), "OK\n")
-            self.assertEqual(self.pet(CODE_A, KEY_A, "duel/join"), "WAIT\n")   # a new game, A hosts
-        for bad in ("duel/score/1000", "duel/go", "duel/score/x"):
+    def test_hero_commands_reach_the_partner_with_a_line(self):
+        import hero_lines
+        # Without a DeepSeek key the keychain uses its own line.
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": ""}):
+            self.assertEqual(self.pet(CODE_A, KEY_A, "cmd/3"), "CMD -\n")   # Igor kisses Sofa
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["cmd", "3"])
+        self.assertTrue(self.pet(CODE_A, KEY_A, "cmd/3").startswith("WAIT "))
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/cmd/12", device=KEY_A)[0], 400)
+        # The ring of build 24: tickle (8) and heart (9) go through; walk and tea_call (6, 7) only by invitation.
+        for value, status in ((14, 400), (17, 200), (19, 200), (20, 400)):
+            with patch.object(app.link, "COMMAND_EVERY", 0):
+                self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/cmd/{value}", device=KEY_A)[0], status, value)
+        # With DeepSeek: a short line in glyphs the keychain can draw.
+        fake = lambda body: {"choices": [{"message": {"content": "«Иди ко мне, солнце! 😊»"}}]}
+        with app.ACCOUNTS.connect() as db:
+            reply = link.command(db, 1, "other", 2, 21, "2099-01-01", ask_api=fake)
+        self.assertEqual(bytes.fromhex(reply.split()[1]).decode(), "Иди ко мне, солнце!")
+        self.assertEqual(hero_lines.clean("a" * 80)[-1], "…")
+        self.assertIsNone(hero_lines.ask(0, 0, 12, ask_api=lambda body: {}))   # a broken reply
+
+    def test_a_day_pack_of_hero_lines(self):
+        import hero_lines
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": ""}):
+            self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/pet/lines", device=KEY_A)[1], b"NONE\n")
+        content = json.dumps({"0-1": ["Чмок!", "Люблю 😘", "x" * 90], "3-0": ["Порядок!"]})
+        fake = lambda body: {"choices": [{"message": {"content": content}}]}
+        with app.ACCOUNTS.connect() as db:
+            reply = link.lines(db, 1, "2099-02-02", ask_api=fake)
+            again = link.lines(db, 1, "2099-02-02", ask_api=lambda body: 1 / 0)   # cached for the day
+        self.assertEqual(reply, again)
+        parsed = [line.split() for line in reply.splitlines()]
+        self.assertEqual([(p[1], p[2]) for p in parsed], [("0", "1"), ("0", "1"), ("0", "1"), ("3", "0")])
+        self.assertEqual(bytes.fromhex(parsed[1][3]).decode(), "Люблю")
+        self.assertIn("Софа", hero_lines.persona())
+
+    def test_invitations_and_surprise_boxes(self):
+        # A keychain invites for a walk; the other answers yes; the sender hears it.
+        self.assertTrue(self.pet(CODE_A, KEY_A, "invite/2").startswith("INVITED "))
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["inv", "2"])
+        self.assertTrue(self.pet(CODE_A, KEY_A, "invite/1").startswith("WAIT "))     # one at a time
+        self.assertEqual(self.pet(CODE_A, KEY_A, "reply/1"), "GONE\n")              # not one's own
+        self.assertEqual(self.pet(CODE_B, KEY_B, "reply/1"), "OK 2 1\n")
+        self.assertEqual(self.pet_line(CODE_A, KEY_A)[8:], ["ans", "9"])            # kind 2 * 4 + yes
+        self.assertEqual(self.pet(CODE_B, KEY_B, "reply/2"), "GONE\n")              # answered already
+        # An old invitation fades and is never a yes.
+        self.pet(CODE_A, KEY_A, f"seen/{self.pet_line(CODE_A, KEY_A)[7]}")
+        with patch("time.time", return_value=time.time() + 120):
+            self.pet(CODE_A, KEY_A, "invite/3")
+        with patch("time.time", return_value=time.time() + 120 + 31 * 60):
+            self.assertEqual(self.pet(CODE_B, KEY_B, "reply/1"), "GONE\n")
+        # The web app sees and answers an invitation from the partner's keychain.
+        with patch("time.time", return_value=time.time() + 3 * 3600):
+            self.pet(CODE_B, KEY_B, "invite/1")
+            web = self.json("GET", "/app-api/couple/moods", cookie=self.me)
+            self.assertEqual(web["invite"]["kind"], 1)
+            self.assertEqual(self.json("POST", "/app-api/couple/invite/reply", {"answer": 2}, self.me)["reply"], "OK")
+        # A surprise box: left, opened, the sender is told.
+        self.assertEqual(self.pet(CODE_A, KEY_A, "box/leave"), "OK\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "box/open"), "OK\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "box/open"), "GONE\n")
+        with app.ACCOUNTS.connect() as db:
+            kinds = [r[0] for r in db.execute(f"SELECT kind FROM pet_events WHERE device='{CODE_A}'")]
+        self.assertIn("opened", kinds)
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/invite/4", device=KEY_A)[0], 400)
+
+    def test_shared_wallet_rewards_and_shop(self):
+        lines = lambda: dict(l.split(" ", 1) for l in
+                             self.call("GET", f"/api/devices/{CODE_A}/pet/home", device=KEY_A)[1].decode().splitlines())
+        self.assertEqual(lines()["WALLET"], "32")               # 30 to start + 2 for today's look
+        self.assertEqual(lines()["WALLET"], "32")               # the look counts once a day
+        self.assertEqual(self.pet(CODE_A, KEY_A, "near/meet"), "MET 0\n")
+        self.assertEqual(lines()["WALLET"], "37")               # a meeting nearby
+        # One purchase, retried with the same operation id, spends once.
+        self.assertEqual(self.pet(CODE_A, KEY_A, "buy/15/777"), "POOR 37\n")     # the blanket costs 40
+        self.assertEqual(self.pet(CODE_A, KEY_A, "buy/0/778"), "BOUGHT 22\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "buy/0/778"), "BOUGHT 22\n")   # same op: the same answer
+        self.assertEqual(lines()["WALLET"], "22")
+        self.assertEqual(lines()["OWN"], "0")
+        self.assertEqual(lines()["WORN"], "0:0")                # put on at once
+        self.assertEqual(self.pet(CODE_A, KEY_A, "buy/0/779"), "OWNED\n")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "wear/1"), "NOT_OWNED\n")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "wear/off/0"), "OK\n")
+        self.assertEqual(lines()["WORN"], "-")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "wear/0"), "OK\n")
+        # The second keychain sees the same wallet and things.
+        theirs = self.call("GET", f"/api/devices/{CODE_B}/pet/home", device=KEY_B)[1].decode()
+        self.assertIn("WALLET 22", theirs)
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/buy/99/1", device=KEY_A)[0], 400)
+        for bad in ("wear/abc", "wear/off/x", "box/meet", "buy/0/off"):
             self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
 
     def test_moods_travel_to_the_partner(self):
         self.assertEqual(self.pet(CODE_A, KEY_A, "mood/3"), "OK\n")
         self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["mood", "3"])
         # The web app sees it as the partner's mood, and can set its own.
-        hers = self.json("GET", "/app-api/couple/pets", cookie=self.her)["moods"]
+        hers = self.json("GET", "/app-api/couple/moods", cookie=self.her)["moods"]
         self.assertEqual((hers["partner"]["mood"], hers["me"]), (3, None))
-        self.assertEqual(self.json("POST", "/app-api/couple/pets/mood", {"mood": 2}, self.her),
+        self.assertEqual(self.json("POST", "/app-api/couple/mood", {"mood": 2}, self.her),
                          {"ok": True, "delivered": True})
-        mine = self.json("GET", "/app-api/couple/pets", cookie=self.me)["moods"]
+        mine = self.json("GET", "/app-api/couple/moods", cookie=self.me)["moods"]
         self.assertEqual((mine["me"]["mood"], mine["partner"]["mood"]), (3, 2))
-        self.assertEqual(self.call("POST", "/app-api/couple/pets/mood", {"mood": 9}, self.her)[0], 400)
+        self.assertEqual(self.call("POST", "/app-api/couple/mood", {"mood": 9}, self.her)[0], 400)
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/mood/9", device=KEY_A)[0], 400)
         with patch("time.time", return_value=time.time() + 13 * 3600):   # a mood lasts twelve hours
-            self.assertIsNone(self.json("GET", "/app-api/couple/pets", cookie=self.me)["moods"]["me"])
+            self.assertIsNone(self.json("GET", "/app-api/couple/moods", cookie=self.me)["moods"]["me"])
 
     def test_holding_hands(self):
         self.assertEqual(self.pet(CODE_A, KEY_A, "hand/1"), "HAND 0\n")
@@ -585,6 +507,22 @@ class PetTests(CoupleTests):
         self.pet(CODE_B, KEY_B, "hand/0")
         self.assertEqual(self.pet_line(CODE_A, KEY_A)[8], "none")
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/hand/2", device=KEY_A)[0], 400)
+
+    def test_heart_taps_reach_the_partner_in_rhythm(self):
+        # A taps three times; B's keychain is not on the heart screen, so it is called.
+        self.assertEqual(self.pet(CODE_A, KEY_A, "hand/0/1/0/180/420"), "HAND 0\n")
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8], "tap")
+        # B opens the heart and gets A's rhythm; old firmware reads only "HAND 0".
+        self.assertEqual(self.pet(CODE_B, KEY_B, "hand/0"), "HAND 0 1 0 180 420\n")
+        # B answers (and still hears A's last taps); A hears B's.
+        self.assertEqual(self.pet(CODE_B, KEY_B, "hand/1/7/0/250"), "HAND 0 1 0 180 420\n")
+        self.assertEqual(self.pet(CODE_A, KEY_A, "hand/0"), "HAND 1 7 0 250\n")
+        with patch("time.time", return_value=time.time() + 30):   # stale taps are not replayed
+            self.assertEqual(self.pet(CODE_A, KEY_A, "hand/0"), "HAND 0\n")
+        # Limits: at most 8 taps, gaps up to 3 s.
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/hand/0/2/0/3001", device=KEY_A)[0], 400)
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/hand/0/2/" + "/".join(["10"] * 9),
+                                   device=KEY_A)[0], 400)
 
     def test_a_drawing_becomes_a_photo_for_the_partner(self):
         import struct

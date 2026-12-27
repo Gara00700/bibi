@@ -15,7 +15,7 @@ constexpr int cube_count = 6, spark_count = 10;
 
 lv_obj_t *face, *gear_big, *gear_small, *cubes[cube_count], *sparks[spark_count];
 lv_timer_t *timer;
-int species, progress;
+int progress;
 uint32_t started, done_at;
 bool running, active;
 
@@ -33,7 +33,7 @@ void draw_face(lv_event_t *event) {
     lv_area_t area;
     lv_obj_get_coords(lv_event_get_current_target_obj(event), &area);
     const float cx = (area.x1 + area.x2) / 2.0f, cy = area.y2 - face_size / 2.0f - 4;
-    icons::draw(layer, icons::species_icon(species), cx, cy, face_size, ui::background);
+    icons::draw(layer, icons::Icon::house, cx, cy, face_size, ui::background);
     // A builder's hard hat: a yellow dome with a brim and a ridge.
     lv_draw_rect_dsc_t rect;
     lv_draw_rect_dsc_init(&rect);
@@ -161,8 +161,7 @@ void update_fx_init(lv_obj_t *panel) {
     lv_timer_pause(timer);
 }
 
-void update_fx_start(int which) {
-    species = which >= 0 && which <= 4 ? which : 0;
+void update_fx_start() {
     progress = 0;
     done_at = 0;
     started = lv_tick_get();

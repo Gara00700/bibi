@@ -1,6 +1,6 @@
 # Работа над Биби
 
-Биби — брелок для пары с круглым экраном. Веб-приложение привязывает устройство к аккаунту и позволяет обмениваться фото. Брелок показывает полученные кадры, принимает реакции и отображает общего пиксельного питомца.
+Биби — брелок для пары с круглым экраном. Веб-приложение привязывает устройство к аккаунту и позволяет обмениваться фото. Брелок показывает полученные кадры, принимает реакции, а на главном экране живут пиксельные Софа и Игорь.
 
 ## Как передавать изменения
 
@@ -19,21 +19,23 @@
 | Настройка Wi-Fi | `firmware/components/user_app/bibi_wifi.cpp`: две сети с ролями (точка доступа телефона первой, потом дом), выбор после короткого скана — `connection_task`, догадка о роли — `looks_like_phone` |
 | Адрес сервера, код брелока, номер сборки, сертификаты | `firmware/components/user_app/bibi_server.h`, `bibi_server.cpp` |
 | Обновление по воздуху | `firmware/components/user_app/bibi_ota.cpp`, `vps-api/publish_firmware.py` |
-| Питомец: настроения, мимика, физика, раскраска по генам | `firmware/components/user_app/pet.cpp`; части видов (серые, с областями цвета) — `firmware/tools/pet/make_pet_art.py` → `pet_art.c`; гены, окрасы, редкость и породы — `genes.cpp` (номера и упаковку генов хранит сервер: новые значения добавляй в конец) |
-| Уход за питомцем: стадии, формы, потребности, какашки, капризы, болезнь, смерть, поколения | правила — `tama.cpp` (тесты `firmware/tools/tama/run_tests.py`), экраны ухода и статуса — `ui.cpp`, «Ловля» — `catch_game.cpp`, связка и «Угадайка» — `user_app.cpp`; меняя `tama::State`, повышай `state_version` |
-| Комнаты, небо и погода за питомцем | `room.cpp` (рисование), выбор погоды и времени — `update_room()` в `user_app.cpp` |
-| Мини-игры, дрессировка, прогулки, праздники, достижения | игры — `minigames.cpp`, цели и шаги — `goals.cpp` (тесты в `firmware/tools/tama`), шаги с акселерометра — `bmi160_tick`, связка — `start_minigame`, `walk_tick`, `life_tick` в `user_app.cpp` |
-| Монеты и магазин | `shop.cpp` (кошелёк и товары), экран — `ui.cpp`, покупки и одежда — `user_app.cpp`, иконки — `icons.cpp`; меняя `shop::Wallet`, повышай `wallet_version` |
-| В гости, свадьба, общий щенок | сервер — `vps-api/pets.py`; на брелоке обмен — `pet_link.cpp`, общий щенок из списка действий — `family.cpp`, экраны и сцены — `user_app.cpp`, портрет второго щенка — `pet.cpp`. Номера `tama::Care` хранятся на сервере: не меняй их, новые добавляй в конец |
 | Предпросмотр экрана на компьютере | `firmware/tools/sim/build.py` (PNG и GIF в `firmware/tools/sim/out/`) |
-| Веб-интерфейс | `web/dist/index.html`, `web/dist/styles.css`, `web/dist/app.js`; питомец на сайте — `web/dist/pet.js` (повторяет раскраску `pet.cpp` и гены `genes.cpp`: меняя их, меняй и его), детали — `pet-art.bin`/`pet-art.json` из `make_pet_art.py` |
-| «Вместе»: рука, рисунок, настроение | экраны — `together.cpp`, связка — `open_together()` в `user_app.cpp`, обмен — `pet_link.cpp` (задача «Руки», отправка рисунка), сервер — `pets.py` (`hand`, `mood`) и `drawing.py` |
-| «Рядом» по Bluetooth | реклама и короткий поиск — `near.cpp` (задача NimBLE, таймер раз в секунду), ключи дня — `pet_link_run` (`GET pet/near`), встреча и настройка — `near_ui_tick` в `user_app.cpp`, сервер — `pets.py` (`near`, `meet`) |
+| Веб-интерфейс | `web/dist/index.html`, `web/dist/styles.css`, `web/dist/app.js` |
+| «Вместе»: сердце (стук и рука), рисунок, настроение | экраны — `together.cpp`, связка — `open_together()` в `user_app.cpp`, обмен — `couple_link.cpp` (задача «Сердца» с ритмом стука, отправка рисунка), сервер — `vps-api/together.py` (`hand` с ритмом стука, `mood`, `wave`) и `drawing.py` |
+| «Рядом» по Bluetooth | реклама и короткий поиск — `near.cpp` (задача NimBLE, таймер раз в секунду), ключи дня — `couple_link_run` (`GET pet/near`), встреча и настройка — `near_ui_tick` в `user_app.cpp`, сервер — `vps-api/together.py` (`near`, `meet`) |
 | Заряд и его анимации | определение зарядки и низкого заряда — `power_tick` в `user_app.cpp` (пороги `charge_step_mv`, `charge_hold_mv`, `charge_full_mv`), заставки и искра на дуге — `power_fx.cpp` |
-| Звук | динамика на брелоке нет: звуки не добавляй, обратная связь — экран и вибрация (`haptics.cpp`) |
+| Квартира Софы и Игоря (главный экран) | рисунки — `firmware/tools/home/make_home_art.py` → `home_art.c/.h` (не правь вручную), кадр и свет — `home_gfx.cpp`, герои из частей — `home_actor.cpp`, распорядок, истории и следы — `home_life.cpp` (тесты `firmware/tools/home/run_tests.py`), комната — `home_scene.cpp`, экран, касания и замеры — `home_view.cpp`, связка — `screen_tick` и `bibi_touch` в `user_app.cpp` |
+| Команды героям («Поцеловать», «Чай», «Убрать»…) | сценки и наложение на распорядок — `commands`, `apply_command` в `home_life.cpp`, кольцо кнопок — `build_ring`/`start_command` в `home_view.cpp`, «Я в Биби» и пересылка — `me()`, `bibi_couple_event` (`cmd`) в `user_app.cpp`, сервер — `command` в `vps-api/together.py`, реплика DeepSeek — `vps-api/hero_lines.py` (ключ `DEEPSEEK_API_KEY` в `/etc/bibi-api.env`; без ключа брелок говорит свои фразы) |
+| Приглашения и сюрприз | кольцо на герое половинки и вопрос — `build_invites`, `show_question` в `home_view.cpp`, совместные сценки `walk`/`tea_call` в `home_life.cpp`, события `inv`/`ans`/`box`/`opened` — `bibi_couple_event` в `user_app.cpp`, сервер — `invite`, `answer_invite`, `leave_box`, `open_box` в `vps-api/together.py` (таблицы `hero_invites`, `hero_boxes`), сайт — вкладка «Вместе» |
+| Магазин и монеты | каталог и перекраска палитры — `home_shop.cpp/.h` (номера, слоты и цены совпадают с `vps-api/home_shop.py`, новые вещи только в конец), подмена цветов — `set_palette_override` в `home_gfx.cpp`, экран — `build_shop`/`shop_show` в `home_view.cpp` (свайп вверх), запросы `shop`/`buy`/`wear`/`wear_off` — `couple_link.cpp`, разбор `WALLET/OWN/WORN` и NVS `worn` — `bibi_shop_state` в `user_app.cpp`, сервер — `vps-api/home_shop.py` (кошелёк пары, награды за встречу, «да», сюрприз и день) |
+| Анимации героев, истории, праздники | позы, глаза, рты и лицо позы по умолчанию — `home_actor.h/.cpp` (`front_arms`, `side_arms`, `with_pose_face`, `pose_seated`; новые значения только в конец перечислений), истории и их место в дне — `stories[]`, `build_plan` в `home_life.cpp` (датированные — по `doy`, список `life_story_dated`), жесты занятий — `eval_activity`, ёлка, снег, салют — `render_room` в `home_scene.cpp`, ёлка и подарки — `season_sprites` в `make_home_art.py`. Пошаговая инструкция — «Как расширять» в `docs/home/README.md` |
+| Подарочный пролог «Ты там?» | раскадровка — `home_prologue.cpp`, глава и USB-команды — `home_gift.cpp` (NVS `bibi_home`), порядок проверки — `docs/home/README.md` |
+| Звук и вибрация | **Железо: динамик и вибромотор установлены и проверены на первом брелоке.** Динамик — штатный разъём, кодек ES8311 на общей I²C, I2S0 (MCLK 38, BCLK 39, WS 41, DOUT 42), усилитель GPIO 46, 24 кГц/16 бит/стерео — `speaker_test.cpp` (`speaker.h`, `Cue`): одна задача на ядре 0 с приоритетом 6 владеет кодеком, неблокирующая очередь, плавное прерывание, выключение после 3 с тишины, громкость 0/40/56/70 в `bibi_sound/level`. Вибромотор — модуль IN/VCC/GND, IN на **GPIO 1** (`CONFIG_BIBI_HAPTIC_GPIO=1`), цифровой выход, активный HIGH, после старта LOW — `haptics.cpp`: одна задача владеет GPIO 1; «Тест 2/3» (2 с HIGH, 3 с LOW) и ритмы «В сценках» (HIGH не короче 120 мс). Какие моменты звучат — `feel_world` в `home_view.cpp` и `feel()` в `user_app.cpp` |
 | Сервер и тесты | `vps-api/` |
 
 ## Что учитывать
+
+- **Звук и вибрация есть.** Не воспроизводи звук синхронно в LVGL: только `speaker_play()`. Не возвращай ШИМ 20 кГц для мотора (в сборке 19 он не давал отклика) и не назначай GPIO 1 другим функциям. `haptics_pulse()` намеренно пустая: фото и касания не вибрируют. Не включай «Тест 2/3» автоматически и не восстанавливай его после перезапуска.
 
 - Плата — Waveshare ESP32-S3-Touch-AMOLED-1.32. Интерфейс брелка работает на LVGL. Экран круглый, 466 × 466. Размещай текст и важные элементы внутри видимой области круга. Текст для пользователя пиши на русском и проверяй, что текущий шрифт содержит нужные символы.
 - Для изменений в фото проверь получение, закрытие по таймеру, повторное открытие и листание. Удержание открывает выбор эмоции, двойное касание ставит лайк. При анимации реакции открытая фотография остаётся фоном.
@@ -48,4 +50,5 @@
 - Прошивка — `pio run -d firmware -e bibi`. Версия платформы закреплена в `platformio.ini`; более новая перепишет `sdkconfig.bibi` и `dependencies.lock`.
 - Веб-интерфейс — `node --check web/dist/app.js`. Дополнительно проверь изменённый экран на ширине телефона.
 - API — `python3 -m unittest discover -s vps-api -p 'test_*.py'` из корня репозитория.
-- Правила питомца, магазин и общий щенок — `python3 firmware/tools/tama/run_tests.py` (нужен `ziglang` или свой `CXX`).
+- Квартира, распорядок, истории и пролог — `python3 firmware/tools/home/run_tests.py` (нужен `ziglang` или свой `CXX`).
+- Питомцев больше нет: их код, данные в NVS (`tama`) и инструменты удалены; не возвращай их.

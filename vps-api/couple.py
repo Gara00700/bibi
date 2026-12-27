@@ -1,4 +1,6 @@
-"""Shared moments, care, dates and keychain notifications of a couple."""
+"""Shared moments, dates and keychain notifications of a couple.
+
+The care table of the removed pets stays in the database, unused."""
 
 import time
 from datetime import date as Date
@@ -173,7 +175,7 @@ def react(db, couple_id, version, user, kind):
             event(db, code, "r-" + kind, version)
 
 
-# ---------------------------------------------------------- care and dates
+# ---------------------------------------------------------- notifications and dates
 
 def event(db, device, kind, photo=None, date_id=None):
     db.execute("INSERT INTO device_events(device,kind,photo,date_id) VALUES (?,?,?,?)",
@@ -183,24 +185,6 @@ def event(db, device, kind, photo=None, date_id=None):
 def event_for_all(db, couple_id, kind, photo=None, date_id=None):
     for row in db.execute("SELECT code FROM devices WHERE couple_id=?", (couple_id,)).fetchall():
         event(db, row[0], kind, photo, date_id)
-
-
-def care(db, couple_id, actor, kind, day):
-    db.execute("BEGIN IMMEDIATE")
-    before = care_summary(db, couple_id, day)["people"]
-    db.execute("INSERT OR IGNORE INTO care VALUES (?,?,?,?)", (couple_id, day, actor, kind))
-    summary = care_summary(db, couple_id, day)
-    if before < 2 <= summary["people"]:
-        event_for_all(db, couple_id, "dog")
-    db.execute("COMMIT")
-    return summary
-
-
-def care_summary(db, couple_id, day):
-    rows = db.execute("SELECT actor,kind FROM care WHERE couple_id=? AND day=?", (couple_id, day)).fetchall()
-    return {"people": len({row["actor"] for row in rows}),
-            "feed": sum(row["kind"] == "feed" for row in rows),
-            "play": sum(row["kind"] == "play" for row in rows)}
 
 
 def dates(db, couple_id):
