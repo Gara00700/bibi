@@ -22,6 +22,14 @@ struct HomeHooks {
     // A command given here (home_life.h: Command, hero 0/1): send it to the partner.
     void (*command)(int command, int hero) = nullptr;
     void (*feel)(Feel feel) = nullptr;       // a sound and vibration for a moment on screen
+    // Invitations to the partner: 1 «Прилипнуть», 2 «Гулять?», 3 «Чай и созвон»; and the answer
+    // to one from the partner: 1 yes, 2 later. A surprise box: leave one, open the one left here.
+    void (*invite)(int kind) = nullptr;
+    void (*reply)(int answer) = nullptr;
+    void (*box_leave)() = nullptr;
+    void (*box_open)() = nullptr;
+    void (*box_saved)(bool waiting) = nullptr;   // remember an unopened box across restarts
+    bool box_waiting = false;
 };
 
 void home_view_init(lv_obj_t *screen, const HomeHooks &hooks);
@@ -58,6 +66,14 @@ void home_view_paint_hero(uint16_t *dst, int w, int h, int who, bool happy);
 void home_view_command_line(const char *line);
 void home_view_remote_command(int command, int hero);
 bool home_view_commands_open();
+// The partner invites this side (kind 1..3): a question with two answers.
+void home_view_invitation(int kind);
+// The partner answered this side's invitation: 1 yes, 2 later.
+void home_view_answered(int kind, int answer);
+// A surprise box arrived for this side / the partner opened the one from here.
+void home_view_box_arrived();
+// The first look at the flat after pairing: show how to move between rooms.
+void home_view_hint_rooms();
 void home_view_open_commands(int hero);   // the ring of commands (also for previews)
 void home_view_give_command(int command, int hero);
 

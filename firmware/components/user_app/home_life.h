@@ -99,7 +99,12 @@ Room spot_room(Spot spot);
 
 // A command one of you gave your hero («Поцелуй», «Убери вещи»...): a short
 // scene that plays over the day's plan, then everyone walks back to it.
-enum class Command : uint8_t { kiss, hug, tea, tidy, dance, joke, count };
+enum class Command : uint8_t {
+    kiss, hug, tea, tidy, dance, joke,   // the ring of your own hero
+    walk, tea_call,                      // after a yes to «Гулять?» / «Чай и созвон»: both, 15 minutes
+    count
+};
+constexpr int ring_commands = 6;
 struct Interrupt {
     int8_t command = -1;      // Command, or -1 for none
     uint8_t actor = 0;        // 0 Sofa, 1 Igor

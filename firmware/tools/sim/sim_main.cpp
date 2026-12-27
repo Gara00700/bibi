@@ -183,6 +183,16 @@ int main(int argc, char **argv) {
             run("command-kiss", 150, [](int) {});
             home_view_set_visible(false);
         }},
+        {"invites", [] {
+            flat_scene("invites-before", local_at(2026, 12, 29, 20, 40), 2, 1, "20:40");
+            home_view_set_visible(true);
+            lv_obj_set_hidden(ui::battery_ring, false);
+            home_view_box_arrived();
+            run("box", 10, [](int) {});
+            home_view_invitation(2);
+            run("invite-question", 10, [](int) {});
+            home_view_set_visible(false);
+        }},
         {"settings", [] {
             lv_label_set_text(ui::volume_value, "Громко");
             lv_label_set_text(ui::vibration_value, "В сценках");

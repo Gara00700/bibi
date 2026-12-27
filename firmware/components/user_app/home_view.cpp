@@ -90,8 +90,13 @@ char command_text[100];
 uint32_t command_until;          // lv tick: after this the command is forgotten
 int pending_command = -1, pending_hero = 0;
 uint32_t pending_at;
-lv_obj_t *ring, *ring_title, *ring_buttons[command_count];
+lv_obj_t *ring, *ring_title, *ring_buttons[ring_commands];
 int ring_hero = 1;
+// Invitations: the ring on the partner's hero, the question that came here.
+lv_obj_t *invite_ring, *invite_title;
+lv_obj_t *question, *question_text, *question_yes, *question_yes_label, *question_later;
+int question_kind;               // 0 none
+bool question_pending;           // came while the screen was dark
 
 const Interrupt *active_command() {
     if (command.command < 0) return nullptr;
@@ -454,6 +459,12 @@ void apply_overrides(uint32_t now) {
             h.emote_age = now - o.started;
             continue;
         }
+        if (o.pose == Pose::hand_out && !h.busy && h.draw.pose != Pose::sit && h.draw.pose != Pose::sit_read &&
+            h.draw.pose != Pose::sit_type && h.draw.pose != Pose::sit_lean) {
+            h.draw.pose = Pose::hand_out;
+            h.draw.face = Face::front;
+            h.draw.item = Item::none;
+        }
         if (o.pose == Pose::wave && !h.busy) {
             const bool seated = h.draw.pose == Pose::sit || h.draw.pose == Pose::sit_read ||
                                 h.draw.pose == Pose::sit_type || h.draw.pose == Pose::sit_lean;
@@ -496,6 +507,8 @@ void flat_tick(uint32_t now) {
     }
     set_light(light);
     render_room(*cur, world, room, static_cast<uint32_t>(clock.seconds % 100000) * 1000u + clock.ms);
+    // A surprise box from the partner waits on the rug.
+    if (room == hall && hooks.box_waiting) cur->blit(HS_GIFT_BOX, 96, 117 - ((now / 600) % 2 ? 1 : 0));
     const uint32_t spent = micros() - t0;
     perf.render_us_sum += spent;
     ++perf.renders;
@@ -731,7 +744,7 @@ void build_ring(lv_obj_t *screen) {
     lv_obj_add_event_cb(ring, [](lv_event_t *) { close_ring(); }, LV_EVENT_CLICKED, nullptr);
     ring_title = text(ring, &bibi_font_20, cream);
     lv_obj_align(ring_title, LV_ALIGN_CENTER, 0, 0);
-    for (int i = 0; i < command_count; ++i) {
+    for (int i = 0; i < ring_commands; ++i) {
         const float angle = (-90 + 60 * i) * 0.0174533f;
         lv_obj_t *b = lv_button_create(ring);
         lv_obj_remove_style_all(b);
@@ -757,6 +770,114 @@ void build_ring(lv_obj_t *screen) {
         ring_buttons[i] = b;
     }
     lv_obj_set_hidden(ring, true);
+}
+
+lv_obj_t *pill(lv_obj_t *parent, const char *caption, int x, int y, int w, lv_event_cb_t cb, intptr_t data) {
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, w, 52);
+    lv_obj_align(b, LV_ALIGN_CENTER, x, y);
+    lv_obj_set_style_radius(b, 26, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x251D19), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x3B2219), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(0xFF8A5B), 0);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_t *l = text(b, &bibi_font_16, cream);
+    lv_label_set_text(l, caption);
+    lv_obj_center(l);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, reinterpret_cast<void *>(data));
+    return b;
+}
+
+lv_obj_t *dim_panel(lv_obj_t *screen) {
+    lv_obj_t *p = lv_obj_create(screen);
+    lv_obj_remove_style_all(p);
+    lv_obj_set_size(p, side + 1, side + 1);
+    lv_obj_set_pos(p, 0, 0);
+    lv_obj_set_style_bg_color(p, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(p, LV_OPA_60, 0);
+    lv_obj_set_scrollable(p, false);
+    lv_obj_set_hidden(p, true);
+    return p;
+}
+
+void build_invites(lv_obj_t *screen) {
+    invite_ring = dim_panel(screen);
+    lv_obj_add_event_cb(invite_ring, [](lv_event_t *) { lv_obj_set_hidden(invite_ring, true); }, LV_EVENT_CLICKED,
+                        nullptr);
+    invite_title = text(invite_ring, &bibi_font_20, cream);
+    lv_obj_align(invite_title, LV_ALIGN_CENTER, 0, 0);
+    static const char *const names[] = {"Прилипнуть", "Гулять?", "Чай и созвон", "Сюрприз"};
+    const int xs[] = {0, 140, 0, -140}, ys[] = {-140, 0, 140, 0};
+    for (int i = 0; i < 4; ++i)
+        pill(invite_ring, names[i], xs[i], ys[i], 140, [](lv_event_t *e) {
+            const int which = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+            lv_obj_set_hidden(invite_ring, true);
+            if (which == 4) {
+                if (hooks.box_leave) hooks.box_leave();
+                say_status("Сюрприз ждёт половинку", lv_tick_get());
+            } else {
+                if (hooks.invite) hooks.invite(which);
+                say_status(which == 1 ? "Тянемся обнять…" : "Зовём… ждём ответа", lv_tick_get());
+            }
+            lv_event_stop_bubbling(e);
+        }, i + 1);
+
+    question = dim_panel(screen);
+    lv_obj_set_style_bg_opa(question, LV_OPA_80, 0);
+    question_text = text(question, &bibi_font_20, cream);
+    lv_obj_set_width(question_text, 330);
+    lv_obj_set_style_text_align(question_text, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(question_text, LV_ALIGN_CENTER, 0, -60);
+    auto answer = [](lv_event_t *e) {
+        const int a = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
+        const int kind = question_kind;
+        lv_obj_set_hidden(question, true);
+        question_kind = 0;
+        overrides[0].who = overrides[1].who = -1;
+        if (hooks.reply) hooks.reply(a);
+        const int me = hooks.me ? hooks.me() : 1;
+        if (a == 1) {
+            // Yes: the scene plays here at once (the partner's keychain hears the answer).
+            if (kind == 1) start_command(static_cast<int>(Command::hug), 1 - me, true);
+            else start_command(static_cast<int>(kind == 2 ? Command::walk : Command::tea_call), me, true);
+            feel(Feel::hug);
+        } else {
+            overrides[me].who = me;
+            overrides[me].pose = Pose::stand;
+            overrides[me].emote = Emote::hearts;
+            overrides[me].started = lv_tick_get();
+            overrides[me].until = lv_tick_get() + 2000;
+        }
+        lv_event_stop_bubbling(e);
+    };
+    question_yes = pill(question, "", 0, 40, 220, answer, 1);
+    question_yes_label = lv_obj_get_child(question_yes, 0);
+    question_later = pill(question, "Позже, но обними", 0, 106, 220, answer, 2);
+}
+
+void show_question() {
+    if (!question || !question_kind) return;
+    const int me = hooks.me ? hooks.me() : 1;
+    const char *name = me ? "Софа" : "Игорь";
+    static char line[96];
+    static const char *const asks[] = {"", "тянется тебя обнять", "зовёт гулять на 15 минут", "зовёт на чай и созвон"};
+    static const char *const yes[] = {"", "Прилипай", "Уже в кроссах", "Ставлю чайник"};
+    std::snprintf(line, sizeof(line), "%s %s", name, asks[question_kind]);
+    lv_label_set_text(question_text, line);
+    lv_label_set_text(question_yes_label, yes[question_kind]);
+    lv_obj_set_hidden(question, false);
+    lv_obj_move_foreground(question);
+    question_pending = false;
+    // The partner's hero reaches out until it is answered.
+    const int other = 1 - me;
+    overrides[other].who = other;
+    overrides[other].pose = Pose::hand_out;
+    overrides[other].emote = question_kind == 1 ? Emote::heart : Emote::question;
+    overrides[other].started = lv_tick_get();
+    overrides[other].until = lv_tick_get() + 30 * 60 * 1000;
+    feel(Feel::hello);
 }
 
 }  // namespace
@@ -845,6 +966,7 @@ void home_view_init(lv_obj_t *screen, const HomeHooks &h) {
     lv_obj_center(hl);
 
     build_ring(screen);
+    build_invites(screen);
     lv_display_add_event_cb(lv_display_get_default(), on_refr_ready, LV_EVENT_REFR_READY, nullptr);
     timer = lv_timer_create(tick, 33, nullptr);
 }
@@ -857,6 +979,11 @@ void home_view_set_visible(bool v) {
     if (!v && mode == Mode::flat) {
         hide_overlay();
         close_ring();
+        if (invite_ring) lv_obj_set_hidden(invite_ring, true);
+        if (question && question_kind) {
+            lv_obj_set_hidden(question, true);
+            question_pending = true;
+        }
     }
     if (v) full_redraw = true;
 }
@@ -873,6 +1000,7 @@ void home_view_wake() {
     fading = false;
     full_redraw = true;
     perf.wake_at = lv_tick_get();
+    if (question_pending && question_kind) show_question();
     // A command the partner gave while the screen was dark.
     if (pending_command >= 0 && lv_tick_get() - pending_at < 30 * 60 * 1000) {
         const int which = pending_command;
@@ -965,6 +1093,13 @@ bool home_view_touch(lv_event_t *event) {
                 open_ring(who, now);
                 return true;
             }
+            // The partner's hero: invite them (a hug, a walk, tea) or leave a surprise.
+            if (who != me && invite_ring && world.hero[who].room != outside) {
+                lv_label_set_text(invite_title, who ? "Позвать Игоря" : "Позвать Софу");
+                lv_obj_set_hidden(invite_ring, false);
+                lv_obj_move_foreground(invite_ring);
+                return true;
+            }
             overrides[who].who = who;
             overrides[who].pose = Pose::wave;
             overrides[who].emote = world.hero[who].draw.pose == Pose::lie ? Emote::zzz : Emote::none;
@@ -976,6 +1111,22 @@ bool home_view_touch(lv_event_t *event) {
             status_until = now + 2200;
             return true;
         }
+    }
+    // The surprise box: open it.
+    if (room == hall && hooks.box_waiting && wx >= 93 && wx <= 109 && wy >= 113 && wy <= 130) {
+        hooks.box_waiting = false;
+        if (hooks.box_saved) hooks.box_saved(false);
+        if (hooks.box_open) hooks.box_open();
+        for (int w2 = 0; w2 < 2; ++w2) {
+            overrides[w2].who = w2;
+            overrides[w2].pose = Pose::stand;
+            overrides[w2].emote = Emote::hearts;
+            overrides[w2].started = now;
+            overrides[w2].until = now + 2600;
+        }
+        say_status("Сюрприз! С любовью", now);
+        feel(Feel::sparkle);
+        return true;
     }
     // The pillow from the first evening.
     if (pillow_hit(room, wx, wy) && !hooks.pillow_said && world.hero[0].room == room && world.hero[0].visible) {
@@ -1117,7 +1268,44 @@ void home_view_remote_command(int which, int hero) {
     }
 }
 
-bool home_view_commands_open() { return ring && !lv_obj_is_hidden(ring); }
+bool home_view_commands_open() {
+    return (ring && !lv_obj_is_hidden(ring)) || (invite_ring && !lv_obj_is_hidden(invite_ring)) ||
+           (question && !lv_obj_is_hidden(question));
+}
+
+void home_view_invitation(int kind) {
+    if (kind < 1 || kind > 3) return;
+    question_kind = kind;
+    if (visible && mode == Mode::flat) show_question();
+    else question_pending = true;
+}
+
+void home_view_answered(int kind, int answer) {
+    const int me = hooks.me ? hooks.me() : 1;
+    const uint32_t now = lv_tick_get();
+    if (answer == 1) {
+        if (kind == 1) start_command(static_cast<int>(Command::hug), me, true);
+        else if (kind == 2 || kind == 3)
+            start_command(static_cast<int>(kind == 2 ? Command::walk : Command::tea_call), me, true);
+        say_status(kind == 1 ? "Прилипает!" : kind == 2 ? "Уже в кроссах!" : "Ставит чайник!", now);
+        feel(Feel::hug);
+    } else {
+        const int other = 1 - me;
+        overrides[other].who = other;
+        overrides[other].pose = Pose::stand;
+        overrides[other].emote = Emote::hearts;
+        overrides[other].started = now;
+        overrides[other].until = now + 2600;
+        say_status("Позже, но обнимает", now);
+    }
+}
+
+void home_view_box_arrived() {
+    hooks.box_waiting = true;
+    if (hooks.box_saved) hooks.box_saved(true);
+}
+
+void home_view_hint_rooms() { say_status("Листай комнаты влево и вправо", lv_tick_get()); }
 
 void home_view_open_commands(int hero) { open_ring(hero, lv_tick_get()); }
 

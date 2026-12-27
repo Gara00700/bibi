@@ -33,7 +33,12 @@ APP_SOURCES = ["icons.cpp", "together.cpp", "power_fx.cpp", "update_fx.cpp", "re
 
 
 def compile_one(source: Path, object_file: Path, cpp=False):
-    if object_file.exists() and object_file.stat().st_mtime > source.stat().st_mtime:
+    # App objects also depend on the app's headers (sprite numbers in home_art.h
+    # change when art is added), so a newer header rebuilds them.
+    newest = source.stat().st_mtime
+    if source.parent == APP:
+        newest = max([newest] + [h.stat().st_mtime for h in APP.glob("*.h")])
+    if object_file.exists() and object_file.stat().st_mtime > newest:
         return object_file
     object_file.parent.mkdir(parents=True, exist_ok=True)
     command = CC[:-1] + ["c++" if cpp else "cc"] if CC[-1] == "cc" else CC

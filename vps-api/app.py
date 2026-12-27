@@ -283,7 +283,8 @@ class Handler(BaseHTTPRequestHandler):
                     "togetherDays": couple.together_days(info["together_since"], day)})
         elif path in ("moods", "pets"):
             with ACCOUNTS.connect() as db:
-                self.json_response(200, {"moods": link.web_moods(db, user["id"], info["partner"])})
+                self.json_response(200, {"moods": link.web_moods(db, user["id"], info["partner"]),
+                                         **link.web_together(db, info["id"], user["id"])})
         elif path.startswith(("photo/", "thumb/")):
             kind, _, version = path.partition("/")
             if not self.photo_visible(info["id"], version):
@@ -452,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
         """pet/seen/<event>, pet/wave, pet/mood/<1..8>, pet/hand/<0|1>[/<seq>/<gap>...], pet/near/meet.
         The old pets' addresses (me, visit, propose, ...) answer 400 now."""
         name, args = parts[0], parts[1:]
-        if not all(SMALL.fullmatch(arg) for arg in args if not (name == "near" and arg == args[0])):
+        if not all(SMALL.fullmatch(arg) for arg in args if not (name in ("near", "box") and arg == args[0])):
             self.error(400, "invalid_pet")
             return
         numbers = [int(arg) for arg in args if arg.isdecimal()]
@@ -472,6 +473,12 @@ class Handler(BaseHTTPRequestHandler):
             elif name == "cmd" and len(args) == 1 and numbers[0] < 2 * link.COMMANDS:
                 hour = datetime.now(ZoneInfo("Europe/Moscow")).hour
                 reply = link.command(db, couple_id, code, numbers[0], hour, today())
+            elif name == "invite" and len(args) == 1 and 1 <= numbers[0] <= link.INVITES:
+                reply = link.invite(db, couple_id, code, numbers[0])
+            elif name == "reply" and len(args) == 1 and 1 <= numbers[0] <= link.ANSWERS:
+                reply = link.answer_invite(db, couple_id, code, numbers[0])
+            elif name == "box" and args in (["leave"], ["open"]):
+                reply = (link.leave_box if args == ["leave"] else link.open_box)(db, couple_id, code)
             elif name == "seen" and len(args) == 1:
                 link.seen(db, code, numbers[0])
                 reply = "OK\n"
@@ -601,6 +608,25 @@ class Handler(BaseHTTPRequestHandler):
                     self.error(400, "no_partner")
                 else:
                     self.json_response(200, {"ok": False, "wait": refused})
+            elif path in ("invite", "invite/reply", "box"):
+                me = f"user:{user['id']}"
+                value = data.get("kind") if path == "invite" else data.get("answer")
+                with ACCOUNTS.connect() as db:
+                    if path == "box":
+                        reply = link.leave_box(db, info["id"], me)
+                    elif path == "invite" and type(value) is int and 1 <= value <= link.INVITES:
+                        reply = link.invite(db, info["id"], me, value)
+                    elif path == "invite/reply" and type(value) is int and 1 <= value <= link.ANSWERS:
+                        reply = link.answer_invite(db, info["id"], me, value)
+                    else:
+                        self.error(400, "invalid_invite")
+                        return
+                word = reply.split()[0]
+                if word == "NO":
+                    self.error(400, "no_partner")
+                else:
+                    self.json_response(200, {"ok": word in ("OK", "INVITED"), "reply": word,
+                                             "wait": int(reply.split()[1]) if word == "WAIT" else 0})
             elif path in ("mood", "pets/mood"):
                 value = data.get("mood")
                 if type(value) is not int or not 0 <= value <= link.MOODS:

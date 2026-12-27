@@ -482,6 +482,10 @@ PROPS = {
     "ring": [".WWW.", "W...W", "W...W", "W...W", ".WWW."],
     "pancake_head": [".KKKK.", "KYYYYK", "KyYYyK"],
     "phone": ["KKKK", "KCCK", "KccK", "KCCK", "KKKK"],
+    "gift_box": ["...KK.KK...", "..K**K**K..", "...K***K...", "KKKKK*KKKKK", "KPPPP*PPPPK", "KKKKK*KKKKK",
+                 ".KPPP*PPPK.", ".KPpP*PpPK.", ".KPPP*PPPK.", ".KpPP*PPpK.", ".KKKKKKKKK."],
+    "gift_open": ["K.........K", ".K.......K.", "KKKKK*KKKKK", ".KPPP*PPPK.", ".KPpP*PpPK.", ".KPPP*PPPK.",
+                  ".KpPP*PPpK.", ".KKKKKKKKK."],
     "sweat": [".F.", "FfF", ".f."],
     "front_open": ["K" * 13] + ["K" + "x" * 11 + "K"] * 48 + ["K" * 13],
 }

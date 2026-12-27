@@ -513,6 +513,22 @@ const Step cmd_joke[] = {
     S_EXPR(0, open, smile), S_DO(0, stand, 0, 400), S_EXPR(1, open, smile), S_KEEP(1, 400),
 };
 
+const Step cmd_walk[] = {
+    S_EXPR(0, happy, open), S_EXPR(1, happy, open), S_GO(0, h_front), S_GO(1, h_rug_r),
+    S_SYNC,
+    S_SAY(0, 0, 1800), S_DO(0, cheer, 24, 1200), S_DO(1, cheer, 26, 1200), S_EMO(1, hearts, 1500),
+    S_SYNC,
+    S_GO(0, out), S_GO(1, out),
+    S_SYNC,
+    S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), 
+};
+const Step cmd_tea_call[] = {
+    S_GO(0, k_chair_l), S_GO(1, k_chair_r), S_HOLD(0, mug_s), S_HOLD(1, mug_i),
+    S_SYNC,
+    S_EXPR(0, happy, smile), S_EXPR(1, happy, smile), S_SAY(0, 0, 2000), S_EMO(0, steam, 2500), S_EMO(1, hearts, 2000),
+    S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), 
+};
+
 struct CommandInfo {
     const Step *steps;
     int count;
@@ -537,6 +553,11 @@ const CommandInfo commands[command_count] = {
         {{"Потанцуем?", "Это наш танец", "Ля-ля-ля"}, {"Потанцуем?", "Это наш танец", "Ля-ля-ля"}}),
     CMD(cmd_joke, true, "Рассмешить", "смешит", "смешит", "Игоря", "Софу",
         {{"Смотри, я пингвин!", "Угадай, кто я?", "Бе-бе-бе"}, {"Смотри, я пингвин!", "Угадай, кто я?", "Бе-бе-бе"}}),
+    CMD(cmd_walk, true, "Гулять", "гуляет с", "гуляет с", "Игорем", "Софой",
+        {{"Пошли гулять!", "Держи меня за руку", "Под фонарями"}, {"Пошли гулять!", "Держи меня за руку", "Под фонарями"}}),
+    CMD(cmd_tea_call, true, "Чай и созвон", "пьёт чай с", "пьёт чай с", "Игорем", "Софой",
+        {{"Рассказывай, как день?", "Чай остыл, а мы болтаем", "Я соскучилась"},
+         {"Рассказывай, как день?", "Чай остыл, а мы болтаем", "Я соскучился"}}),
 };
 const char *const laugh_lines[] = {"Ха-ха!", "Ну ты даёшь", "Хи-хи"};
 
@@ -1572,7 +1593,7 @@ void apply_command(const Clock &clock, const Config &config, const Interrupt &cm
     const int64_t now_ms = clock.seconds * 1000 + clock.ms;
     const int64_t start_ms = cmd.start * 1000 + cmd.start_ms;
     if (now_ms < start_ms) return;
-    const uint32_t t = static_cast<uint32_t>(now_ms - start_ms > 600000 ? 600000 : now_ms - start_ms);
+    const uint32_t t = static_cast<uint32_t>(now_ms - start_ms > 3600000 ? 3600000 : now_ms - start_ms);
     Clock start = clock_from_local(cmd.start);
     start.ms = cmd.start_ms;
     World w0;

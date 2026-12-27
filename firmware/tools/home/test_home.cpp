@@ -232,10 +232,10 @@ static void test_commands() {
                 cmd.actor = static_cast<uint8_t>(actor);
                 cmd.start = s;
                 const uint32_t len = command_length(at(s), cfg, cmd);
-                CHECK(len > 1500 && len < 45000, "%s lasts %u ms", command_title(c), len);
+                CHECK(len > 1500 && len < (c < ring_commands ? 45000u : 20u * 60000u), "%s lasts %u ms", command_title(c), len);
                 World w;
                 bool said = false;
-                for (uint32_t t = 0; t < len; t += 250) {
+                for (uint32_t t = 0; t < len; t += (c < ring_commands || t < 40000) ? 250 : 5000) {
                     life_at(at(s + t / 1000, static_cast<int>(t % 1000)), cfg, w, &cmd);
                     said = said || (w.bubble.who == actor && w.bubble.text && w.bubble.text[0]);
                     CHECK(w.hero[actor].busy, "%s: the hero is busy during it", command_title(c));

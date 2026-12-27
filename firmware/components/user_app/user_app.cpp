@@ -443,7 +443,7 @@ static void bibi_touch(lv_event_t *event) {
     if (code == LV_EVENT_GESTURE_UP) {
         if (!screen_asleep) {
             gesture_used = true;
-            say("Свайп вниз — «Вместе»");
+            say("Свайп вниз — Вместе");
         }
         return;
     }
@@ -504,7 +504,7 @@ static void call_attention(const char *text) {
 static void send_wave(bool loud) {
     const uint32_t now = lv_tick_get();
     if (last_wave && now - last_wave < 120000) {
-        if (loud) say("«Скучаю» уже летит. Чуть позже");
+        if (loud) say("Скучаю уже летит. Чуть позже");
         return;
     }
     if (couple_link_request(CoupleRequest::wave, 0)) last_wave = now;
@@ -616,7 +616,7 @@ static void open_together() {
             if (couple_link_request(CoupleRequest::mood, static_cast<uint32_t>(mood))) {
                 close_together();
                 char text[64];
-                std::snprintf(text, sizeof(text), "Половинка узнает: «%s»", mood_word(mood));
+                std::snprintf(text, sizeof(text), "Половинка узнает: %s", mood_word(mood));
                 say(text);
             } else {
                 together_say("Подожди секунду");
@@ -669,7 +669,9 @@ void bibi_couple_event(const CoupleStatus &status) {
     const char *kind = status.kind;
     const bool known = std::strcmp(kind, "hand") == 0 || std::strcmp(kind, "tap") == 0 ||
                        std::strcmp(kind, "mood") == 0 || std::strcmp(kind, "wave") == 0 ||
-                       std::strcmp(kind, "cmd") == 0;
+                       std::strcmp(kind, "cmd") == 0 || std::strcmp(kind, "inv") == 0 ||
+                       std::strcmp(kind, "ans") == 0 || std::strcmp(kind, "box") == 0 ||
+                       std::strcmp(kind, "opened") == 0;
     if (known && !ready) return;  // the same event comes again with the next poll
     if ((std::strcmp(kind, "hand") == 0 || std::strcmp(kind, "tap") == 0) && together_open_now()) {
         // Already together on screen: the live task shows it.
@@ -693,6 +695,18 @@ void bibi_couple_event(const CoupleStatus &status) {
             home::command_notice(which, hero, text, sizeof(text));
             say(text);
         }
+    } else if (std::strcmp(kind, "inv") == 0 && status.arg >= 1 && status.arg <= 3) {
+        // An invitation from the partner: it waits up to half an hour for an answer.
+        call_attention(status.arg == 1 ? "Половинка тянется обнять" : "Половинка зовёт тебя");
+        home_view_invitation(static_cast<int>(status.arg));
+    } else if (std::strcmp(kind, "ans") == 0) {
+        home_view_answered(static_cast<int>(status.arg / 4), static_cast<int>(status.arg % 4));
+        if (screen_asleep) call_attention(status.arg % 4 == 1 ? "Половинка согласна!" : "Половинка обнимает");
+    } else if (std::strcmp(kind, "box") == 0) {
+        home_view_box_arrived();
+        if (!screen_asleep) say("Тебе оставили сюрприз в зале");
+    } else if (std::strcmp(kind, "opened") == 0) {
+        call_attention("Половинка открыла твой сюрприз");
     }
     // Anything else was for the old pet: drop it.
     handled_event = status.event;
@@ -706,7 +720,7 @@ void bibi_couple_reply(CoupleRequest request, const char *reply) {
     if (request == CoupleRequest::wave) {
         if (!reply) say("Не получилось. Нет связи");
         else if (std::strncmp(reply, "NO", 2) == 0) say("Сначала нужен брелок половинки");
-        else say("«Скучаю» летит к половинке");
+        else say("Скучаю летит к половинке");
     } else if (request == CoupleRequest::command) {
         // CMD <hex of UTF-8>: the hero's line from the server; CMD -: our own.
         char hex[200] = "";
@@ -721,6 +735,15 @@ void bibi_couple_reply(CoupleRequest request, const char *reply) {
             line[n] = 0;
             home_view_command_line(line);
         }
+    } else if (request == CoupleRequest::invite) {
+        if (!reply) say("Не получилось. Нет связи");
+        else if (std::strncmp(reply, "NO", 2) == 0) say("Сначала нужен брелок половинки");
+        else if (std::strncmp(reply, "WAIT", 4) == 0) say("Уже позвали, ждём ответа");
+    } else if (request == CoupleRequest::reply) {
+        if (reply && std::strncmp(reply, "GONE", 4) == 0) say("Приглашение уже устарело");
+    } else if (request == CoupleRequest::box_leave) {
+        if (!reply) say("Сюрприз не ушёл. Нет связи");
+        else if (std::strncmp(reply, "NO", 2) == 0) say("Сначала нужен брелок половинки");
     } else if (request == CoupleRequest::meet) {
         unsigned long value = 0;
         if (reply && std::sscanf(reply, "MET %lu", &value) == 1 && !screen_asleep) say("Встреча! Вы рядом");
@@ -1372,6 +1395,7 @@ bool bibi_pairing_confirmed(void) {
         pairing_unlocking = false;
         close_pairing_screen();
         home_view_wake();
+        home_view_hint_rooms();
     });
     return true;
 }
@@ -1448,6 +1472,24 @@ void user_ui_init(void) {
     if (load_blob("me", &me_saved, sizeof(me_saved))) me_hero = static_cast<int8_t>(me_saved ? 1 : 0);
     hooks.me = [] { return me(); };
     hooks.feel = feel;
+    // Requests go one at a time; if one is waiting, say so instead of losing it silently.
+    hooks.invite = [](int kind) {
+        if (!couple_link_request(CoupleRequest::invite, static_cast<uint32_t>(kind))) say("Подожди секунду");
+    };
+    hooks.reply = [](int answer) {
+        if (!couple_link_request(CoupleRequest::reply, static_cast<uint32_t>(answer))) say("Подожди секунду");
+    };
+    hooks.box_leave = [] {
+        if (!couple_link_request(CoupleRequest::box_leave, 0)) say("Подожди секунду");
+    };
+    hooks.box_open = [] { couple_link_request(CoupleRequest::box_open, 0); };
+    uint8_t box = 0;
+    load_blob("box", &box, sizeof(box));
+    hooks.box_waiting = box != 0;
+    hooks.box_saved = [](bool waiting) {
+        const uint8_t value = waiting ? 1 : 0;
+        save_blob("box", &value, sizeof(value));
+    };
     hooks.command = [](int which, int hero) {
         if (!couple_link_request(CoupleRequest::command, static_cast<uint32_t>(which * 2 + hero)))
             ESP_LOGW("BIBI", "A request is waiting; the command stays on this keychain");

@@ -154,6 +154,10 @@ void couple_link_run(const CoupleStatus &status) {
             case CoupleRequest::wave: std::snprintf(path, sizeof(path), "pet/wave"); break;
             case CoupleRequest::mood: std::snprintf(path, sizeof(path), "pet/mood/%" PRIu32, ask_arg); break;
             case CoupleRequest::meet: std::snprintf(path, sizeof(path), "pet/near/meet"); break;
+            case CoupleRequest::invite: std::snprintf(path, sizeof(path), "pet/invite/%" PRIu32, ask_arg); break;
+            case CoupleRequest::reply: std::snprintf(path, sizeof(path), "pet/reply/%" PRIu32, ask_arg); break;
+            case CoupleRequest::box_leave: std::snprintf(path, sizeof(path), "pet/box/leave"); break;
+            case CoupleRequest::box_open: std::snprintf(path, sizeof(path), "pet/box/open"); break;
             default: std::snprintf(path, sizeof(path), "pet/cmd/%" PRIu32, ask_arg); break;
         }
         const bool ok = call(path, true, reply, sizeof(reply));

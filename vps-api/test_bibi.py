@@ -416,6 +416,36 @@ class PetTests(CoupleTests):
         self.assertEqual(bytes.fromhex(parsed[1][3]).decode(), "Люблю")
         self.assertIn("Софа", hero_lines.persona())
 
+    def test_invitations_and_surprise_boxes(self):
+        # A keychain invites for a walk; the other answers yes; the sender hears it.
+        self.assertTrue(self.pet(CODE_A, KEY_A, "invite/2").startswith("INVITED "))
+        self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["inv", "2"])
+        self.assertTrue(self.pet(CODE_A, KEY_A, "invite/1").startswith("WAIT "))     # one at a time
+        self.assertEqual(self.pet(CODE_A, KEY_A, "reply/1"), "GONE\n")              # not one's own
+        self.assertEqual(self.pet(CODE_B, KEY_B, "reply/1"), "OK 2 1\n")
+        self.assertEqual(self.pet_line(CODE_A, KEY_A)[8:], ["ans", "9"])            # kind 2 * 4 + yes
+        self.assertEqual(self.pet(CODE_B, KEY_B, "reply/2"), "GONE\n")              # answered already
+        # An old invitation fades and is never a yes.
+        self.pet(CODE_A, KEY_A, f"seen/{self.pet_line(CODE_A, KEY_A)[7]}")
+        with patch("time.time", return_value=time.time() + 120):
+            self.pet(CODE_A, KEY_A, "invite/3")
+        with patch("time.time", return_value=time.time() + 120 + 31 * 60):
+            self.assertEqual(self.pet(CODE_B, KEY_B, "reply/1"), "GONE\n")
+        # The web app sees and answers an invitation from the partner's keychain.
+        with patch("time.time", return_value=time.time() + 3 * 3600):
+            self.pet(CODE_B, KEY_B, "invite/1")
+            web = self.json("GET", "/app-api/couple/moods", cookie=self.me)
+            self.assertEqual(web["invite"]["kind"], 1)
+            self.assertEqual(self.json("POST", "/app-api/couple/invite/reply", {"answer": 2}, self.me)["reply"], "OK")
+        # A surprise box: left, opened, the sender is told.
+        self.assertEqual(self.pet(CODE_A, KEY_A, "box/leave"), "OK\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "box/open"), "OK\n")
+        self.assertEqual(self.pet(CODE_B, KEY_B, "box/open"), "GONE\n")
+        with app.ACCOUNTS.connect() as db:
+            kinds = [r[0] for r in db.execute(f"SELECT kind FROM pet_events WHERE device='{CODE_A}'")]
+        self.assertIn("opened", kinds)
+        self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/invite/4", device=KEY_A)[0], 400)
+
     def test_moods_travel_to_the_partner(self):
         self.assertEqual(self.pet(CODE_A, KEY_A, "mood/3"), "OK\n")
         self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["mood", "3"])

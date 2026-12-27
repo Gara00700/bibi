@@ -25,7 +25,10 @@ WAVE_EVERY = 120            # seconds between two "I miss you" waves of one keyc
 MEET_EVERY = 3 * 3600       # a meeting nearby counts once per three hours
 
 
-COMMANDS = 6                # home_life.h: Command
+COMMANDS = 6                # home_life.h: Command (the ring of your own hero)
+INVITES = 3                 # 1 «Прилипнуть» (a hug), 2 «Гулять?» 15 minutes, 3 «Чай и созвон»
+INVITE_TTL = 30 * 60        # an unanswered invitation fades; it never becomes a yes
+ANSWERS = 2                 # 1 yes, 2 later
 COMMAND_EVERY = 4           # seconds between two commands of one keychain
 
 
@@ -47,6 +50,14 @@ def initialize(db):
                                              met_at INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS pet_meets (device TEXT PRIMARY KEY, at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS hero_commands (device TEXT PRIMARY KEY, at REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS hero_invites (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, couple_id INTEGER NOT NULL, sender TEXT NOT NULL,
+            kind INTEGER NOT NULL, at INTEGER NOT NULL, answer INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS hero_boxes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, couple_id INTEGER NOT NULL, sender TEXT NOT NULL,
+            at INTEGER NOT NULL, opened INTEGER NOT NULL DEFAULT 0
+        );
     """)
 
 
@@ -255,3 +266,86 @@ def lines(db, couple_id, day, ask_api=None):
     if not pack:
         return "NONE\n"
     return "".join(f"LINE {command} {hero} {line.encode().hex()}\n" for command, hero, line in pack)
+
+
+# ------------------------------------------------ invitations and surprises
+# The sender is a keychain code or "user:<id>" for the web app. Each side's
+# keychains are told with an event: inv <kind> to the invited, ans <kind*4 +
+# answer> back to the sender, box 0 for a surprise, opened 0 when it is opened.
+
+def _devices_of_others(db, couple_id, sender):
+    """Keychains of the other person: not the sender's, not held by the sender."""
+    if sender.startswith("user:"):
+        user = int(sender[5:])
+        return [code for code, holder in db.execute(
+            "SELECT code, holder FROM devices WHERE couple_id=? ORDER BY code", (couple_id,)) if holder != user]
+    return _partners(db, couple_id, sender)
+
+
+def _devices_of(db, couple_id, sender):
+    if sender.startswith("user:"):
+        user = int(sender[5:])
+        return [r[0] for r in db.execute("SELECT code FROM devices WHERE couple_id=? AND holder=?", (couple_id, user))]
+    return [sender]
+
+
+def invite(db, couple_id, sender, kind):
+    """INVITED <id>, or NO no_partner / WAIT <seconds> (one at a time)."""
+    others = _devices_of_others(db, couple_id, sender)
+    if not others:
+        return "NO no_partner\n"
+    now = int(time.time())
+    open_one = db.execute("SELECT at FROM hero_invites WHERE couple_id=? AND sender=? AND answer=0 AND at>?",
+                          (couple_id, sender, now - 60)).fetchone()
+    if open_one:
+        return f"WAIT {60 - (now - open_one[0])}\n"
+    cursor = db.execute("INSERT INTO hero_invites(couple_id,sender,kind,at) VALUES (?,?,?,?)",
+                        (couple_id, sender, kind, now))
+    _notify(db, others, "inv", kind)
+    return f"INVITED {cursor.lastrowid}\n"
+
+
+def pending_invite(db, couple_id, receiver):
+    """The newest fresh invitation for this side, or None."""
+    now = int(time.time())
+    for row in db.execute("SELECT * FROM hero_invites WHERE couple_id=? AND answer=0 AND at>? ORDER BY id DESC",
+                          (couple_id, now - INVITE_TTL)):
+        if receiver not in (row["sender"],) and row["sender"] not in _devices_of(db, couple_id, receiver):
+            return row
+    return None
+
+
+def answer_invite(db, couple_id, receiver, answer):
+    """OK <kind> <answer>, or GONE when there is nothing fresh to answer."""
+    row = pending_invite(db, couple_id, receiver)
+    if row is None:
+        return "GONE\n"
+    db.execute("UPDATE hero_invites SET answer=? WHERE id=?", (answer, row["id"]))
+    _notify(db, _devices_of(db, couple_id, row["sender"]), "ans", row["kind"] * 4 + answer)
+    return f"OK {row['kind']} {answer}\n"
+
+
+def leave_box(db, couple_id, sender):
+    others = _devices_of_others(db, couple_id, sender)
+    if not others:
+        return "NO no_partner\n"
+    db.execute("INSERT INTO hero_boxes(couple_id,sender,at) VALUES (?,?,?)", (couple_id, sender, int(time.time())))
+    _notify(db, others, "box", 0)
+    return "OK\n"
+
+
+def open_box(db, couple_id, receiver):
+    row = db.execute("SELECT * FROM hero_boxes WHERE couple_id=? AND opened=0 AND sender<>? ORDER BY id DESC",
+                     (couple_id, receiver)).fetchone()
+    if row is None or row["sender"] in _devices_of(db, couple_id, receiver):
+        return "GONE\n"
+    db.execute("UPDATE hero_boxes SET opened=? WHERE id=?", (int(time.time()), row["id"]))
+    _notify(db, _devices_of(db, couple_id, row["sender"]), "opened", 0)
+    return "OK\n"
+
+
+def web_together(db, couple_id, user_id):
+    """For the web app: the invitation waiting for this person and an unopened box."""
+    me = f"user:{user_id}"
+    row = pending_invite(db, couple_id, me)
+    return {"invite": {"kind": row["kind"], "at": row["at"]} if row else None}

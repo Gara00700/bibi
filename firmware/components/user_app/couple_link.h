@@ -17,7 +17,7 @@ struct CoupleStatus {
     uint32_t arg;
 };
 
-enum class CoupleRequest : uint8_t { none, wave, mood, meet, command };
+enum class CoupleRequest : uint8_t { none, wave, mood, meet, command, invite, reply, box_leave, box_open };
 
 // --- for the application, with the LVGL lock held
 // One request at a time; false while another one waits.

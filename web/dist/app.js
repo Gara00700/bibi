@@ -217,14 +217,56 @@ $('#missYou').addEventListener('click', async () => {
 
 // ------------------------------------------------------------------ moods
 
+const INVITES = { 1: ['тянется тебя обнять', 'Прилипай'], 2: ['зовёт гулять на 15 минут', 'Уже в кроссах'],
+  3: ['зовёт на чай и созвон', 'Ставлю чайник'] };
+
 async function loadMoods() {
   try {
     const data = await request('couple/moods');
     renderMoods(data.moods);
+    const invite = data.invite && INVITES[data.invite.kind];
+    $('#inviteCard').hidden = !invite;
+    if (invite) {
+      $('#inviteTitle').textContent = `${state.partnerName || 'Половинка'} ${invite[0]}`;
+      $('#inviteYes').textContent = invite[1];
+    }
   } catch (_) {
     // keep what is shown
   }
 }
+
+async function answerInvite(answer) {
+  try {
+    const result = await request('couple/invite/reply', { answer });
+    toast(result.reply === 'OK' ? (answer === 1 ? 'Герои уже вместе!' : 'Обнимашка летит') : 'Приглашение уже устарело');
+  } catch (_) {
+    toast('Не получилось. Попробуй ещё раз.');
+  }
+  loadMoods();
+}
+$('#inviteYes').addEventListener('click', () => answerInvite(1));
+$('#inviteLater').addEventListener('click', () => answerInvite(2));
+
+$$('[data-invite]').forEach(button => button.addEventListener('click', async () => {
+  button.disabled = true;
+  try {
+    const result = await request('couple/invite', { kind: Number(button.dataset.invite) });
+    toast(result.ok ? 'Позвали! Ждём ответа на брелоке' : `Уже позвали. Ещё через ${result.wait} с`);
+  } catch (_) {
+    toast('Не получилось. Нужен брелок половинки и связь.');
+  } finally {
+    button.disabled = false;
+  }
+}));
+
+$('#leaveBox').addEventListener('click', async () => {
+  try {
+    await request('couple/box', {});
+    toast('Сюрприз ждёт в зале на брелоке половинки');
+  } catch (_) {
+    toast('Не получилось. Нужен брелок половинки и связь.');
+  }
+});
 
 // together.cpp on the keychain: mood_word(), in this order, 1..8.
 const MOODS = [['Радуюсь', '😊'], ['Люблю', '😍'], ['Скучаю', '🥺'], ['Нет сил', '😴'],
