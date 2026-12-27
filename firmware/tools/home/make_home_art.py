@@ -482,6 +482,8 @@ PROPS = {
     "ring": [".WWW.", "W...W", "W...W", "W...W", ".WWW."],
     "pancake_head": [".KKKK.", "KYYYYK", "KyYYyK"],
     "phone": ["KKKK", "KCCK", "KccK", "KCCK", "KKKK"],
+    "present_a": ["..K.K..", ".K.H.K.", "KKKHKKK", "KRRHRRK", "KRRHRRK", "KKKKKKK"],
+    "present_b": [".K.K.", "KKHKK", "KGHGK", "KGHGK", "KKKKK"],
     "gift_box": ["...KK.KK...", "..K**K**K..", "...K***K...", "KKKKK*KKKKK", "KPPPP*PPPPK", "KKKKK*KKKKK",
                  ".KPPP*PPPK.", ".KPpP*PpPK.", ".KPPP*PPPK.", ".KpPP*PPpK.", ".KKKKKKKKK."],
     "gift_open": ["K.........K", ".K.......K.", "KKKKK*KKKKK", ".KPPP*PPPK.", ".KPpP*PpPK.", ".KPPP*PPPK.",
@@ -1082,9 +1084,59 @@ def c_ident(name):
     return name.replace("-", "_")
 
 
+def season_sprites():
+    """The New Year tree: three tiers, a star, ornaments and lights that blink
+    (two frames with the light colours swapped)."""
+    keys = dict(PROP_KEYS, **{"1": "plant_d", "2": "plant", "3": "plant_l", "4": "garland", "5": "garland2",
+                              "6": "gold", "7": "wood_d", "8": "heart"})
+    W, H, cx = 17, 27, 8
+    tiers = [(3, 9, 1, 4), (8, 16, 2, 6), (14, 23, 3, 8)]
+    ornaments = {(cx - 3, 12): "8", (cx + 2, 9): "6", (cx + 4, 18): "8", (cx - 5, 19): "6", (cx + 1, 15): "8",
+                 (cx - 1, 21): "8", (cx + 5, 21): "6", (cx - 2, 6): "8"}
+    out = {}
+    for name, flip in (("xmas_tree_a", False), ("xmas_tree_b", True)):
+        rows = [["."] * W for _ in range(H)]
+        for y in range(H):
+            hw = -1
+            for top, bottom, w0, w1 in tiers:
+                if top <= y <= bottom:
+                    hw = max(hw, w0 + (w1 - w0) * (y - top) // max(1, bottom - top))
+            if hw < 0:
+                continue
+            for dx in range(-hw, hw + 1):
+                x = cx + dx
+                if abs(dx) == hw or y == tiers[-1][1]:
+                    ch = "K"
+                elif dx < -hw // 3:
+                    ch = "1"
+                elif dx > hw // 3:
+                    ch = "3"
+                else:
+                    ch = "2"
+                if ch != "K" and (y + dx) % 5 == 0 and y > 4:
+                    ch = "4" if ((dx + y) // 5 % 2 == 0) != flip else "5"
+                if ch != "K" and (x, y) in ornaments:
+                    ch = ornaments[(x, y)]
+                rows[y][x] = ch
+        # The star and the trunk.
+        for x, y, ch in ((cx, 0, "6"), (cx - 1, 1, "6"), (cx, 1, "6"), (cx + 1, 1, "6"), (cx, 2, "6")):
+            rows[y][x] = ch
+        for y in (24, 25):
+            rows[y][cx - 2] = rows[y][cx + 2] = "K"
+            for x in range(cx - 1, cx + 2):
+                rows[y][x] = "7"
+        for x in range(cx - 2, cx + 3):
+            rows[26][x] = "K"
+        out[name] = sprite(["".join(r) for r in rows], keys)
+    return out
+
+
+SEASON = season_sprites()
+
+
 def write_c():
     sprites = {}
-    for table in (HERO, {k: sprite(v, PROP_KEYS) for k, v in PROPS.items()}, BIG_PROPS, CLOSEUP, EXTRA):
+    for table in (HERO, {k: sprite(v, PROP_KEYS) for k, v in PROPS.items()}, BIG_PROPS, CLOSEUP, EXTRA, SEASON):
         for k, v in table.items():
             sprites[k] = v
     names = list(sprites)

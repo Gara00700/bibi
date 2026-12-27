@@ -94,7 +94,42 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
             f.blit(HS_FOAM_S, 70, 56);
             f.blit(HS_FOAM_S, 80, 55);
         }
-    } else if (room == hall) {
+    }
+    // Snow behind the glass, inside the window frames.
+    if (p.snow && room != bath) {
+        const int x0 = room == hall ? 74 : 62, x1 = room == hall ? 94 : 92;
+        const int y0 = room == hall ? 23 : 21, y1 = room == hall ? 49 : 45;
+        for (int i = 0; i < 12; ++i) {
+            const uint32_t speed = 70 + static_cast<uint32_t>(i) * 9;
+            const int h = y1 - y0;
+            const int y = y0 + static_cast<int>((t / speed + static_cast<uint32_t>(i) * 7) % static_cast<uint32_t>(h));
+            const int sway = static_cast<int>((t / 500 + static_cast<uint32_t>(i)) % 4) == 0 ? 1 : 0;
+            const int x = x0 + (i * 13 + 5) % (x1 - x0) + sway;
+            f.put(x, y, HC_WHITE);
+        }
+    }
+    // The New Year's salute: bursts of light in the hall window.
+    if (p.fireworks && room == hall) {
+        static const int8_t dirs[8][2] = {{3, 0}, {2, 2}, {0, 3}, {-2, 2}, {-3, 0}, {-2, -2}, {0, -3}, {2, -2}};
+        static const uint8_t colours[4] = {HC_EMOTE_HEART, HC_GOLD_L, HC_GARLAND, HC_EMOTE};
+        for (int k = 0; k < 2; ++k) {
+            const uint32_t cycle = (t + static_cast<uint32_t>(k) * 450) / 900;
+            const uint32_t phase = (t + static_cast<uint32_t>(k) * 450) % 900;
+            const int cx = 76 + static_cast<int>((cycle * 7 + static_cast<uint32_t>(k) * 11) % 17);
+            const int cy = 27 + static_cast<int>((cycle * 5 + static_cast<uint32_t>(k) * 3) % 10);
+            const int r = static_cast<int>(phase / 180) + 1;   // 1 .. 5, growing
+            const uint8_t c = colours[(cycle + static_cast<uint32_t>(k)) % 4];
+            if (phase < 120) {
+                f.put(cx, cy + 3, c);
+                continue;
+            }
+            for (const auto &d : dirs) {
+                f.put(cx + d[0] * r / 3, cy + d[1] * r / 3, c);
+                if (r > 2) f.put(cx + d[0] * (r - 2) / 3, cy + d[1] * (r - 2) / 3, HC_EMOTE);  // a bright trail
+            }
+        }
+    }
+    if (room == hall) {
         if (p.front_open) f.blit(HS_FRONT_OPEN, 125, 37);
         if (p.shoes_sofa) f.blit(HS_SHOES_S, 120, 92);
         if (p.shoes_igor) f.blit(HS_SHOES_I, 131, 93);
@@ -113,6 +148,7 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
         list[n++] = {h.draw.pose == Pose::lie ? 70 : h.draw.y, 0, who};
     }
     if (room == hall) {
+        if (p.tree) list[n++] = {130, 1, HS_XMAS_TREE_A};
         list[n++] = {98, 1, HS_BLANKET};
         list[n++] = {117, 1, HS_OCC_DESK};
         list[n++] = {104, 1, HS_OCC_SIDE_TABLE};
@@ -131,6 +167,13 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
             continue;
         }
         const int id = list[i].index;
+        if (id == HS_XMAS_TREE_A) {
+            // The lights blink by swapping their two colours; presents underneath.
+            f.blit((t / 700) % 2 ? HS_XMAS_TREE_B : HS_XMAS_TREE_A, 116, 104);
+            f.blit(HS_PRESENT_A, 112, 125);
+            f.blit(HS_PRESENT_B, 128, 126);
+            continue;
+        }
         if (id == HS_BLANKET) {
             const bool someone_in_bed = (w.hero[0].room == hall && w.hero[0].draw.pose == Pose::lie) ||
                                         (w.hero[1].room == hall && w.hero[1].draw.pose == Pose::lie);

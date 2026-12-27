@@ -18,6 +18,7 @@ enum class Spot : uint8_t {
     h_rug, h_window, h_side_table, h_rug_l, h_rug_r, h_lamp,
     b_door, b_sink, b_toilet, b_wait, b_shower, b_mid, b_sink_r,
     h_sofa_front,   // standing in front of the sofa
+    h_tree,         // by the New Year tree
     out,
     count
 };
@@ -47,6 +48,9 @@ struct Props {
     uint8_t pizza = 0;         // on the table: 1 the last slice, 2 cut in halves
     bool dim = false;          // the lamp turned down for a film
     bool fridge_open = false;  // the night fridge glows
+    bool tree = false;         // the New Year tree in the hall (Dec 20 .. Jan 14)
+    bool snow = false;         // snow outside the windows (December .. February)
+    bool fireworks = false;    // the New Year's salute in the window
     // A thrown item in flight (the pancake).
     bool flying = false;
     int fly_x = 0, fly_y = 0;

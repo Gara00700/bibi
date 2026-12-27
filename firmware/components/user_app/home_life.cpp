@@ -49,6 +49,7 @@ const SpotInfo spots[] = {
     {bath, 70, 112, Face::front, "b_mid"},
     {bath, 46, 100, Face::left, "b_sink_r"},
     {hall, 86, 100, Face::left, "h_sofa_front"},
+    {hall, 106, 124, Face::right, "h_tree"},
     {outside, 131, 95, Face::front, "out"},
 };
 static_assert(sizeof(spots) / sizeof(spots[0]) == static_cast<int>(Spot::count), "spots");
@@ -168,7 +169,7 @@ enum Op : uint8_t { GO, DO, FACE, EMOTE, SAY, PROP, SYNC, WAIT, EXPR, HOLD, TOSS
 };
 constexpr uint8_t keep_pose = 255;  // DO: hold the pose the hero already has
 enum PropId : uint8_t { P_PLATES, P_PANCAKE_LEFT, P_PANCAKE_PAN, P_MUG_DESK, P_LAPTOP, P_BLANKET, P_TOILET, P_CURTAIN,
-                        P_BAG, P_BOOK, P_FOAM, P_PIZZA, P_DIM, P_FRIDGE };
+                        P_BAG, P_BOOK, P_FOAM, P_PIZZA, P_DIM, P_FRIDGE, P_FIREWORKS };
 constexpr uint8_t own_bed = 250;     // spot: this role's side of the bed
 constexpr uint8_t mug_of_0 = 250;    // item: role 0's mug
 constexpr uint8_t mug_of_1 = 251;    // item: role 1's mug
@@ -596,6 +597,46 @@ const Step quarrel[] = {
 };
 const char *const quarrel_lines[] = {"Мир?"};
 
+// 21. Dressing the tree (December 30): toys on the branches, the star on top,
+// heart hands at the end.
+const Step decorate_tree[] = {
+    S_GO(0, h_tree), S_GO(1, h_rug_r),
+    S_SYNC,
+    S_FACE(0, right), S_EXPR(0, happy, smile), S_DO(0, reach, 30, 2400), S_EMO(0, spark, 1200),
+    S_FACE(1, right), S_EXPR(1, happy, smile), S_DO(1, hand_out, 0, 2400),
+    S_SYNC,
+    S_FACE(0, left), S_EXPR(0, star, open), S_DO(0, stand, 0, 1600), S_SAY(1, 0, 1600), S_DO(1, hand_out, 0, 1600),
+    S_SYNC,
+    S_FACE(0, right), S_EXPR(0, happy, open), S_DO(0, jump, 12, 1440), S_EMO(0, spark, 1440), S_EXPR(1, happy, open),
+    S_DO(1, clap, 22, 1440),
+    S_SYNC,
+    S_FACE(0, front), S_FACE(1, front), S_EXPR(0, happy, smile), S_EXPR(1, happy, smile), S_SAY(0, 1, 1800),
+    S_DO(0, heart_hands, 0, 2200), S_DO(1, heart_hands, 0, 2200), S_EMO(0, hearts, 2200), S_EMO(1, hearts, 2200),
+    S_SYNC,
+    S_EXPR(0, open, smile), S_EXPR(1, open, smile), S_DO(0, stand, 0, 500), S_DO(1, stand, 0, 500),
+};
+const char *const decorate_tree_lines[] = {"Звезду ставишь ты!", "Самая красивая ёлка"};
+
+// 22. New Year (the first minutes of January 1): a countdown with mugs, the
+// salute in the window, jumps, a hug, and they watch the sky together.
+const Step new_year[] = {
+    S_GO(0, h_rug_l), S_GO(1, h_rug_r), {0, HOLD, mug_of_0, 0, 0}, {1, HOLD, mug_of_1, 0, 0},
+    S_SYNC,
+    S_FACE(0, front), S_FACE(1, front), S_EXPR(0, wide, o), S_EXPR(1, wide, o), S_SAY(0, 0, 3000),
+    S_DO(0, hold, 0, 3000), S_DO(1, hold, 0, 3000),
+    S_SYNC,
+    S_PROP(0, P_FIREWORKS, 1), S_HOLD(0, none), S_HOLD(1, none), S_EXPR(0, star, open), S_EXPR(1, star, open),
+    S_SAY(1, 1, 2200), S_DO(0, jump, 12, 2160), S_DO(1, jump, 12, 2160), S_EMO(0, spark, 2160), S_EMO(1, spark, 2160),
+    S_SYNC,
+    S_FACE(0, right), S_FACE(1, left), S_EXPR(0, happy, smile), S_EXPR(1, happy, smile), S_DO(0, hug, 0, 2600),
+    S_DO(1, hug, 0, 2600), S_EMO(0, hearts, 2600), S_EMO(1, hearts, 2600),
+    S_SYNC,
+    S_FACE(0, back), S_FACE(1, back), S_SAY(0, 2, 2400), S_DO(0, stand, 0, 5000), S_DO(1, stand, 0, 5000),
+    S_SYNC,
+    S_PROP(0, P_FIREWORKS, 0),
+};
+const char *const new_year_lines[] = {"Три… два… один…", "С Новым годом!", "Пусть год будет нашим"};
+
 struct Story {
     Room room;
     const char *name;
@@ -627,6 +668,8 @@ const Story stories[] = {
     STORY(hall, "sofa_nap", sofa_nap, sofa_nap_lines, "дремлет на диване", "дремлет на диване"),
     STORY(hall, "coffee_bed", coffee_bed, coffee_bed_lines, "просыпается", "несёт кофе в постель"),
     STORY(hall, "quarrel", quarrel, quarrel_lines, "дуется", "мирится"),
+    STORY(hall, "decorate_tree", decorate_tree, decorate_tree_lines, "наряжает ёлку", "подаёт игрушки"),
+    STORY(hall, "new_year", new_year, new_year_lines, "встречает Новый год", "встречает Новый год"),
 };
 
 // --------------------------------------------------------------------------
@@ -763,7 +806,8 @@ const char *const laugh_lines[] = {"Ха-ха!", "Ну ты даёшь", "Хи-�
 
 enum StoryId { st_breakfast, st_work_tea, st_busy_bath, st_blanket, st_welcome, st_night_fridge, st_last_slice,
                st_foam, st_movie, st_brushes, st_shower_song, st_forgot_keys, st_exercise, st_boo, st_pillow_fight,
-               st_tickle, st_kitchen_dance, st_sofa_nap, st_coffee_bed, st_quarrel, st_count };
+               st_tickle, st_kitchen_dance, st_sofa_nap, st_coffee_bed, st_quarrel, st_decorate_tree, st_new_year,
+               st_count };
 
 // --------------------------------------------------------------------------
 // Activities: long stretches with small moves chosen per 6 seconds.
@@ -866,14 +910,20 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
     std::memset(p.used_stories, 0, sizeof(p.used_stories));
     Planner pl{p, hash3(c.seed, static_cast<uint32_t>(day), 1)};
     const bool weekend = weekday >= 5;
+    const int doy = clock_from_local(day * 86400).day_of_year;   // 0 is January 1, 363 December 30
     const int wake = (weekend ? c.wake_weekend : c.wake_weekday) * 60 + static_cast<int>(pl.rnd(20 * 60)) - 600;
-    const int bed = c.bedtime * 60 + static_cast<int>(pl.rnd(30 * 60)) - 900;
+    // On December 31 nobody goes to bed before midnight.
+    const int usual_bed = c.bedtime * 60 + static_cast<int>(pl.rnd(30 * 60)) - 900;
+    const int bed = doy == 364 ? 24 * 3600 : usual_bed;
     const bool blanket_day = pl.rnd(3) != 0;
     const bool swap_morning = pl.rnd(2);
     const int day_end = 24 * 3600;
 
-    // Night and morning. Some nights someone sneaks to the fridge.
-    if (pl.rnd(4) == 0) {
+    // Night and morning. The New Year comes first on January 1; some nights
+    // someone sneaks to the fridge.
+    if (doy == 0) {
+        pl.add(0, 1500, st_new_year, pl.rnd(2), a_sleep, a_sleep);
+    } else if (pl.rnd(3) == 0) {
         const int at = (90 + static_cast<int>(pl.rnd(90))) * 60;
         pl.add(0, at, -1, false, a_sleep, a_sleep);
         pl.add(at, at + 1200, st_night_fridge, pl.rnd(2), a_sleep, a_sleep);
@@ -1043,6 +1093,11 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
         t += 1200;
     }
     // The sofa together; some evenings a film.
+    // December 30: the last toys and the star go on the tree.
+    if (doy == 363) {
+        pl.add(t, t + 1500, st_decorate_tree, pl.rnd(2), a_sofa, a_sofa);
+        t += 1500;
+    }
     const int sofa_evening = static_cast<int>(pl.rnd(5));
     if (sofa_evening <= 1) {
         pl.add(t, bed - 2400, st_movie, pl.rnd(2), a_sofa, a_sofa);
@@ -1053,7 +1108,10 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
     } else {
         pl.add(t, bed - 2400, -1, false, a_sofa, pl.rnd(3) == 0 ? a_call : a_sofa);
     }
-    if (!p.used_stories[st_busy_bath]) {
+    if (doy == 364) {
+        // Sitting up for the New Year on the sofa.
+        pl.add(bed - 2400, day_end, -1, false, a_sofa, a_sofa);
+    } else if (!p.used_stories[st_busy_bath]) {
         pl.add(bed - 2400, bed - 1200, st_busy_bath, pl.rnd(2), a_brush, a_phone);
     } else {
         pl.add(bed - 2400, bed - 1200, st_brushes, pl.rnd(2), a_phone, a_phone);
@@ -1063,12 +1121,15 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
     if (p.count) p.slots[p.count - 1].end = day_end;
 
     // Where everyone is at the start of each slot, and pyjamas.
-    Pos at[2] = {pos_of(Spot::h_bed_l), pos_of(Spot::h_bed_r)};
+    // January 1 starts on the sofa where the old year ended.
+    Pos at[2] = {pos_of(doy == 0 ? Spot::h_sofa_l : Spot::h_bed_l), pos_of(doy == 0 ? Spot::h_sofa_r : Spot::h_bed_r)};
     for (int i = 0; i < p.count; ++i) {
         Slot &s = p.slots[i];
         for (int w = 0; w < 2; ++w) {
             s.start_pos[w] = at[w];
-            s.pj_start[w] = s.start < wake + 1800 || s.start >= bed - 1500;
+            // Pyjamas in the morning and before bed; not for the New Year's night.
+            const bool morning = s.start < wake + 1800 && !(doy == 0 && i == 0);
+            s.pj_start[w] = morning || (doy != 364 && s.start >= bed - 1500);
         }
         for (int w = 0; w < 2; ++w) at[w] = pos_of(act_spot(static_cast<Act>(s.act[w]), w, s.act[1 - w]));
     }
@@ -1140,6 +1201,7 @@ void set_prop(Props &p, uint8_t id, uint8_t v, int sofa_role) {
         case P_PIZZA: p.pizza = v; break;
         case P_DIM: p.dim = v; break;
         case P_FRIDGE: p.fridge_open = v; break;
+        case P_FIREWORKS: p.fireworks = v; break;
     }
 }
 
@@ -1839,6 +1901,9 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
     ensure_plan(clock, config);
     const Plan &p = cached;
     w = World();
+    // The season: the tree from Dec 20 to Jan 14, snow from December to February.
+    w.props.tree = clock.day_of_year >= 353 || clock.day_of_year <= 13;
+    w.props.snow = clock.day_of_year >= 334 || clock.day_of_year < 59;
     const int64_t day_start = (clock.seconds >= 0 ? clock.seconds / 86400 : (clock.seconds - 86399) / 86400) * 86400;
     const int32_t sec = static_cast<int32_t>(clock.seconds - day_start);
     w.minute = sec / 60;
@@ -1858,6 +1923,7 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
             w.props.pancake_left = true;
         }
         if (e.story == st_work_tea) w.props.mug_desk = true;
+        if (e.story == st_pillow_fight) w.props.blanket = 3;
         if (e.story == st_welcome) w.props.bag_kitchen = true;
         if (e.act[0] == a_tidy || e.act[1] == a_tidy) {
             w.props.plates = 0;
@@ -1893,6 +1959,8 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
             pr.pizza = sp.pizza;
             pr.dim = sp.dim;
             pr.fridge_open = sp.fridge_open;
+            pr.fireworks = sp.fireworks;
+            if (s.story == st_pillow_fight && sp.blanket) pr.blanket = sp.blanket;
             pr.bag_kitchen = pr.bag_kitchen || sp.bag_kitchen;
             pr.front_open = sp.front_open;
             pr.flying = sp.flying;
