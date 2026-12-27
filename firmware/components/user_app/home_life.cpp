@@ -513,6 +513,9 @@ const Step cmd_joke[] = {
     S_EXPR(0, open, smile), S_DO(0, stand, 0, 400), S_EXPR(1, open, smile), S_KEEP(1, 400),
 };
 
+// Fifteen one-minute steps (a step lasts at most 65 s).
+#define MINUTES_15(step) step, step, step, step, step, step, step, step, step, step, step, step, step, step, step
+
 const Step cmd_walk[] = {
     S_EXPR(0, happy, open), S_EXPR(1, happy, open), S_GO(0, h_front), S_GO(1, h_rug_r),
     S_SYNC,
@@ -520,13 +523,13 @@ const Step cmd_walk[] = {
     S_SYNC,
     S_GO(0, out), S_GO(1, out),
     S_SYNC,
-    S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(0, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), S_WAIT(1, 60000), 
+    MINUTES_15(S_WAIT(0, 60000)), MINUTES_15(S_WAIT(1, 60000)),
 };
 const Step cmd_tea_call[] = {
     S_GO(0, k_chair_l), S_GO(1, k_chair_r), S_HOLD(0, mug_s), S_HOLD(1, mug_i),
     S_SYNC,
     S_EXPR(0, happy, smile), S_EXPR(1, happy, smile), S_SAY(0, 0, 2000), S_EMO(0, steam, 2500), S_EMO(1, hearts, 2000),
-    S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(0, sit_eat, 40, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), S_DO(1, sit_eat, 46, 60000), 
+    MINUTES_15(S_DO(0, sit_eat, 40, 60000)), MINUTES_15(S_DO(1, sit_eat, 46, 60000)),
 };
 
 struct CommandInfo {
