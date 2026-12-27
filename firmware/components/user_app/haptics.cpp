@@ -1,102 +1,124 @@
+// The vibration motor: an external module with IN/VCC/GND, IN on GPIO 1.
+// A plain digital output, active high, low after start. No PWM: the 20 kHz PWM
+// of build 19 gave no noticeable buzz and must not come back.
+//
+// One task owns GPIO 1 and does all the waiting, so the UI never blocks:
+//   - «Тест 2/3» (verified in build 20): 2 s HIGH, 3 s LOW, again and again
+//     until switched off; switching off drops the pin to LOW at once. The test
+//     is never restored after a restart.
+//   - «В сценках»: short rhythms for the flat's moments (a kiss, a hug...),
+//     HIGH for each «on» step of at least 120 ms. Saved in NVS bibi_haptics/scenes.
 #include "haptics.h"
 
-#include <atomic>
-#include <cstdint>
+#include <cstring>
+
 #include "driver/gpio.h"
-#include "driver/ledc.h"
-#include "esp_log.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "nvs.h"
 
 namespace {
-constexpr auto timer_id = LEDC_TIMER_2;
-constexpr auto mode = LEDC_LOW_SPEED_MODE;
-constexpr auto channel = LEDC_CHANNEL_4;
-constexpr unsigned duties[] = {0, 128, 192, 255};
-constexpr char tag[] = "BIBI_HAPTIC";
-std::atomic_int strength{0};
-esp_timer_handle_t pulse_timer;
-SemaphoreHandle_t pulse_lock;
+constexpr gpio_num_t pin = GPIO_NUM_1;
+static_assert(CONFIG_BIBI_HAPTIC_GPIO == 1, "the motor module is on GPIO 1");
+constexpr unsigned short shortest_on = 120;  // a shorter HIGH is not felt through the module
 
-void stop_motor(void *) {
-    xSemaphoreTake(pulse_lock, portMAX_DELAY);
-    // A new request might have restarted the timer while this callback waited.
-    if (!esp_timer_is_active(pulse_timer)) ledc_set_duty_and_update(mode, channel, 0, 0);
-    xSemaphoreGive(pulse_lock);
+TaskHandle_t worker;
+SemaphoreHandle_t lock;
+bool testing, high;          // the 2/3 test
+bool scenes;                 // rhythms for the flat's moments
+unsigned short rhythm[8];
+int rhythm_count, rhythm_step = -1;
+
+void save_scenes(bool on) {
+    nvs_handle_t handle;
+    if (nvs_open("bibi_haptics", NVS_READWRITE, &handle) != ESP_OK) return;
+    nvs_set_u8(handle, "scenes", on ? 1 : 0);
+    nvs_commit(handle);
+    nvs_close(handle);
 }
+
+void run(void *) {
+    for (;;) {
+        xSemaphoreTake(lock, portMAX_DELAY);
+        TickType_t wait = portMAX_DELAY;
+        if (testing) {
+            high = !high;
+            if (gpio_set_level(pin, high) == ESP_OK) {
+                wait = pdMS_TO_TICKS(high ? 2000 : 3000);
+            } else {
+                testing = high = false;
+                gpio_set_level(pin, 0);
+            }
+        } else if (rhythm_step >= 0 && rhythm_step < rhythm_count) {
+            const bool on = (rhythm_step & 1) == 0;
+            unsigned short ms = rhythm[rhythm_step];
+            if (on && ms < shortest_on) ms = shortest_on;
+            gpio_set_level(pin, on);
+            wait = pdMS_TO_TICKS(ms);
+            ++rhythm_step;
+        } else {
+            rhythm_step = -1;
+            gpio_set_level(pin, 0);
+        }
+        xSemaphoreGive(lock);
+        ulTaskNotifyTake(pdTRUE, wait);
+    }
 }
+}  // namespace
 
 void haptics_init() {
     nvs_handle_t handle;
+    scenes = true;
     if (nvs_open("bibi_haptics", NVS_READONLY, &handle) == ESP_OK) {
-        uint8_t saved = 0;
-        if (nvs_get_u8(handle, "level", &saved) == ESP_OK && saved <= 3) strength = saved;
+        uint8_t saved = 1;
+        if (nvs_get_u8(handle, "scenes", &saved) == ESP_OK) scenes = saved != 0;
         nvs_close(handle);
     }
-    constexpr int pin = CONFIG_BIBI_HAPTIC_GPIO;
-    if (pin < 0 || !GPIO_IS_VALID_OUTPUT_GPIO(pin)) {
-        ESP_LOGI(tag, "Motor output disabled");
+    lock = xSemaphoreCreateMutex();
+    if (!lock || gpio_reset_pin(pin) != ESP_OK || gpio_set_level(pin, 0) != ESP_OK ||
+        gpio_set_direction(pin, GPIO_MODE_OUTPUT) != ESP_OK)
         return;
-    }
-    ledc_timer_config_t timer = {};
-    timer.speed_mode = mode;
-    timer.duty_resolution = LEDC_TIMER_8_BIT;
-    timer.timer_num = timer_id;
-    timer.freq_hz = 20000;
-    timer.clk_cfg = LEDC_AUTO_CLK;
-    ledc_channel_config_t output = {};
-    output.gpio_num = pin;
-    output.speed_mode = mode;
-    output.channel = channel;
-    output.timer_sel = timer_id;
-    pulse_lock = xSemaphoreCreateMutex();
-    if (!pulse_lock || ledc_timer_config(&timer) != ESP_OK || ledc_channel_config(&output) != ESP_OK) {
-        ESP_LOGW(tag, "Motor output initialization failed");
-        return;
-    }
-    esp_timer_create_args_t pulse = {};
-    pulse.callback = stop_motor;
-    pulse.name = "bibi_haptic";
-    if (esp_timer_create(&pulse, &pulse_timer) != ESP_OK) {
-        pulse_timer = nullptr;
-        ESP_LOGW(tag, "Motor timeout initialization failed");
-    }
+    if (xTaskCreate(run, "gpio1_motor", 3072, nullptr, 5, &worker) != pdPASS) worker = nullptr;
 }
 
-bool haptics_available() { return pulse_timer != nullptr; }
-int haptics_level() { return strength; }
+bool haptics_available() { return worker != nullptr; }
+
+int haptics_level() {
+    if (!worker) return 0;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    const int level = testing ? 2 : scenes ? 1 : 0;
+    xSemaphoreGive(lock);
+    return level;
+}
 
 bool haptics_set_level(int level) {
-    if (level < 0 || level > 3) return false;
-    if (level == strength) return true;
-    nvs_handle_t handle;
-    if (nvs_open("bibi_haptics", NVS_READWRITE, &handle) != ESP_OK) return false;
-    esp_err_t result = nvs_set_u8(handle, "level", level);
-    if (result == ESP_OK) result = nvs_commit(handle);
-    nvs_close(handle);
-    if (result != ESP_OK) return false;
-    strength = level;
-    if (!level && haptics_available()) {
-        xSemaphoreTake(pulse_lock, portMAX_DELAY);
-        esp_timer_stop(pulse_timer);
-        ledc_set_duty_and_update(mode, channel, 0, 0);
-        xSemaphoreGive(pulse_lock);
-    }
+    if (!worker || level < 0 || level > 2) return false;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    testing = level == 2;
+    const bool want_scenes = level == 1;
+    high = false;
+    rhythm_step = -1;
+    gpio_set_level(pin, 0);  // whatever comes next starts from LOW
+    xTaskNotifyGive(worker);
+    const bool changed = want_scenes != scenes && level != 2;
+    if (level != 2) scenes = want_scenes;
+    xSemaphoreGive(lock);
+    if (changed) save_scenes(want_scenes);
     return true;
 }
 
-void haptics_pulse() {
-    if (!haptics_available()) return;
-    xSemaphoreTake(pulse_lock, portMAX_DELAY);
-    const int level = strength;
-    if (level) {
-        esp_timer_stop(pulse_timer);
-        if (esp_timer_start_once(pulse_timer, 160000) == ESP_OK)
-            ledc_set_duty_and_update(mode, channel, duties[level], 0);
-        else
-            ledc_set_duty_and_update(mode, channel, 0, 0);
+void haptics_pattern(const unsigned short *steps, int count) {
+    if (!worker || count <= 0) return;
+    if (count > 8) count = 8;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (scenes && !testing) {
+        std::memcpy(rhythm, steps, sizeof(unsigned short) * count);
+        rhythm_count = count;
+        rhythm_step = 0;
+        xTaskNotifyGive(worker);
     }
-    xSemaphoreGive(pulse_lock);
+    xSemaphoreGive(lock);
 }
+
+void haptics_pulse() {}  // Kept empty since build 20: nothing buzzes on photos or taps.

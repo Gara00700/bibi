@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include <cmath>
 #include <cstdlib>
 
 #include "bibi_fonts.h"
@@ -8,7 +9,7 @@ namespace ui {
 
 lv_obj_t *clock_label, *battery_ring, *couple_pill, *couple_label, *couple_icon;
 lv_obj_t *notice, *notice_title, *notice_icon;
-lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value, *face_value;
+lv_obj_t *settings_panel, *settings_list, *volume_value, *vibration_value, *me_value, *near_value, *wifi_value, *update_value;
 lv_obj_t *reset_panel, *reset_hint;
 lv_obj_t *pairing_panel, *pairing_steps, *pairing_title, *pairing_instruction, *pairing_qr_card, *pairing_qr,
     *pairing_code_label, *pairing_hint;
@@ -255,11 +256,13 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     lv_obj_set_style_pad_ver(settings_list, (list_height - row_height) / 2, 0);
     lv_obj_set_style_pad_row(settings_list, 6, 0);
     settings_row(settings_list, LV_SYMBOL_VOLUME_MAX, "Громкость", &volume_value, Action::volume);
+    settings_row(settings_list, LV_SYMBOL_AUDIO, "Проверить звук", nullptr, Action::speaker_test);
     settings_row(settings_list, LV_SYMBOL_BELL, "Вибрация", &vibration_value, Action::vibration);
-    settings_row(settings_list, LV_SYMBOL_AUDIO, "Проверить звук", nullptr, Action::sound_test);
-    settings_row(settings_list, LV_SYMBOL_EYE_OPEN, "Лицо", &face_value, Action::face);
-    settings_row(settings_list, LV_SYMBOL_WIFI, "Wi-Fi", nullptr, Action::wifi_setup);
+    settings_row(settings_list, LV_SYMBOL_EDIT, "Я в Биби", &me_value, Action::me_toggle);
+    settings_row(settings_list, LV_SYMBOL_BLUETOOTH, "Рядом", &near_value, Action::near_toggle);
+    settings_row(settings_list, LV_SYMBOL_WIFI, "Wi-Fi", &wifi_value, Action::wifi_setup);
     settings_row(settings_list, LV_SYMBOL_HOME, "Мой Биби", nullptr, Action::my_bibi);
+    settings_row(settings_list, LV_SYMBOL_REFRESH, "Обновление", &update_value, Action::update_check);
     settings_row(settings_list, LV_SYMBOL_CLOSE, "Отвязать", nullptr, Action::reset_open, danger);
     lv_obj_add_event_cb(settings_list, settings_scrolled, LV_EVENT_SCROLL, nullptr);
     label(settings_panel, "PWR — назад", &bibi_font_16, muted, 192);
@@ -312,12 +315,10 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     lv_obj_set_style_arc_color(update_ring, lv_color_hex(accent), LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(update_ring, true, LV_PART_INDICATOR);
     lv_obj_set_clickable(update_ring, false);
-    lv_obj_t *download = disk(update_panel, 64, accent_soft);
-    lv_obj_align(download, LV_ALIGN_CENTER, 0, -82);
-    symbol(download, LV_SYMBOL_DOWNLOAD, &lv_font_montserrat_26, accent);
-    label(update_panel, "Обновляем Биби", &bibi_font_26, text, -20);
-    update_label = label(update_panel, "0%", &bibi_font_26, accent, 22);
-    update_hint = label(update_panel, "Не выключай Биби", &bibi_font_16, muted, 62);
+    // The little house with gears and falling data: update_fx.cpp.
+    label(update_panel, "Обновляем Биби", &bibi_font_20, text, -178);
+    update_label = label(update_panel, "0%", &bibi_font_26, accent, 96);
+    update_hint = label(update_panel, "Не выключай Биби", &bibi_font_16, muted, 132);
 
     // Welcome after pairing.
     welcome_panel = panel(screen);
@@ -373,7 +374,85 @@ void show_notice(const char *title, const lv_image_dsc_t *icon, bool heart) {
     lv_anim_start(&rise);
 }
 
-void hide_notice() { lv_obj_set_hidden(notice, true); }
+void hide_notice() {
+    if (lv_obj_is_hidden(notice)) return;
+    // Slides down a little and goes.
+    lv_anim_t fall;
+    lv_anim_init(&fall);
+    lv_anim_set_var(&fall, notice);
+    lv_anim_set_values(&fall, 0, 24);
+    lv_anim_set_duration(&fall, 220);
+    lv_anim_set_path_cb(&fall, lv_anim_path_ease_in);
+    lv_anim_set_exec_cb(&fall, [](void *object, int32_t y) {
+        lv_obj_set_style_translate_y(static_cast<lv_obj_t *>(object), y, 0);
+    });
+    lv_anim_set_completed_cb(&fall, [](lv_anim_t *anim) {
+        lv_obj_t *object = static_cast<lv_obj_t *>(anim->var);
+        lv_obj_set_hidden(object, true);
+        lv_obj_set_style_translate_y(object, 0, 0);
+    });
+    lv_anim_start(&fall);
+}
+
+namespace {
+// Only one ring can be visible. Its controls are permanent LVGL objects.
+// Move the whole group on one clock, without changing styles or running
+// a layout pass for every coordinate of every button and caption.
+struct RingItem {
+    lv_obj_t *object;
+    int16_t x, y, dx, dy;
+};
+RingItem ring_items[32];
+unsigned ring_count;
+
+void move_ring(void *, int32_t remaining) {
+    for (unsigned i = 0; i < ring_count; ++i) {
+        const auto &item = ring_items[i];
+        lv_obj_move_to(item.object, item.x - item.dx * remaining / 1024,
+                       item.y - item.dy * remaining / 1024);
+    }
+}
+
+void collect_ring(lv_obj_t *panel) {
+    const uint32_t count = lv_obj_get_child_count(panel);
+    for (uint32_t i = 0; i < count; ++i) {
+        lv_obj_t *child = lv_obj_get_child(panel, i);
+        if (lv_obj_is_hidden(child)) continue;
+        if (lv_obj_get_width(child) >= 400 && lv_obj_get_height(child) >= 400) {
+            collect_ring(child);
+            continue;
+        }
+        const int x = lv_obj_get_x(child), y = lv_obj_get_y(child);
+        const int dx = x + (lv_obj_get_width(child) - lv_obj_get_width(panel)) / 2;
+        const int dy = y + (lv_obj_get_height(child) - lv_obj_get_height(panel)) / 2;
+        if (std::abs(dx) + std::abs(dy) < 60 || ring_count >= 32) continue;
+        ring_items[ring_count++] = {child, static_cast<int16_t>(x), static_cast<int16_t>(y),
+                                    static_cast<int16_t>(dx / 8), static_cast<int16_t>(dy / 8)};
+    }
+}
+}  // namespace
+
+void pop_in(lv_obj_t *panel) {
+    // Restore exact endpoints even when switching pages mid-animation.
+    lv_anim_delete(ring_items, move_ring);
+    move_ring(nullptr, 0);
+    ring_count = 0;
+    lv_obj_update_layout(panel);
+    collect_ring(panel);
+    if (!ring_count) return;
+    lv_anim_t out;
+    lv_anim_init(&out);
+    lv_anim_set_var(&out, ring_items);
+    lv_anim_set_values(&out, 1024, 0);
+    lv_anim_set_duration(&out, 260);
+    lv_anim_set_path_cb(&out, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&out, move_ring);
+    lv_anim_set_completed_cb(&out, [](lv_anim_t *) { ring_count = 0; });
+    if (!lv_anim_start(&out)) {
+        move_ring(nullptr, 0);
+        ring_count = 0;
+    }
+}
 
 void set_update_progress(int percent) {
     lv_arc_set_value(update_ring, LV_CLAMP(0, percent, 100));
@@ -408,6 +487,8 @@ void refresh_settings_rows() {
         lv_obj_t *row = lv_obj_get_child(settings_list, i);
         lv_area_t area;
         lv_obj_get_coords(row, &area);
+        // Rows outside the viewport need no new styles until they enter it.
+        if (area.y2 < list_area.y1 || area.y1 > list_area.y2) continue;
         // translate_x moves the row itself, so measure from its untranslated top.
         const int distance = (area.y1 + area.y2) / 2 - middle;
         // Eight brightness steps are enough; rows are restyled only when their
@@ -419,7 +500,8 @@ void refresh_settings_rows() {
         if (reinterpret_cast<intptr_t>(lv_obj_get_user_data(row)) == key + 1) continue;
         lv_obj_set_user_data(row, reinterpret_cast<void *>(key + 1));
         // Rows follow the curve of the round screen and fade towards its edge.
-        lv_obj_set_style_translate_x(row, curve, 0);
+        const int base = (lv_obj_get_width(settings_list) - lv_obj_get_width(row)) / 2;
+        lv_obj_move_to(row, base + curve, lv_obj_get_y(row));
         lv_obj_set_style_bg_opa(row, centered ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         const bool risky = i + 1 == count;
         const lv_color_t dim = lv_color_hex(0x3A322D);

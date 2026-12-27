@@ -1,31 +1,47 @@
-#include "bibi_fonts.h"
-#include "photo_reactions.h"
+// BIBI's screens and keys: the flat of Sofa and Igor on the home screen
+// (home_view.cpp), the photos, «Вместе» (heart, drawing, mood, «скучаю»),
+// «Рядом», the settings, Wi-Fi setup, pairing, power and over-the-air updates.
+#include <atomic>
 #include <cstdio>
 #include <cstring>
-#include <cmath>
+#include <ctime>
+#include <initializer_list>
+#include <sys/time.h>
+
+#include "bibi_ota.h"
+#include "bibi_server.h"
+#include "bibi_wifi.h"
+#include "couple_link.h"
+#include "driver/gpio.h"
+#include "driver/usb_serial_jtag.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_adc/adc_oneshot.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "haptics.h"
+#include "speaker.h"
+#include "home_gift.h"
+#include "home_life.h"
+#include "home_shop.h"
+#include "home_view.h"
 #include "i2c_bsp.h"
 #include "lcd_touch_bsp.h"
-#include "driver/gpio.h"
-#include "user_config.h"
-#include "esp_log.h"
-#include "esp_heap_caps.h"
-#include "user_app.h"
-#include "lvgl_port_bsp.h"
 #include "lvgl.h"
-#include "esp_adc/adc_oneshot.h"
-#include "esp_adc/adc_cali_scheme.h"
-#include "nvs_flash.h"
+#include "lvgl_port_bsp.h"
+#include "near.h"
 #include "nvs.h"
+#include "nvs_flash.h"
+#include "photo_reactions.h"
 #include "photo_sync.h"
-#include "bibi_wifi.h"
-#include "pet.h"
+#include "power_fx.h"
+#include "together.h"
 #include "ui.h"
-#include <ctime>
-#include "haptics.h"
-#include "bibi_ota.h"
-#include <atomic>
-#include <initializer_list>
+#include "update_fx.h"
+#include "user_app.h"
+#include "user_config.h"
 
 I2cMasterBus i2c_dev(ESP32_SCL_NUM,ESP32_SDA_NUM,0);
 LcdTouchPanel touch_dev(i2c_dev,TOUCH_ADDR);
@@ -34,178 +50,95 @@ LcdTouchPanel Custom_GetLcdTouchPanel(void) {
 	return touch_dev;
 }
 
-struct Eye {
-    lv_obj_t *lid;
-    lv_obj_t *pupil;
-    lv_obj_t *depth;
-    lv_obj_t *glints[2];
-    lv_obj_t *star;
-    lv_obj_t *smile;
-    lv_obj_t *sleep_lid;
-};
-
-struct Expression {
-    int height[2];
-    int width[2];
-    int pupil[2];
-    uint32_t white[2];
-    uint32_t iris;
-    int look_x;
-    int look_y;
-    int roundness;
-};
-
-static constexpr Expression normal = {{170, 170}, {146, 146}, {82, 82},
-    {0xB9DDFF, 0xB9DDFF}, 0x123D83, 0, -2, 73};
-static constexpr Expression alien = {{145, 145}, {125, 125}, {0, 0},
-    {0x9FF7CB, 0xA5F4FF}, 0x06262C, 0, 0, 65};
-static constexpr Expression excited = {{172, 172}, {152, 152}, {113, 113},
-    {0xFFF9FF, 0xFFF9FF}, 0x33104D, 0, 0, 76};
-static constexpr Expression happy = {{72, 72}, {146, 146}, {0, 0},
-    {0xFFF5DB, 0xFFF5DB}, 0x070605, 0, 0, 73};
-static constexpr Expression sleepy = {{83, 83}, {150, 150}, {75, 75},
-    {0xDEC2FF, 0xDEC2FF}, 0x39205A, 0, 9, 28};
-static constexpr Expression curious = {{160, 82}, {151, 139}, {79, 73},
-    {0xC9ECFF, 0xC9ECFF}, 0x071526, 24, 0, 75};
-static constexpr Expression angry = {{92, 92}, {164, 164}, {68, 68},
-    {0xFFB7A8, 0xFFB7A8}, 0x4A0500, 0, 8, 24};
-static constexpr Expression surprised = {{184, 184}, {154, 154}, {62, 62},
-    {0xE8FAFF, 0xE8FAFF}, 0x123D83, 0, 0, 78};
-static constexpr Expression secret = {{174, 174}, {150, 150}, {92, 92},
-    {0xFFD1F5, 0xC8FFF1}, 0x7A156E, 0, -1, 78};
-static constexpr int closed_eye_height = 12;
 static constexpr uint32_t idle_timeout_ms = 20000;
 static constexpr uint32_t sleep_fade_ms = 2500;
 static constexpr uint32_t sleep_start_ms = idle_timeout_ms - sleep_fade_ms;
-static constexpr uint32_t eyelid_close_ms = 1950;
 static constexpr uint32_t battery_interval_ms = 10000;
-static constexpr uint32_t moment_duration_ms = 1850;
-static Eye eyes[2];
 static adc_oneshot_unit_handle_t battery_adc;
 static adc_cali_handle_t battery_cali;
 static uint32_t last_activity;
 static uint32_t last_battery_read;
-static uint32_t last_blink;
-static uint32_t next_blink_delay;
-static int touch_x;
-static int touch_y;
-static const Expression *moment;
-static uint32_t moment_started;
-static uint32_t moment_delay;
-static int moment_look_x;
-static int moment_look_y;
-static bool first_glance;
-static int shown_x;
-static int shown_y;
 static bool tracking_touch;
 static bool screen_asleep;
+// Manual sleep is latched separately from idle dimming.
+// PWR is polled via GPIO, so it remains available with touch disabled.
+static bool manual_sleep;
+
+static void set_manual_sleep(bool locked) {
+    if (manual_sleep == locked) return;
+    manual_sleep = locked;
+    lv_indev_enable(nullptr, !locked);
+    ESP_LOGI("BIBI", "Manual sleep %s", locked ? "on" : "off");
+}
+
 static uint8_t screen_brightness = 255;
 static bool waking_up;
 static uint32_t wake_started;
 static uint8_t wake_brightness;
-static int sleep_amount;
-static int sleep_blink;
 static int battery_shown = -1;
-static i2c_master_dev_handle_t bmi160_device;
-static bool bmi160_ok;
-static uint32_t angry_until;
-static uint32_t forced_until;
-static uint32_t forced_started;
-static const Expression *forced_expression;
-static int inertial_x;
-static int inertial_y;
-static int tilt_x;
-static int tilt_y;
-static int mood = 62;
-static int energy = 72;
-static int curiosity = 68;
-static int irritation = 8;
-static bool personality_dirty;
-static uint32_t last_personality_tick;
-static uint32_t last_personality_save;
-static uint32_t last_environment_read;
-static uint32_t last_environment_reaction;
-static double ambient_temperature = 23.0;
-static double ambient_humidity = 45.0;
-static bool environment_ok;
-static uint32_t touch_pressed_at;
-static uint32_t last_tap_at;
-static bool hold_handled;
-static int secret_step;
-static uint32_t secret_step_at;
-static bool face_down;
-static uint32_t face_down_since;
-static uint32_t calm_since;
+static bool gesture_used;
+static uint32_t last_wave;
+static uint32_t handled_event;
+// Whose keychain this is: 0 Sofa, 1 Igor. Commands go to this hero.
+static int8_t me_hero = -1;
 
-enum BibiSound {
-    SOUND_TOUCH = 0,
-    SOUND_HAPPY,
-    SOUND_SURPRISE,
-    SOUND_ANGRY,
-    SOUND_SLEEP,
-    SOUND_SECRET,
-    SOUND_CURIOUS,
-};
-
-void start_bibi_sound(int sound);
-
-static void change_personality(int mood_delta, int energy_delta, int curiosity_delta, int irritation_delta) {
-    mood = LV_CLAMP(0, mood + mood_delta, 100);
-    energy = LV_CLAMP(0, energy + energy_delta, 100);
-    curiosity = LV_CLAMP(0, curiosity + curiosity_delta, 100);
-    irritation = LV_CLAMP(0, irritation + irritation_delta, 100);
-    personality_dirty = true;
+static int me() {
+    if (me_hero < 0) me_hero = gift_state() == GiftState::normal ? 1 : 0;  // the gift is Sofa's
+    return me_hero;
 }
+static lv_timer_t *couple_notice_timer;
 
-// The eye faces and the puppy share one emotion vocabulary.
-static PetMood pet_mood_for(const Expression *expression) {
-    if (expression == &happy) return PetMood::happy;
-    if (expression == &excited) return PetMood::excited;
-    if (expression == &sleepy) return PetMood::sleepy;
-    if (expression == &curious || expression == &alien) return PetMood::curious;
-    if (expression == &angry) return PetMood::grumpy;
-    if (expression == &surprised) return PetMood::surprised;
-    if (expression == &secret) return PetMood::love;
-    return PetMood::idle;
-}
+static void start_awake_cycle(uint32_t) {}  // the old pet's idle moments; nothing now
+static uint8_t awake_brightness() { return 255; }
 
-static void force_emotion(const Expression *expression, uint32_t duration_ms, int sound = -1) {
-    pet_show(pet_mood_for(expression), duration_ms);
-    forced_expression = expression;
-    forced_started = lv_tick_get();
-    forced_until = forced_started + duration_ms;
-    moment = nullptr;
-    if (sound >= 0) start_bibi_sound(sound);
-}
-
-static void load_personality() {
+static void init_storage() {
     esp_err_t init = nvs_flash_init();
     if (init == ESP_ERR_NVS_NO_FREE_PAGES || init == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
         init = nvs_flash_init();
     }
-    if (init != ESP_OK) return;
+    if (init != ESP_OK) ESP_LOGE("BIBI", "NVS: %s", esp_err_to_name(init));
+}
+
+// Small settings of the app live in their own namespace. The old pet kept its
+// things under "tama": they are moved or dropped once.
+static void save_blob(const char *key, const void *data, size_t size) {
     nvs_handle_t handle;
-    if (nvs_open("bibi", NVS_READONLY, &handle) != ESP_OK) return;
-    uint8_t value;
-    if (nvs_get_u8(handle, "mood", &value) == ESP_OK) mood = value;
-    if (nvs_get_u8(handle, "energy", &value) == ESP_OK) energy = value;
-    if (nvs_get_u8(handle, "curiosity", &value) == ESP_OK) curiosity = value;
-    if (nvs_get_u8(handle, "irritation", &value) == ESP_OK) irritation = value;
+    if (nvs_open("bibi_home", NVS_READWRITE, &handle) != ESP_OK) return;
+    if (nvs_set_blob(handle, key, data, size) == ESP_OK) nvs_commit(handle);
     nvs_close(handle);
 }
 
-static void save_personality() {
-    if (!personality_dirty) return;
+static bool load_blob(const char *key, void *data, size_t size) {
     nvs_handle_t handle;
-    if (nvs_open("bibi", NVS_READWRITE, &handle) != ESP_OK) return;
-    nvs_set_u8(handle, "mood", mood);
-    nvs_set_u8(handle, "energy", energy);
-    nvs_set_u8(handle, "curiosity", curiosity);
-    nvs_set_u8(handle, "irritation", irritation);
-    nvs_commit(handle);
+    if (nvs_open("bibi_home", NVS_READONLY, &handle) != ESP_OK) return false;
+    size_t stored = size;
+    const bool ok = nvs_get_blob(handle, key, data, &stored) == ESP_OK && stored == size;
     nvs_close(handle);
-    personality_dirty = false;
+    return ok;
+}
+
+static void forget_old_pet() {
+    nvs_handle_t old;
+    if (nvs_open("tama", NVS_READWRITE, &old) != ESP_OK) return;
+    for (const char *key : {"nearoff", "pillow"}) {
+        uint8_t value = 0;
+        size_t size = sizeof(value);
+        if (nvs_get_blob(old, key, &value, &size) == ESP_OK && size == sizeof(value)) save_blob(key, &value, sizeof(value));
+    }
+    nvs_erase_all(old);
+    nvs_commit(old);
+    nvs_close(old);
+    ESP_LOGI("BIBI", "The old pet's saved data is removed");
+}
+
+// A short message in the notice pill.
+static void say(const char *text) {
+    if (!couple_notice_timer) return;
+    ui::show_notice(text, nullptr, false);
+    lv_timer_set_period(couple_notice_timer, 2200);
+    lv_timer_reset(couple_notice_timer);
+    lv_timer_resume(couple_notice_timer);
 }
 
 // Resting voltage of a single LiPo cell against remaining charge. A LiPo stays
@@ -229,7 +162,8 @@ static int lipo_percent(int millivolts) {
     return 100;
 }
 
-static int battery_percent() {
+// The cell voltage in millivolts, -1 when the ADC fails.
+static int battery_millivolts() {
     int total_mv = 0;
     for (int i = 0; i < 8; ++i) {
         int raw = 0;
@@ -239,7 +173,12 @@ static int battery_percent() {
         total_mv += millivolts;
     }
     // The ADC sees half of the cell voltage through the board divider.
-    return lipo_percent((total_mv / 8) * 2);
+    return (total_mv / 8) * 2;
+}
+
+static int battery_percent() {
+    const int millivolts = battery_millivolts();
+    return millivolts < 0 ? -1 : lipo_percent(millivolts);
 }
 
 static void update_battery(uint32_t now) {
@@ -251,13 +190,12 @@ static void update_battery(uint32_t now) {
     }
 }
 
-static int ease_toward(int value, int target) {
-    const int delta = target - value;
-    return value + (delta > 0 ? (delta + 3) / 4 : (delta - 3) / 4);
-}
+static uint32_t brightness_changed_at;  // the screen's draw moves the cell voltage
 
 static void set_brightness(uint8_t brightness) {
+    if (manual_sleep && brightness) return;
     if (brightness == screen_brightness) return;
+    brightness_changed_at = lv_tick_get();
     Lcd_SetBacklight(brightness);
     screen_brightness = brightness;
 }
@@ -273,79 +211,7 @@ static int blend(int from, int to, int progress) {
     return from + (to - from) * progress / 1000;
 }
 
-static void start_awake_cycle(uint32_t now) {
-    moment = nullptr;
-    moment_started = now;
-    moment_delay = lv_rand(1100, 2100);
-    first_glance = true;
-    last_blink = now - 210;
-    next_blink_delay = lv_rand(600, 1000);
-}
 
-static void update_moment(uint32_t now, uint32_t idle_ms) {
-    const uint32_t age = now - moment_started;
-    if (moment && age >= moment_duration_ms) moment = nullptr;
-    if (age < moment_delay || idle_ms + moment_duration_ms >= sleep_start_ms) return;
-
-    // Glances and pauses are more common than big reactions.
-    const uint32_t choice = first_glance ? 0 : lv_rand(0, 99);
-    first_glance = false;
-    if (choice < 22) moment = &normal;
-    else if (choice < 22 + curiosity / 3) moment = &curious;
-    else if (choice < 42 + mood / 3) moment = &happy;
-    else if (choice < 52 + energy / 3) moment = &excited;
-    else if (choice < 90) moment = irritation > 55 ? &angry : &alien;
-    else moment = nullptr;
-
-    // Pick a point on the whole 360-degree viewing circle instead of only left/right.
-    const float angle = static_cast<float>(lv_rand(0, 359)) * 0.0174532925f;
-    moment_look_x = static_cast<int>(std::cos(angle) * 24.0f);
-    moment_look_y = static_cast<int>(std::sin(angle) * 17.0f);
-    if (moment == &curious) moment_look_x = 8;
-    moment_started = now;
-    moment_delay = (moment ? moment_duration_ms : 0) + lv_rand(2500, 5100);
-}
-
-static void draw_smile(lv_event_t *event) {
-    lv_area_t area;
-    lv_obj_get_coords(lv_event_get_current_target_obj(event), &area);
-    lv_draw_arc_dsc_t arc;
-    lv_draw_arc_dsc_init(&arc);
-    arc.center = {area.x1 + 76, area.y1 + 79};
-    arc.radius = 73;
-    arc.width = 29;
-    arc.start_angle = 199;
-    arc.end_angle = 341;
-    arc.rounded = true;
-    arc.color = lv_color_hex(0xFFF5DB);
-    arc.opa = lv_obj_get_style_opa(lv_event_get_current_target_obj(event), LV_PART_MAIN);
-    lv_draw_arc(lv_event_get_layer(event), &arc);
-}
-
-static void draw_star(lv_event_t *event) {
-    lv_obj_t *star = lv_event_get_current_target_obj(event);
-    lv_area_t area;
-    lv_obj_get_coords(star, &area);
-    const int x = area.x1 + 18, y = area.y1 + 18;
-    static constexpr int points[][2] = {
-        {0,-17}, {5,-6}, {16,-5}, {8,3}, {10,15},
-        {0,9}, {-10,15}, {-8,3}, {-16,-5}, {-5,-6}
-    };
-    lv_draw_triangle_dsc_t triangle;
-    lv_draw_triangle_dsc_init(&triangle);
-    triangle.color = lv_color_white();
-    triangle.opa = lv_obj_get_style_opa(star, LV_PART_MAIN);
-    triangle.p[0] = {x, y};
-    for (unsigned i = 0; i < 10; ++i) {
-        const auto &a = points[i];
-        const auto &b = points[(i + 1) % 10];
-        triangle.p[1] = {x + a[0], y + a[1]};
-        triangle.p[2] = {x + b[0], y + b[1]};
-        lv_draw_triangle(lv_event_get_layer(event), &triangle);
-    }
-}
-
-// Screens live in ui.cpp; these names keep the application logic readable.
 static lv_obj_t *&settings_panel = ui::settings_panel;
 static lv_obj_t *&pairing_panel = ui::pairing_panel;
 static lv_obj_t *&pairing_qr = ui::pairing_qr;
@@ -354,7 +220,6 @@ static lv_obj_t *&pairing_instruction = ui::pairing_instruction;
 static lv_obj_t *&pairing_code_label = ui::pairing_code_label;
 static lv_obj_t *&pairing_hint = ui::pairing_hint;
 static lv_obj_t *&pairing_qr_card = ui::pairing_qr_card;
-static lv_obj_t *&pairing_success_panel = ui::welcome_panel;
 static lv_obj_t *&reset_panel = ui::reset_panel;
 static lv_obj_t *&reset_hint = ui::reset_hint;
 static lv_obj_t *&wifi_setup_panel = ui::wifi_panel;
@@ -380,244 +245,239 @@ static uint32_t wifi_startup_time;
 static char wifi_setup_password[9];
 static bool wifi_qr_is_url;
 static bool wifi_qr_visible;
-static bool dog_visible = true;
-static lv_timer_t *couple_notice_timer;
-static int volume = 65;
 static bool update_open;
+static bool update_asked;  // «Обновление» tapped: say what the check found
 static std::atomic_bool ui_resting{false};
 static constexpr gpio_num_t settings_key = GPIO_NUM_17; // PWR sense; GPIO18 holds power.
 
 bool bibi_ui_resting() { return ui_resting.load(); }
 
-static void animate_eyes(lv_timer_t *) {
-    ui_resting = screen_asleep && !photo_sync_is_open() && !settings_open && !pairing_open &&
-                 !wifi_setup_open && !wifi_startup_wait && !reset_open && !update_open;
-    if (photo_sync_is_open() || settings_open || pairing_open || wifi_setup_open || wifi_startup_wait ||
-        update_open) return;
+// Anything that covers the flat.
+static bool covered() {
+    return photo_sync_is_open() || settings_open || pairing_open || wifi_setup_open || wifi_startup_wait ||
+           update_open || reset_open || together_open_now() || pairing_unlocking;
+}
+
+// ------------------------------------------------------------------ power
+// The board tells nothing about the charger, so charging shows in the cell
+// voltage: plugging in lifts it by 100 mV or more within a second or two, and
+// it stays up; unplugging drops it the same way. A step right after the screen
+// changed brightness is ignored, and a step must last 4 s to count. A keychain
+// on a computer's USB port is also seen through the USB serial link.
+constexpr int charge_step_mv = 70;    // a jump within 3 s that starts a check
+constexpr int charge_hold_mv = 50;    // still this far after 4 s: confirmed
+constexpr int charge_full_mv = 4170;  // charging and this high: full
+static bool charging;
+static int mv_history[4], mv_samples;
+static int step_dir, step_base;
+static uint32_t step_at;
+static bool low_warned, critical_warned, full_shown;
+static int pending_low = -1;
+
+static bool fx_allowed() {
+    return !home_view_prologue_active() && !covered();
+}
+
+static void wake_for(uint32_t now) {
+    last_activity = now;
+    if (screen_asleep) {
+        screen_asleep = false;
+        waking_up = true;
+        wake_started = now;
+        wake_brightness = 0;
+    }
+}
+
+static void set_charging(bool on, int percent) {
+    if (on == charging) return;
+    charging = on;
+    const uint32_t now = lv_tick_get();
+    if (on) {
+        low_warned = critical_warned = full_shown = false;
+        pending_low = -1;
+        if (manual_sleep || home_view_prologue_active()) return;
+        if (fx_allowed()) {
+            wake_for(now);
+            power_fx_plugged(percent);
+            haptics_pulse();
+        } else {
+            say("Заряжаемся!");
+        }
+    } else if (!screen_asleep && fx_allowed()) {
+        power_fx_unplugged(percent);
+    }
+}
+
+static void near_ui_tick();
+
+static void power_tick(lv_timer_t *) {
+    near_ui_tick();
+    const uint32_t now = lv_tick_get();
+    const int mv = battery_millivolts();
+    if (mv < 0) return;
+    for (int i = 0; i < 3; ++i) mv_history[i] = mv_history[i + 1];
+    mv_history[3] = mv;
+    if (mv_samples < 4) ++mv_samples;
+    const int oldest = mv_history[0];
+    const bool usb = usb_serial_jtag_is_connected();
+    const bool quiet = now - brightness_changed_at > 3000;
+    if (!step_dir && quiet && mv_samples >= 4) {
+        if (!charging && mv - oldest >= charge_step_mv) step_dir = 1;
+        else if (charging && !usb && oldest - mv >= charge_step_mv) step_dir = -1;
+        if (step_dir) {
+            step_base = oldest;
+            step_at = now;
+        }
+    }
+    const int percent = lipo_percent(mv);
+    if (step_dir && now - step_at >= 4000) {
+        if (step_dir > 0 && mv - step_base >= charge_hold_mv) set_charging(true, percent);
+        if (step_dir < 0 && step_base - mv >= charge_hold_mv) set_charging(false, percent);
+        step_dir = 0;
+    }
+    if (usb && !charging) set_charging(true, percent);
+    if (charging && mv >= charge_full_mv && !full_shown) {
+        full_shown = true;
+        if (!screen_asleep && fx_allowed()) power_fx_full();
+    }
+    if (!charging) {
+        // A warning at 15 % and again at 5 %, shown when the screen is on.
+        if (percent >= 25) low_warned = critical_warned = false;
+        if (percent <= 15 && !low_warned) {
+            low_warned = true;
+            pending_low = percent;
+        }
+        if (percent <= 5 && !critical_warned) {
+            critical_warned = low_warned = true;
+            pending_low = percent;
+        }
+    }
+    if (pending_low >= 0 && !screen_asleep && fx_allowed() && !power_fx_showing()) {
+        power_fx_low(pending_low);
+        pending_low = -1;
+    }
+    power_fx_home(charging, battery_shown, !screen_asleep && fx_allowed() && !power_fx_showing());
+}
+
+
+// Brightness: fade out after a quiet while, wake up softly. The flat draws only
+// while it is visible.
+static void screen_tick(lv_timer_t *) {
+    if (home_view_prologue_active()) {
+        // No fading out in the middle of the gift.
+        last_activity = lv_tick_get();
+        if (screen_asleep && !home_view_star_waiting()) screen_asleep = false;
+    }
+    home_view_set_visible(!screen_asleep && !covered());
+    ui_resting = screen_asleep && !covered();
+    if (covered()) return;
     const uint32_t now = lv_tick_get();
     if (screen_asleep) return;
     const uint32_t idle_ms = tracking_touch ? 0 : now - last_activity;
     if (idle_ms >= idle_timeout_ms) {
         set_brightness(0);
-        sleep_amount = 1000;
-        sleep_blink = 1000;
         screen_asleep = true;
         return;
     }
     if (now - last_battery_read >= battery_interval_ms) update_battery(now);
-
-    const Expression *pose = &normal;
-    int amount = 0;
-    int blink = 0;
-    int gaze_x = 0;
-    int gaze_y = 0;
     if (idle_ms >= sleep_start_ms) {
-        const uint32_t elapsed = idle_ms - sleep_start_ms;
-        pose = &sleepy;
-        amount = smooth_progress(elapsed, 900);
-        blink = elapsed > 900 ? smooth_progress(elapsed - 900, eyelid_close_ms - 900) : 0;
-        sleep_amount = amount;
-        sleep_blink = blink;
-        const int fade = smooth_progress(elapsed, sleep_fade_ms);
-        set_brightness(1 + 254 * (1000 - fade) / 1000);
-        gaze_y = 12;
+        const int fade = smooth_progress(idle_ms - sleep_start_ms, sleep_fade_ms);
+        set_brightness(1 + (awake_brightness() - 1) * (1000 - fade) / 1000);
     } else if (waking_up) {
         const int progress = smooth_progress(now - wake_started, 320);
-        pose = &sleepy;
-        amount = blend(sleep_amount, 0, progress);
-        blink = blend(sleep_blink, 0, progress);
-        set_brightness(blend(wake_brightness, 255, progress));
+        set_brightness(blend(wake_brightness, awake_brightness(), progress));
         waking_up = progress < 1000;
     } else {
-        if (idle_ms + 210 < sleep_start_ms && now - last_blink >= next_blink_delay) {
-            last_blink = now;
-            next_blink_delay = lv_rand(2400, 4400);
-        }
-        const uint32_t blink_ms = now - last_blink;
-        if (blink_ms < 90) blink = smooth_progress(blink_ms, 90);
-        else if (blink_ms < 210) blink = 1000 - smooth_progress(blink_ms - 90, 120);
-
-        const bool angry_active = static_cast<int32_t>(angry_until - now) > 0;
-        const bool forced_active = forced_expression && static_cast<int32_t>(forced_until - now) > 0;
-        if (!angry_active && !forced_active) update_moment(now, idle_ms);
-        if (angry_active) {
-            pose = &angry;
-            const uint32_t remaining = angry_until - now;
-            const uint32_t elapsed = 1450 - LV_MIN(1450u, remaining);
-            const int enter = smooth_progress(elapsed, 140);
-            const int leave = remaining < 260 ? smooth_progress(260 - remaining, 260) : 0;
-            amount = enter * (1000 - leave) / 1000;
-            gaze_y = 8;
-            blink = 0;
-        } else if (forced_active) {
-            pose = forced_expression;
-            const uint32_t remaining = forced_until - now;
-            const int enter = smooth_progress(now - forced_started, 150);
-            const int leave = remaining < 260 ? smooth_progress(260 - remaining, 260) : 0;
-            amount = enter * (1000 - leave) / 1000;
-            blink = blink * (1000 - amount) / 1000;
-        } else if (moment) {
-            const uint32_t age = now - moment_started;
-            const int weight = age < 350 ? smooth_progress(age, 350) :
-                age < 1250 ? 1000 : 1000 - smooth_progress(age - 1250, moment_duration_ms - 1250);
-            pose = moment;
-            amount = pose == &normal ? 0 : weight;
-            gaze_x = blend(0, moment_look_x, weight);
-            gaze_y = blend(0, moment_look_y, weight);
-            blink = blink * (1000 - amount) / 1000;
-        }
-
-        // The accelerometer moves a virtual eyeball with inertia. The opposite
-        // direction feels like a loose, three-dimensional eye inside the case.
-        if (!tracking_touch && !angry_active) {
-            gaze_x += inertial_x;
-            gaze_y += inertial_y;
-        }
-
-        if (tracking_touch || idle_ms < 850) {
-            const int release = tracking_touch ? 0 : smooth_progress(idle_ms, 850);
-            gaze_x = blend(touch_x - blend(0, pose->look_x, amount), gaze_x, release);
-            gaze_y = blend(touch_y - blend(normal.look_y, pose->look_y, amount), gaze_y, release);
-        }
+        set_brightness(awake_brightness());
     }
-    if (dog_visible) {
-        // Drowsiness first lowers the eyelids, then the closing blink shuts them.
-        const int sleep = idle_ms >= sleep_start_ms || waking_up ? LV_MAX(amount * 4 / 10, blink) : 0;
-        static const Expression *shown_moment = nullptr;
-        if (moment != shown_moment) {
-            shown_moment = moment;
-            if (moment && moment != &normal) pet_show(pet_mood_for(moment), moment_duration_ms);
-        }
-        pet_update(now, sleep);
-        return;
-    }
-    const int x = ease_toward(shown_x, LV_CLAMP(-27, gaze_x + blend(0, pose->look_x, amount), 27));
-    const int y = ease_toward(shown_y, gaze_y + blend(normal.look_y, pose->look_y, amount));
-    static int previous_amount = -1, previous_blink = -1;
-    static const Expression *previous_pose;
-    if (amount == previous_amount && blink == previous_blink && pose == previous_pose &&
-        x == shown_x && y == shown_y) return;
-
-    const int smile_strength = pose == &happy ? amount : 0;
-    const int star_strength = pose == &excited ? amount : 0;
-    for (int i = 0; i < 2; ++i) {
-        const Eye &eye = eyes[i];
-        const int width = blend(normal.width[i], pose->width[i], amount);
-        const int open_height = blend(normal.height[i], pose->height[i], amount);
-        const int height = blend(open_height, closed_eye_height, blink);
-        const int pupil = blend(normal.pupil[i], pose->pupil[i], amount);
-        // A circle projected near the edge of a sphere becomes an ellipse. This
-        // small perspective deformation is what makes the eye feel three-dimensional.
-        const int x_perspective = LV_CLAMP(0, LV_ABS(x) * 1000 / 27, 1000);
-        const int y_perspective = LV_CLAMP(0, LV_ABS(y) * 1000 / 25, 1000);
-        const int pupil_width = pupil * (1000 - 270 * x_perspective / 1000) / 1000;
-        const int pupil_height = pupil * height / open_height *
-            (1000 - 180 * y_perspective / 1000) / 1000;
-        const auto eye_color = lv_color_mix(lv_color_hex(pose->white[i]),
-            lv_color_hex(normal.white[i]), blend(0, 255, amount));
-        lv_obj_set_size(eye.lid, width, height);
-        lv_obj_set_style_radius(eye.lid, blend(normal.roundness, pose->roundness, amount), 0);
-        lv_obj_set_style_bg_color(eye.lid, eye_color, 0);
-        lv_obj_set_style_opa(eye.lid, blend(255, 0, smile_strength), 0);
-        lv_obj_set_hidden(eye.lid, smile_strength == 1000);
-        lv_obj_set_hidden(eye.smile, smile_strength == 0);
-        lv_obj_set_style_opa(eye.smile, blend(0, 255, smile_strength), 0);
-        lv_obj_set_hidden(eye.pupil, pupil_width < 4 || pupil_height < 14);
-        lv_obj_set_size(eye.pupil, pupil_width, pupil_height);
-        lv_obj_set_style_bg_color(eye.pupil, lv_color_mix(lv_color_hex(pose->iris),
-            lv_color_hex(normal.iris), blend(0, 255, amount)), 0);
-        lv_obj_set_style_bg_color(eye.depth, lv_color_mix(lv_color_hex(pose->iris),
-            lv_color_hex(0x245AA8), blend(0, 190, amount)), 0);
-        const int x_limit = LV_MAX(0, (width - pupil_width) / 2 - 6);
-        const int y_limit = LV_MAX(0, (height - pupil_height) / 2 - 6);
-        lv_obj_align(eye.pupil, LV_ALIGN_CENTER, LV_CLAMP(-x_limit, x, x_limit),
-            LV_CLAMP(-y_limit, y * height / open_height, y_limit));
-        lv_obj_set_size(eye.depth, LV_MAX(4, pupil_width * 72 / 100),
-            LV_MAX(4, pupil_height * 72 / 100));
-        lv_obj_align(eye.depth, LV_ALIGN_CENTER, -x / 7 - 5, -y / 7 - 6);
-        const int droop = pose == &sleepy ? amount : 0;
-        const int gleam = LV_MIN(1000 - LV_MAX(star_strength, droop),
-            LV_CLAMP(0, (pupil_height - 24) * 22, 1000));
-        for (lv_obj_t *glint : eye.glints) lv_obj_set_style_bg_opa(glint, blend(0, 255, gleam), 0);
-        lv_obj_set_hidden(eye.star, star_strength == 0 || pupil_height < 42);
-        lv_obj_set_style_opa(eye.star, blend(0, 255, star_strength), 0);
-        lv_obj_set_hidden(eye.sleep_lid, droop == 0 || height < 30);
-        lv_obj_set_height(eye.sleep_lid, LV_MAX(1, height * droop * 46 / 100000));
-        lv_obj_set_style_bg_opa(eye.sleep_lid, blend(0, 255, droop), 0);
-    }
-    previous_amount = amount;
-    previous_blink = blink;
-    previous_pose = pose;
-    shown_x = x;
-    shown_y = y;
 }
 
-void start_speaker_test();
+static void open_together();
+static void wake_now(uint32_t now);
+
+// A moment on screen: a sound and a rhythm of the motor.
+static void feel(Feel f) {
+    struct Way { Cue sound; unsigned short rhythm[6]; int steps; };
+    static const Way ways[] = {
+        {Cue::kiss, {40, 70, 40}, 3},            // kiss
+        {Cue::hug, {380}, 1},                     // hug: one long soft buzz
+        {Cue::laugh, {40, 60, 40, 60, 40}, 5},    // laugh
+        {Cue::tune, {60, 120, 60}, 3},            // tune
+        {Cue::surprise, {90}, 1},                 // surprise
+        {Cue::knock, {50, 110, 50}, 3},           // knock
+        {Cue::light, {30}, 1},                    // light
+        {Cue::sparkle, {30, 60, 30}, 3},          // sparkle
+        {Cue::hello, {60, 80, 60}, 3},            // hello
+        {Cue::heartbeat, {70, 120, 90}, 3},       // heartbeat
+        {Cue::tap, {0}, 0},                       // tap: a sound only
+    };
+    const Way &way = ways[static_cast<int>(f)];
+    if (manual_sleep) return;
+    speaker_play(way.sound);
+    if (way.steps) haptics_pattern(way.rhythm, way.steps);
+}
 
 static void bibi_touch(lv_event_t *event) {
     if (update_open) {
         if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
             screen_asleep = false;
             set_brightness(255);
+            update_fx_active(true);
         }
+        return;
+    }
+    if (home_view_prologue_active()) {
+        last_activity = lv_tick_get();
+        if (screen_asleep) wake_now(last_activity);
+        home_view_touch(event);
         return;
     }
     if (pairing_open || wifi_setup_open || wifi_startup_wait || photo_pairing_locked()) return;
     const auto code = lv_event_get_code(event);
+    if (code == LV_EVENT_GESTURE_DOWN) {
+        // Swipe down opens «Вместе»: heart, drawing, mood, «скучаю».
+        if (!screen_asleep) {
+            gesture_used = true;
+            open_together();
+        }
+        return;
+    }
+    if (code == LV_EVENT_GESTURE_UP) {
+        // Swipe up opens the shop over the flat.
+        if (!screen_asleep && home_view_visible()) {
+            gesture_used = true;
+            last_activity = lv_tick_get();
+            home_view_open_shop();
+        }
+        return;
+    }
+    if (code == LV_EVENT_GESTURE_LEFT || code == LV_EVENT_GESTURE_RIGHT) {
+        if (!screen_asleep) {
+            gesture_used = true;
+            last_activity = lv_tick_get();
+            home_view_touch(event);
+        }
+        return;
+    }
     if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING &&
         code != LV_EVENT_RELEASED && code != LV_EVENT_PRESS_LOST) return;
     const uint32_t now = lv_tick_get();
-    if (code == LV_EVENT_PRESSED) {
-        touch_pressed_at = now;
-        hold_handled = false;
-        start_bibi_sound(SOUND_TOUCH);
-    }
-
+    if (code == LV_EVENT_PRESSED) gesture_used = false;
     last_activity = now;
     tracking_touch = code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING;
-    const bool waking = screen_asleep || screen_brightness < 255 || waking_up;
+    const bool waking = screen_asleep || screen_brightness < awake_brightness() || waking_up;
     if (waking && !waking_up) {
         waking_up = true;
         wake_started = last_activity;
         wake_brightness = screen_brightness;
-        start_awake_cycle(last_activity);
     }
     if (screen_asleep) {
         screen_asleep = false;
         update_battery(last_activity);
+        home_view_wake();
+        return;  // the touch that wakes the screen does nothing else
     }
-    if (code == LV_EVENT_PRESSING && !hold_handled && now - touch_pressed_at >= 850) {
-        hold_handled = true;
-        change_personality(5, -1, 0, -10);
-        force_emotion(&happy, 1500, SOUND_HAPPY);
-    }
-    if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && !hold_handled) {
-        if (now - last_tap_at < 430) {
-            change_personality(8, 2, 2, -4);
-            force_emotion(&excited, 1700, SOUND_HAPPY);
-            last_tap_at = 0;
-        } else {
-            last_tap_at = now;
-            change_personality(1, 0, 1, -1);
-            lv_point_t point;
-            lv_indev_get_point(lv_indev_active(), &point);
-            if (dog_visible && pet_is_nose(point.x, point.y)) pet_show(PetMood::boop, 900);
-            if (secret_step == 3 && now - secret_step_at < 3500) {
-                secret_step = 0;
-                change_personality(12, 4, 8, -12);
-                force_emotion(&secret, 2800, SOUND_SECRET);
-            }
-        }
-    }
-    if (!tracking_touch) {
-        pet_release_look();
-        return;
-    }
-    lv_point_t point;
-    lv_indev_get_point(lv_indev_active(), &point);
-    pet_look(point.x, point.y);
-    touch_x = (LV_CLAMP(0, point.x, LCD_H_RES - 1) - LCD_H_RES / 2) / 10;
-    touch_y = (LV_CLAMP(0, point.y, LCD_V_RES - 1) - LCD_V_RES / 2) / 17;
+    if (!gesture_used) home_view_touch(event);
 }
 
 static void log_memory(lv_timer_t *) {
@@ -626,306 +486,312 @@ static void log_memory(lv_timer_t *) {
              heap_caps_get_free_size(internal), heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
 
-[[maybe_unused]] static void check_bmi160() {
-    bool found = false;
-    const auto bus = i2c_dev.Get_I2cBusHandle();
-    for (uint16_t address = 0x68; address <= 0x69; ++address) {
-        auto result = i2c_master_probe(bus, address, 50);
-        if (result != ESP_OK) {
-            ESP_LOGW("BMI160", "I2C 0x%02X: %s", address, esp_err_to_name(result));
-            continue;
-        }
-        i2c_device_config_t config = {};
-        config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
-        config.device_address = address;
-        config.scl_speed_hz = 100000;
-        i2c_master_dev_handle_t device = nullptr;
-        result = i2c_master_bus_add_device(bus, &config, &device);
-        if (result != ESP_OK) {
-            ESP_LOGW("BMI160", "I2C 0x%02X setup: %s", address, esp_err_to_name(result));
-            continue;
-        }
-        const uint8_t reg = 0x00;
-        uint8_t id = 0;
-        result = i2c_master_transmit_receive(device, &reg, 1, &id, 1, 50);
-        i2c_master_bus_rm_device(device);
-        const bool match = result == ESP_OK && id == 0xD1;
-        found |= match;
-        ESP_LOGI("BMI160", "I2C 0x%02X: %s, chip ID 0x%02X%s",
-                 address, esp_err_to_name(result), id, match ? " (BMI160 confirmed)" : "");
-    }
-    if (!found) ESP_LOGW("BMI160", "BMI160 not confirmed");
-}
 
-static bool init_bmi160() {
-    const auto bus = i2c_dev.Get_I2cBusHandle();
-    uint16_t address = 0;
-    for (uint16_t candidate = 0x68; candidate <= 0x69; ++candidate) {
-        if (i2c_master_probe(bus, candidate, 50) == ESP_OK) {
-            address = candidate;
-            break;
-        }
-    }
-    if (!address) return false;
-    i2c_device_config_t config = {};
-    config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
-    config.device_address = address;
-    config.scl_speed_hz = 100000;
-    if (i2c_master_bus_add_device(bus, &config, &bmi160_device) != ESP_OK) return false;
-    const uint8_t chip_reg = 0x00;
-    uint8_t chip_id = 0;
-    if (i2c_master_transmit_receive(bmi160_device, &chip_reg, 1, &chip_id, 1, 50) != ESP_OK || chip_id != 0xD1) {
-        i2c_master_bus_rm_device(bmi160_device);
-        bmi160_device = nullptr;
-        return false;
-    }
-    // Accelerometer normal mode; default range remains +/-2 g.
-    const uint8_t normal_mode[] = {0x7E, 0x11};
-    if (i2c_master_transmit(bmi160_device, normal_mode, sizeof(normal_mode), 50) != ESP_OK) {
-        i2c_master_bus_rm_device(bmi160_device);
-        bmi160_device = nullptr;
-        return false;
-    }
-    vTaskDelay(pdMS_TO_TICKS(10) + 1);
-    ESP_LOGI("BMI160", "Ready at I2C 0x%02X; shake reaction enabled", address);
-    return true;
-}
+// ---------------------------------------------------------- together
 
-static void bmi160_tick(lv_timer_t *) {
-    if (photo_sync_is_open() || wifi_setup_open || wifi_startup_wait || pairing_open || photo_pairing_locked()) return;
+static void call_attention(const char *text) {
+    if (manual_sleep) return;
     const uint32_t now = lv_tick_get();
-    if (!bmi160_ok || !bmi160_device) {
-        static uint32_t last_retry = 0;
-        if (now - last_retry >= 2000) {
-            last_retry = now;
-            if (bmi160_device) {
-                i2c_master_bus_rm_device(bmi160_device);
-                bmi160_device = nullptr;
-            }
-            bmi160_ok = init_bmi160();
-        }
-        return;
-    }
-    const uint8_t accel_reg = 0x12;
-    uint8_t data[6] = {};
-    if (i2c_master_transmit_receive(bmi160_device, &accel_reg, 1, data, sizeof(data), 25) != ESP_OK) {
-        bmi160_ok = false;
-        i2c_master_bus_rm_device(bmi160_device);
-        bmi160_device = nullptr;
-        return;
-    }
-    const int16_t x = static_cast<int16_t>((data[1] << 8) | data[0]);
-    const int16_t y = static_cast<int16_t>((data[3] << 8) | data[2]);
-    const int16_t z = static_cast<int16_t>((data[5] << 8) | data[4]);
-    static int16_t previous_x = x, previous_y = y, previous_z = z;
-    static uint32_t last_shake = 0;
-    const int jerk = abs(static_cast<int>(x) - previous_x) +
-        abs(static_cast<int>(y) - previous_y) + abs(static_cast<int>(z) - previous_z);
-    previous_x = x;
-    previous_y = y;
-    previous_z = z;
-    // Low-pass gravity vector, then a second slower filter for physical-looking inertia.
-    tilt_x += (static_cast<int>(x) - tilt_x) / 5;
-    tilt_y += (static_cast<int>(y) - tilt_y) / 5;
-    const int target_x = LV_CLAMP(-20, -tilt_x / 700, 20);
-    const int target_y = LV_CLAMP(-14, tilt_y / 950, 14);
-    inertial_x += (target_x - inertial_x) / 4;
-    inertial_y += (target_y - inertial_y) / 4;
-    pet_lean(inertial_x * 5, inertial_y * 7);
-
-    if (jerk > 23000 && now - last_shake > 1700) {
-        last_shake = now;
-        angry_until = now + 1450;
-        // Shaken three times within 12 s, the puppy stops finding it funny.
-        static uint32_t shakes[2];
-        const bool too_much = shakes[0] && now - shakes[0] < 12000;
-        shakes[0] = shakes[1];
-        shakes[1] = now;
-        pet_shake(100);
-        pet_show(too_much ? PetMood::grumpy : PetMood::dizzy, too_much ? 4000 : 2400);
-        change_personality(-4, -2, 0, 12);
-        start_bibi_sound(SOUND_ANGRY);
-        last_activity = now;
-        tracking_touch = false;
-        moment = nullptr;
-        if (screen_asleep) {
-            screen_asleep = false;
-            set_brightness(255);
-        }
-        ESP_LOGI("BMI160", "Shake detected (jerk=%d)", jerk);
-    }
-
-    // Pick-up / sudden movement without a full shake.
-    static uint32_t last_pickup = 0;
-    if (jerk > 8500 && jerk <= 23000 && now - last_pickup > 2500 &&
-        static_cast<int32_t>(angry_until - now) <= 0) {
-        last_pickup = now;
-        last_activity = now;
-        change_personality(1, 1, 4, 0);
-        force_emotion(&surprised, 1250, SOUND_SURPRISE);
-        pet_shake(35);
-        if (screen_asleep) {
-            screen_asleep = false;
-            waking_up = true;
-            wake_started = now;
-            wake_brightness = screen_brightness;
-        }
-    }
-
-    // Learn which Z direction means screen-up on this particular mounting.
-    static int screen_up_sign = 0;
-    static int orientation_samples = 0;
-    if (!screen_up_sign && abs(static_cast<int>(z)) > 9000 && ++orientation_samples >= 8)
-        screen_up_sign = z >= 0 ? 1 : -1;
-    // Face-down is an intentional sleep gesture; turning back wakes BIBI.
-    const bool now_face_down = screen_up_sign && static_cast<int>(z) * screen_up_sign < -10500;
-    if (now_face_down && !face_down && !face_down_since) face_down_since = now;
-    if (now_face_down && !face_down && now - face_down_since > 650) {
-        face_down = true;
-        change_personality(0, 3, 0, -3);
-        start_bibi_sound(SOUND_SLEEP);
-        set_brightness(0);
-        screen_asleep = true;
-        waking_up = false;
-    } else if (!now_face_down && face_down) {
-        face_down = false;
-        face_down_since = 0;
+    last_activity = now;
+    if (screen_asleep) {
         screen_asleep = false;
         waking_up = true;
         wake_started = now;
         wake_brightness = 0;
-        last_activity = now;
-        force_emotion(&surprised, 1100, SOUND_SURPRISE);
-    } else if (!now_face_down) face_down_since = 0;
-
-    // Resting peacefully for a while lowers irritation and makes BIBI content.
-    if (jerk < 500 && screen_up_sign && static_cast<int>(z) * screen_up_sign > 10500) {
-        if (!calm_since) calm_since = now;
-        if (now - calm_since > 9000 && now - last_pickup > 9000) {
-            calm_since = now;
-            change_personality(2, 1, 0, -3);
-        }
-    } else calm_since = 0;
-
-    // Secret gesture: left -> right -> left, then tap the screen.
-    const int side = tilt_x < -8500 ? -1 : tilt_x > 8500 ? 1 : 0;
-    static int previous_side = 0;
-    if (side && side != previous_side) {
-        if (now - secret_step_at > 3000) secret_step = 0;
-        const int expected = secret_step == 0 ? -1 : secret_step == 1 ? 1 : -1;
-        secret_step = side == expected ? secret_step + 1 : (side == -1 ? 1 : 0);
-        secret_step_at = now;
-        previous_side = side;
-        if (secret_step < 3 && now - last_pickup > 900) {
-            force_emotion(&curious, 650, SOUND_CURIOUS);
-            last_pickup = now;
-        }
-    } else if (!side) previous_side = 0;
-}
-
-static uint8_t sht_crc(const uint8_t *data) {
-    uint8_t crc = 0xff;
-    for (int i = 0; i < 2; ++i) {
-        crc ^= data[i];
-        for (int j = 0; j < 8; ++j)
-            crc = (crc << 1) ^ ((crc & 0x80) ? 0x31 : 0);
+        home_view_wake();
     }
-    return crc;
+    feel(Feel::hello);
+    say(text);
 }
 
-static bool read_sht40(double &temperature, double &humidity) {
-    const auto bus = i2c_dev.Get_I2cBusHandle();
-    for (uint16_t address = 0x44; address <= 0x46; ++address) {
-        auto result = i2c_master_probe(bus, address, 50);
-        if (result != ESP_OK) {
-            ESP_LOGW("SHT40", "I2C 0x%02X: %s", address, esp_err_to_name(result));
-            continue;
-        }
-        i2c_device_config_t config = {};
-        config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
-        config.device_address = address;
-        config.scl_speed_hz = 100000;
-        i2c_master_dev_handle_t device = nullptr;
-        result = i2c_master_bus_add_device(bus, &config, &device);
-        if (result != ESP_OK) continue;
-        const uint8_t command = 0xfd;
-        uint8_t data[6] = {};
-        result = i2c_master_transmit(device, &command, 1, 50);
-        if (result == ESP_OK) {
-            vTaskDelay(pdMS_TO_TICKS(20) + 1);
-            result = i2c_master_receive(device, data, sizeof(data), 50);
-        }
-        i2c_master_bus_rm_device(device);
-        if (result != ESP_OK || sht_crc(data) != data[2] || sht_crc(data + 3) != data[5]) {
-            ESP_LOGW("SHT40", "I2C 0x%02X: invalid measurement (%s)", address, esp_err_to_name(result));
-            continue;
-        }
-        const double temp = -45.0 + 175.0 * ((data[0] << 8) | data[1]) / 65535.0;
-        const double rh = -6.0 + 125.0 * ((data[3] << 8) | data[4]) / 65535.0;
-        // One-point comparison: SHT40 25.9 C / 49.7 %RH, reference 23.7 C / 41.0 %RH.
-        constexpr double temperature_offset_c = -2.2;
-        constexpr double humidity_offset_points = -8.7;
-        temperature = temp + temperature_offset_c;
-        const double corrected_rh = rh + humidity_offset_points;
-        humidity = corrected_rh < 0 ? 0.0 : corrected_rh > 100 ? 100.0 : corrected_rh;
-        return true;
-    }
-    return false;
-}
-
-static void personality_tick(lv_timer_t *) {
-    if (photo_pairing_locked() || pairing_unlocking || wifi_startup_wait || wifi_setup_open) return;
+// «Думаю о тебе» to the partner, at most every two minutes.
+static void send_wave(bool loud) {
     const uint32_t now = lv_tick_get();
-    // Slow evolution makes two sessions feel connected without wearing flash out.
-    if (now - last_personality_tick >= 60000) {
-        last_personality_tick = now;
-        change_personality(screen_asleep ? 0 : -1, screen_asleep ? 2 : -1,
-            screen_asleep ? 0 : 1, irritation > 0 ? -1 : 0);
-    }
-    // Long-term personality decides the mood the puppy rests in.
-    pet_set_base(irritation > 60 ? PetMood::grumpy : mood < 30 ? PetMood::sad :
-                 energy < 22 ? PetMood::sleepy : PetMood::idle);
-    if (personality_dirty && now - last_personality_save >= 120000) {
-        save_personality();
-        last_personality_save = now;
-    }
-    if (now - last_environment_read < 15000) return;
-    last_environment_read = now;
-    double temperature, humidity;
-    if (!read_sht40(temperature, humidity)) {
-        environment_ok = false;
+    if (last_wave && now - last_wave < 120000) {
+        if (loud) say("Скучаю уже летит. Чуть позже");
         return;
     }
-    const double previous_temperature = ambient_temperature;
-    ambient_temperature = temperature;
-    ambient_humidity = humidity;
-    const bool first = !environment_ok;
-    environment_ok = true;
-    if (first || now - last_environment_reaction < 60000 || photo_sync_is_open() || settings_open) return;
-    if (temperature >= 28.0) {
-        change_personality(-2, -4, 0, 2);
-        force_emotion(&sleepy, 1800, SOUND_SLEEP);
-        pet_show(PetMood::hot, 3000);
-        last_environment_reaction = now;
-    } else if (temperature <= 18.0) {
-        change_personality(-1, -2, 1, 1);
-        force_emotion(&surprised, 1500, SOUND_SURPRISE);
-        pet_show(PetMood::cold, 3000);
-        last_environment_reaction = now;
-    } else if (humidity >= 70.0) {
-        change_personality(0, -1, 5, 0);
-        force_emotion(&alien, 1900, SOUND_CURIOUS);
-        last_environment_reaction = now;
-    } else if (std::fabs(temperature - previous_temperature) >= 2.0) {
-        change_personality(1, 0, 4, 0);
-        force_emotion(&curious, 1500, SOUND_CURIOUS);
-        last_environment_reaction = now;
+    if (couple_link_request(CoupleRequest::wave, 0)) last_wave = now;
+}
+
+static lv_timer_t *heartbeat_timer;
+
+static void heartbeat(bool on) {
+    if (!heartbeat_timer) {
+        // Two quick pulses a second, like a heartbeat.
+        heartbeat_timer = lv_timer_create([](lv_timer_t *) {
+            // Lub-dub on the motor, once a second while both hold.
+            static const unsigned short beat[] = {130, 120, 130};
+            haptics_pattern(beat, 3);
+        }, 1000, nullptr);
+    }
+    if (on) {
+        lv_timer_reset(heartbeat_timer);
+        lv_timer_resume(heartbeat_timer);
+    } else {
+        lv_timer_pause(heartbeat_timer);
     }
 }
 
+
+static bool partner_holds;
+
+void bibi_hand_partner(bool holding) {
+    partner_holds = holding;
+    together_hand_partner(holding);
+    heartbeat(holding && together_holding());
+}
+
+// The partner's taps, played in their rhythm: one pulse and one beat each.
+static uint16_t tap_gaps[8];
+static int tap_total, tap_next;
+static lv_timer_t *tap_timer;
+
+static void play_next_tap(lv_timer_t *) {
+    if (tap_next >= tap_total) {
+        lv_timer_pause(tap_timer);
+        return;
+    }
+    feel(Feel::heartbeat);
+    together_heart_beat();
+    ++tap_next;
+    if (tap_next < tap_total) {
+        lv_timer_set_period(tap_timer, tap_gaps[tap_next] < 60 ? 60 : tap_gaps[tap_next]);
+        lv_timer_reset(tap_timer);
+    } else {
+        lv_timer_pause(tap_timer);
+    }
+}
+
+void bibi_hand_taps(const uint16_t *gaps, int count) {
+    if (count <= 0) return;
+    if (count > 8) count = 8;
+    std::memcpy(tap_gaps, gaps, sizeof(uint16_t) * count);
+    tap_total = count;
+    tap_next = 0;
+    if (!tap_timer) tap_timer = lv_timer_create(play_next_tap, 100, nullptr);
+    last_activity = lv_tick_get();
+    play_next_tap(nullptr);
+    if (tap_next < tap_total) lv_timer_resume(tap_timer);
+}
+
+static void open_hand() {
+    together_open_hand();
+    partner_holds = false;
+    couple_link_hand_start();
+    set_brightness(255);
+}
+
+static void close_together() {
+    together_close();
+    couple_link_hand_stop();
+    heartbeat(false);
+}
+
+void bibi_drawing_sent(bool ok) {
+    if (!together_open_now()) {
+        say(ok ? "Рисунок доставлен половинке" : "Рисунок не ушёл. Нет связи");
+        return;
+    }
+    together_say(ok ? "Рисунок летит к половинке!" : "Не получилось. Попробуй ещё");
+    if (ok) {
+        lv_timer_t *later = lv_timer_create([](lv_timer_t *) {
+            if (together_open_now()) close_together();
+        }, 1400, nullptr);
+        lv_timer_set_repeat_count(later, 1);
+    }
+}
+
+
+static void open_together() {
+    TogetherHooks hooks = {};
+    static bool ready;
+    if (!ready) {
+        ready = true;
+        hooks.hand = [](bool holding) {
+            couple_link_hand_set(holding);
+            heartbeat(holding && partner_holds);
+        };
+        hooks.tap = [] { couple_link_hand_tap(); };
+        hooks.send_drawing = [](const uint8_t *data, size_t size) {
+            together_say(couple_link_send_drawing(data, size) ? "Отправляем..." : "Прошлый рисунок ещё летит");
+        };
+        hooks.mood = [](int mood) {
+            if (couple_link_request(CoupleRequest::mood, static_cast<uint32_t>(mood))) {
+                close_together();
+                char text[64];
+                std::snprintf(text, sizeof(text), "Половинка узнает: %s", mood_word(mood));
+                say(text);
+            } else {
+                together_say("Подожди секунду");
+            }
+        };
+        hooks.wave = [] {
+            close_together();
+            send_wave(true);
+        };
+        hooks.open_hand = open_hand;
+        hooks.touched = [] { last_activity = lv_tick_get(); };
+        together_init(lv_screen_active(), hooks);
+    }
+    together_open();
+    set_brightness(255);
+}
+
+// ----------------------------------------------------------- «Рядом»
+
+static bool near_here;
+static uint32_t near_left_at;
+static bool near_met, meet_pending;
+constexpr uint32_t near_again_ms = 20 * 60 * 1000;   // apart this long: the next one is a new meeting
+
+static void near_ui_tick() {
+    if (photo_pairing_locked() || wifi_setup_open) return;
+    const uint32_t now = lv_tick_get();
+    const bool here = near_partner_here();
+    if (here && !near_here) {
+        near_here = true;
+        if (!near_met || now - near_left_at >= near_again_ms) {
+            near_met = true;
+            meet_pending = true;
+            if (!screen_asleep && !home_view_prologue_active()) say("Половинка рядом!");
+        }
+    } else if (!here && near_here) {
+        near_here = false;
+        near_left_at = now;
+    }
+    if (meet_pending && couple_link_request(CoupleRequest::meet, 0)) meet_pending = false;
+}
+
+// ------------------------------------------------- the partner's events
+
+void bibi_couple_event(const CoupleStatus &status) {
+    if (!status.event || status.event == handled_event) return;
+    if (home_view_prologue_active()) return;  // after the gift prologue
+    const bool ready = !settings_open && !photo_sync_is_open() && !pairing_open && !wifi_setup_open &&
+                       !wifi_startup_wait && !reset_open && !update_open;
+    const char *kind = status.kind;
+    const bool known = std::strcmp(kind, "hand") == 0 || std::strcmp(kind, "tap") == 0 ||
+                       std::strcmp(kind, "mood") == 0 || std::strcmp(kind, "wave") == 0 ||
+                       std::strcmp(kind, "cmd") == 0 || std::strcmp(kind, "inv") == 0 ||
+                       std::strcmp(kind, "ans") == 0 || std::strcmp(kind, "box") == 0 ||
+                       std::strcmp(kind, "opened") == 0;
+    if (known && !ready) return;  // the same event comes again with the next poll
+    if ((std::strcmp(kind, "hand") == 0 || std::strcmp(kind, "tap") == 0) && together_open_now()) {
+        // Already together on screen: the live task shows it.
+    } else if (std::strcmp(kind, "hand") == 0 || std::strcmp(kind, "tap") == 0) {
+        call_attention(kind[0] == 'h' ? "Половинка держит тебя за руку" : "Половинка стучит тебе");
+        open_together();
+        open_hand();
+    } else if (std::strcmp(kind, "mood") == 0 && status.arg >= 1 && status.arg <= mood_count) {
+        char text[64];
+        std::snprintf(text, sizeof(text), "Настроение половинки: %s", mood_word(static_cast<int>(status.arg)));
+        call_attention(text);
+    } else if (std::strcmp(kind, "wave") == 0) {
+        call_attention("Половинка думает о тебе");
+    } else if (std::strcmp(kind, "cmd") == 0 && status.arg < 2u * home::command_count) {
+        // The partner gave their hero a command: the same scene plays here. It
+        // does not light up the screen; it waits for the next look.
+        const int which = static_cast<int>(status.arg / 2), hero = static_cast<int>(status.arg % 2);
+        home_view_remote_command(which, hero);
+        if (!screen_asleep && !together_open_now()) {
+            char text[80];
+            home::command_notice(which, hero, text, sizeof(text));
+            say(text);
+        }
+    } else if (std::strcmp(kind, "inv") == 0 && status.arg >= 1 && status.arg <= 3) {
+        // An invitation from the partner: it waits up to half an hour for an answer.
+        call_attention(status.arg == 1 ? "Половинка тянется обнять" : "Половинка зовёт тебя");
+        home_view_invitation(static_cast<int>(status.arg));
+    } else if (std::strcmp(kind, "ans") == 0) {
+        home_view_answered(static_cast<int>(status.arg / 4), static_cast<int>(status.arg % 4));
+        if (screen_asleep) call_attention(status.arg % 4 == 1 ? "Половинка согласна!" : "Половинка обнимает");
+    } else if (std::strcmp(kind, "box") == 0) {
+        home_view_box_arrived();
+        if (!screen_asleep) say("Тебе оставили сюрприз в зале");
+    } else if (std::strcmp(kind, "opened") == 0) {
+        call_attention("Половинка открыла твой сюрприз");
+    }
+    // Anything else was for the old pet: drop it.
+    handled_event = status.event;
+    couple_link_seen(status.event);
+}
+
+void bibi_hero_lines_reset() { home::command_forget_lines(); }
+void bibi_hero_line(int command, int hero, const char *line) { home::command_learn_line(command, hero, line); }
+
+void bibi_couple_reply(CoupleRequest request, const char *reply) {
+    if (request == CoupleRequest::wave) {
+        if (!reply) say("Не получилось. Нет связи");
+        else if (std::strncmp(reply, "NO", 2) == 0) say("Сначала нужен брелок половинки");
+        else say("Скучаю летит к половинке");
+    } else if (request == CoupleRequest::command) {
+        // CMD <hex of UTF-8>: the hero's line from the server; CMD -: our own.
+        char hex[200] = "";
+        if (reply && std::sscanf(reply, "CMD %199s", hex) == 1 && std::strcmp(hex, "-") != 0) {
+            char line[100];
+            size_t n = 0;
+            for (const char *c = hex; c[0] && c[1] && n + 1 < sizeof(line); c += 2) {
+                auto v = [](char d) { return d >= '0' && d <= '9' ? d - '0' : d >= 'a' && d <= 'f' ? d - 'a' + 10 : -1; };
+                if (v(c[0]) < 0 || v(c[1]) < 0) return;
+                line[n++] = static_cast<char>(v(c[0]) << 4 | v(c[1]));
+            }
+            line[n] = 0;
+            home_view_command_line(line);
+        }
+    } else if (request == CoupleRequest::invite) {
+        if (!reply) say("Не получилось. Нет связи");
+        else if (std::strncmp(reply, "NO", 2) == 0) say("Сначала нужен брелок половинки");
+        else if (std::strncmp(reply, "WAIT", 4) == 0) say("Уже позвали, ждём ответа");
+    } else if (request == CoupleRequest::reply) {
+        if (reply && std::strncmp(reply, "GONE", 4) == 0) say("Приглашение уже устарело");
+    } else if (request == CoupleRequest::box_leave) {
+        if (!reply) say("Сюрприз не ушёл. Нет связи");
+        else if (std::strncmp(reply, "NO", 2) == 0) say("Сначала нужен брелок половинки");
+    } else if (request == CoupleRequest::buy || request == CoupleRequest::wear ||
+               request == CoupleRequest::wear_off) {
+        home_view_shop_reply(reply);
+    } else if (request == CoupleRequest::meet) {
+        unsigned long value = 0;
+        if (reply && std::sscanf(reply, "MET %lu", &value) == 1 && !screen_asleep) say("Встреча! Вы рядом");
+    }
+}
+
+// WALLET <coins>\nOWN <item> ...|-\nWORN <slot>:<item> ...|-
+void bibi_shop_state(const char *state) {
+    if (!state) {
+        home_view_shop_reply(nullptr);
+        return;
+    }
+    int coins = -1;
+    uint32_t owned = 0;
+    int8_t worn[home::shop_slots];
+    for (auto &w : worn) w = -1;
+    for (const char *line = state; line && *line;) {
+        int used = 0, a = 0, b = 0;
+        if (std::sscanf(line, "WALLET %d", &a) == 1) coins = a;
+        else if (std::strncmp(line, "OWN ", 4) == 0) {
+            for (const char *p = line + 4; std::sscanf(p, "%d%n", &a, &used) == 1; p += used)
+                if (a >= 0 && a < home::shop_items) owned |= 1u << a;
+        } else if (std::strncmp(line, "WORN ", 5) == 0) {
+            for (const char *p = line + 5; std::sscanf(p, " %d:%d%n", &a, &b, &used) == 2; p += used)
+                if (a >= 0 && a < home::shop_slots && b >= 0 && b < home::shop_items) worn[a] = static_cast<int8_t>(b);
+        }
+        line = std::strchr(line, '\n');
+        if (line) ++line;
+    }
+    if (coins < 0) return;
+    save_blob("worn", worn, sizeof(worn));
+    home_view_shop_state(coins, owned, worn);
+}
+
+// ------------------------------------------------------------- startup
+
 void user_app_init(void) {
-    load_personality();
+    init_storage();
+    forget_old_pet();
     haptics_init();
+    speaker_init();  // after NVS, on the I2C bus made above; before the first events
     photo_sync_init();
     gpio_config_t power_cfg = {};
     power_cfg.pin_bit_mask = 1ULL << SYS_POWER_IO_PIN;
@@ -951,11 +817,8 @@ void user_app_init(void) {
     ESP_ERROR_CHECK(gpio_config(&boot_cfg));
     boot_cfg.pin_bit_mask = 1ULL << settings_key;
     ESP_ERROR_CHECK(gpio_config(&boot_cfg));
-    bmi160_ok = init_bmi160();
-    ESP_LOGI("BMI160", "Self-test: %s", bmi160_ok ? "ОК" : "FAILED");
 }
 
-void set_speaker_volume(int value);
 static void show_activation_screen();
 static void refresh_settings_values();
 
@@ -1027,23 +890,71 @@ static void close_reset_screen() {
     last_activity = lv_tick_get();
 }
 
+
+// PWR on the home screen: a short press puts BIBI to sleep or wakes it, a
+// hold of about a second opens the settings. Elsewhere PWR goes back at once.
+static constexpr uint32_t settings_hold_ms = 520;
+
+static void sleep_now() {
+    set_manual_sleep(true);
+    screen_asleep = true;
+    waking_up = false;
+    tracking_touch = false;
+    set_brightness(0);
+}
+
+static void wake_now(uint32_t now) {
+    last_activity = now;
+    tracking_touch = false;
+    if (screen_asleep) home_view_wake();
+    if (screen_asleep || screen_brightness < awake_brightness()) {
+        screen_asleep = false;
+        waking_up = true;
+        wake_started = now;
+        wake_brightness = screen_brightness;
+        update_battery(now);
+    }
+}
+
 static void settings_tick(lv_timer_t *) {
     static bool raw = false, stable = false;
     static uint32_t edge = 0;
     const uint32_t now = lv_tick_get();
     const bool pressed = gpio_get_level(settings_key) == 0;
-    bool toggle = false;
+    bool toggle = false, release = false;
     if (raw != pressed) {
         raw = pressed;
         edge = now;
     } else if (stable != raw && now - edge >= 40) {
         stable = raw;
         toggle = stable;
+        release = !stable;
+    }
+    if (home_view_prologue_active()) {
+        // The prepared gift starts only with a new press after a release, so a
+        // key held at power-on or pressed while packing does not spend it.
+        static bool released_once = false;
+        if (release || (!stable && !raw)) released_once = true;
+        if (home_view_star_waiting()) {
+            if (toggle && released_once) {
+                wake_now(now);
+                set_brightness(255);
+                home_view_pwr();
+            }
+        }
+        return;  // PWR does not put the screen to sleep during the prologue
+    }
+    if (manual_sleep) {
+        if (!toggle) return;
+        set_manual_sleep(false);
+        wake_now(now);
+        if (!update_open) return;
     }
     if (update_open) {
         if (toggle) {
             screen_asleep = false;
             set_brightness(255);
+            update_fx_active(true);
         }
         return;
     }
@@ -1092,6 +1003,41 @@ static void settings_tick(lv_timer_t *) {
         return;
     }
     if (photo_sync_is_open()) return;
+    if (together_open_now()) {
+        // PWR closes; a quiet while too, unless a finger is on the heart.
+        if (toggle) close_together();
+        else if (now - last_activity >= idle_timeout_ms && !together_holding()) {
+            close_together();
+            screen_asleep = true;
+            set_brightness(0);
+        }
+        return;
+    }
+    // The home screen: sleep, wake, or a hold for the settings.
+    static bool home_press, home_held;
+    static uint32_t home_press_at;
+    if (!settings_open && !pairing_open && !power_fx_showing()) {
+        if (toggle) {
+            home_press = true;
+            home_held = false;
+            home_press_at = now;
+            return;
+        }
+        if (home_press && stable && !home_held && now - home_press_at >= settings_hold_ms) {
+            home_held = true;
+            home_press = false;
+            haptics_pulse();
+            toggle = true;  // falls through to open the settings below
+        } else if (home_press && release) {
+            home_press = false;
+            if (screen_asleep || screen_brightness == 0) wake_now(now);
+            else sleep_now();
+            return;
+        }
+    } else if (power_fx_showing() && toggle) {
+        power_fx_hide();
+        return;
+    }
     if (!toggle && !settings_open && !pairing_open) return;
     if (toggle && pairing_open) {
         close_pairing_screen();
@@ -1113,7 +1059,6 @@ static void settings_tick(lv_timer_t *) {
     screen_asleep = timeout;
     set_brightness(timeout ? 0 : 255);
     if (settings_open) {
-        ESP_LOGI("BIBI", "Sensors: BMI160 %s, SHT40 %s", bmi160_ok ? "ok" : "error", environment_ok ? "ok" : "waiting");
         refresh_settings_values();
         lv_obj_update_layout(settings_panel);
         ui::scroll_settings_to(0, false);
@@ -1122,8 +1067,10 @@ static void settings_tick(lv_timer_t *) {
 }
 
 void bibi_photo_visibility_changed(bool open) {
+    if (open) set_manual_sleep(false);
     const uint32_t now = lv_tick_get();
     if (open) {
+        if (together_open_now()) close_together();
         if (reset_open) close_reset_screen();
         close_wifi_setup();
         if (settings_open) lv_obj_set_hidden(settings_panel, true);
@@ -1151,16 +1098,24 @@ static void photo_button_tick(lv_timer_t *) {
         changed_at = now;
     } else if (stable != sampled && now - changed_at >= 40) {
         stable = sampled;
-        if (stable && !wifi_setup_open && !wifi_startup_wait && !pairing_open &&
+        if (stable && !manual_sleep && !wifi_setup_open && !wifi_startup_wait && !pairing_open &&
             !update_open && !photo_pairing_locked()) photo_sync_toggle();
     }
 }
 
+
 static void refresh_settings_values() {
-    lv_label_set_text_fmt(ui::volume_value, "%d%%", volume);
-    static const char *const levels[] = {"Выкл", "Слабо", "Средне", "Сильно"};
-    lv_label_set_text(ui::vibration_value, haptics_available() ? levels[haptics_level()] : "Нет вибромотора");
-    lv_label_set_text(ui::face_value, dog_visible ? "Пёс" : "Глаза");
+    static const char *const motor[] = {"Выкл", "В сценках", "Тест 2/3"};
+    static const char *const volumes[] = {"Выкл", "Тихо", "Средне", "Громко"};
+    lv_label_set_text(ui::volume_value, volumes[speaker_level()]);
+    lv_label_set_text(ui::vibration_value, haptics_available() ? motor[haptics_level()] : "Выход отключён");
+    lv_label_set_text(ui::me_value, me() ? "Игорь" : "Софа");
+    char network[64];
+    bibi_wifi_describe(network, sizeof(network));
+    lv_label_set_text(ui::wifi_value, network);
+    lv_label_set_text(ui::near_value, !near_enabled() ? "Выкл, бережёт батарею" :
+                                      near_partner_here() ? "Половинка рядом" : "Ищем половинку");
+    if (!update_asked) lv_label_set_text_fmt(ui::update_value, "Сборка %d, проверить", BIBI_FIRMWARE_BUILD);
 }
 
 static void show_activation_screen() {
@@ -1180,38 +1135,29 @@ static void show_activation_screen() {
     set_brightness(255);
 }
 
-// Puppy or eye faces. The hidden face is not drawn at all; before, the eyes
-// kept rendering behind the puppy (and showed through it).
-static void set_face_mode(bool dog) {
-    dog_visible = dog;
-    pet_set_visible(dog);
-    for (Eye &eye : eyes) {
-        lv_obj_set_hidden(eye.lid, dog);
-        if (dog) lv_obj_set_hidden(eye.smile, true);
-    }
-}
-
 void ui::action(ui::Action id) {
     last_activity = lv_tick_get();
     switch (id) {
-        case ui::Action::volume:
-            volume = volume >= 100 ? 0 : (volume / 25 + 1) * 25;
-            set_speaker_volume(volume);
-            refresh_settings_values();
-            start_speaker_test();
-            break;
         case ui::Action::vibration:
+            // Выкл -> В сценках -> Тест 2/3 -> Выкл (the pin drops to LOW at once).
             if (!haptics_available()) break;
-            haptics_set_level((haptics_level() + 1) % 4);
+            if (!haptics_set_level((haptics_level() + 1) % 3)) {
+                lv_label_set_text(ui::vibration_value, "Ошибка записи");
+                break;
+            }
             refresh_settings_values();
-            haptics_pulse();
             break;
-        case ui::Action::sound_test:
-            start_speaker_test();
-            break;
-        case ui::Action::face:
-            set_face_mode(!dog_visible);
+        case ui::Action::volume:
+            if (!speaker_set_level((speaker_level() + 1) % 4)) {
+                lv_label_set_text(ui::volume_value, "Ошибка записи");
+                break;
+            }
             refresh_settings_values();
+            speaker_play(Cue::test);  // silent at level 0
+            break;
+        case ui::Action::speaker_test:
+            if (!speaker_level()) lv_label_set_text(ui::volume_value, "Звук выключен");
+            else speaker_play(Cue::test);
             break;
         case ui::Action::wifi_setup:
             open_wifi_setup();
@@ -1254,10 +1200,30 @@ void ui::action(ui::Action id) {
         case ui::Action::pairing_close:
             close_pairing_screen();
             break;
+        case ui::Action::update_check:
+            update_asked = true;
+            bibi_ota_check_now();
+            lv_label_set_text(ui::update_value, "Проверяем…");
+            break;
+        case ui::Action::me_toggle: {
+            me_hero = static_cast<int8_t>(1 - me());
+            const uint8_t value = static_cast<uint8_t>(me_hero);
+            save_blob("me", &value, sizeof(value));
+            refresh_settings_values();
+            break;
+        }
+        case ui::Action::near_toggle: {
+            near_enable(!near_enabled());
+            const uint8_t near_off = near_enabled() ? 0 : 1;
+            save_blob("nearoff", &near_off, sizeof(near_off));
+            refresh_settings_values();
+            break;
+        }
+        default:
+            break;
     }
 }
 
-// Russian plural of "день" for n.
 static const char *days_word(int n) {
     const int tens = n % 100, ones = n % 10;
     if (tens >= 11 && tens <= 14) return "дней";
@@ -1274,7 +1240,8 @@ static const char *years_word(int n) {
     return "лет";
 }
 
-// The line under the face takes turns between "together", the next date and a
+
+// The line under the flat takes turns between "together", the next date and a
 // waiting surprise, so none of them hides the others.
 static unsigned couple_surprises;
 static int couple_days = -1;
@@ -1327,14 +1294,29 @@ void bibi_couple_status(unsigned surprises, int days, int together) {
     show_couple_line();
 }
 
+
 bool bibi_photo_auto_ready() {
-    return couple_notice && !settings_open && !wifi_setup_open && !wifi_startup_wait &&
-           !pairing_open && !reset_open && !update_open && !photo_sync_is_open() &&
-           lv_obj_is_hidden(couple_notice);
+    if (home_view_prologue_active()) return false;
+    return couple_notice && !settings_open && !together_open_now() && !wifi_setup_open && !wifi_startup_wait &&
+           !pairing_open && !reset_open && !update_open && !photo_sync_is_open() && lv_obj_is_hidden(couple_notice);
 }
 
-bool bibi_update_may_start() {
-    if (!update_panel || update_open || settings_open || wifi_setup_open || wifi_startup_wait ||
+void bibi_update_checked(bool newer) {
+    if (!update_asked) return;
+    update_asked = false;
+    if (!newer) lv_label_set_text(ui::update_value, "Новее нет");
+}
+
+bool bibi_update_may_start(bool asked) {
+    if (home_view_prologue_active()) return false;
+    if (asked && settings_open && !update_open) {
+        // Asked from the settings: close them and install right away.
+        settings_open = false;
+        lv_obj_set_hidden(settings_panel, true);
+        update_asked = false;
+        return true;
+    }
+    if (!update_panel || update_open || settings_open || together_open_now() || wifi_setup_open || wifi_startup_wait ||
         reset_open || pairing_unlocking || photo_sync_is_open() || !lv_obj_is_hidden(couple_notice))
         return false;
     // Install while nobody is looking, or while BIBI waits for activation.
@@ -1345,6 +1327,7 @@ void bibi_update_progress(int percent) {
     if (!update_panel) return;
     if (percent < 0) {
         update_open = false;
+        update_fx_stop();
         lv_obj_set_hidden(update_panel, true);
         last_activity = lv_tick_get();
         if (!pairing_open) start_awake_cycle(last_activity);
@@ -1354,15 +1337,18 @@ void bibi_update_progress(int percent) {
         update_open = true;
         lv_obj_set_hidden(update_panel, false);
         lv_obj_move_foreground(update_panel);
+        update_fx_start();
+        update_fx_active(!screen_asleep);
         // Keep a sleeping screen dark; a touch or PWR lights it up.
         if (!screen_asleep) set_brightness(255);
     }
     ui::set_update_progress(percent);
+    update_fx_progress(percent);
 }
 
 bool bibi_couple_notify(const char *kind, int together) {
-    if (!couple_notice_timer || !bibi_photo_auto_ready()) return false;
-    const bool dog = std::strcmp(kind, "dog") == 0;
+    if (home_view_prologue_active()) return false;
+    if (manual_sleep || !couple_notice_timer || !bibi_photo_auto_ready()) return false;
     // "r-<reaction>": the partner reacted to a photo from this keychain's holder.
     const lv_image_dsc_t *icon = nullptr;
     bool heart = false;
@@ -1385,25 +1371,29 @@ bool bibi_couple_notify(const char *kind, int together) {
             std::snprintf(title, sizeof(title), "Нам %d %s!", years, years_word(years));
         heart = true;
     } else {
-        heart = !dog;
-        std::snprintf(title, sizeof(title), "%s", dog ? "Пёс рад вам обоим!" :
-                      std::strcmp(kind, "date") == 0 ? "Сегодня наш день!" : "Думаю о тебе");
+        heart = true;
+        std::snprintf(title, sizeof(title), "%s", std::strcmp(kind, "date") == 0 ? "Сегодня наш день!" : "Думаю о тебе");
     }
     const auto now = lv_tick_get();
     last_activity = now;
     screen_asleep = false;
     set_brightness(255);
     start_awake_cycle(now);
-    if (dog) force_emotion(&excited, 3800, SOUND_CURIOUS);
-    else if (std::strcmp(kind, "date") == 0) pet_show(PetMood::excited, 3600);
-    else pet_show(PetMood::love, 3600);
+    home_view_wake();
     ui::show_notice(title, icon, heart);
     lv_timer_reset(couple_notice_timer);
     lv_timer_resume(couple_notice_timer);
     return true;
 }
 
+
+static bool pairing_lost_later;
+
 void bibi_pairing_lost() {
+    if (home_view_prologue_active()) {
+        pairing_lost_later = true;
+        return;
+    }
     if (reset_open) close_reset_screen();
     if (wifi_setup_open || wifi_startup_wait) return;  // Activation follows Wi-Fi setup.
     settings_open = false;
@@ -1412,19 +1402,8 @@ void bibi_pairing_lost() {
     show_activation_screen();
 }
 
-static lv_obj_t *rounded_shape(lv_obj_t *parent, int width, int height, uint32_t color) {
-    lv_obj_t *shape = lv_obj_create(parent);
-    lv_obj_remove_style_all(shape);
-    lv_obj_set_scrollable(shape, false);
-    lv_obj_set_clickable(shape, false);
-    lv_obj_set_size(shape, width, height);
-    lv_obj_set_style_radius(shape, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(shape, lv_color_hex(color), 0);
-    lv_obj_set_style_bg_opa(shape, LV_OPA_COVER, 0);
-    return shape;
-}
-
 bool bibi_pairing_code_changed(const char *code) {
+    if (home_view_prologue_active()) return false;
     if (!pairing_qr || wifi_startup_wait || wifi_setup_open) return false;
     if (std::strcmp(shown_pairing_code, code) == 0) return true;
     std::memcpy(shown_pairing_code, code, sizeof(shown_pairing_code));
@@ -1440,73 +1419,150 @@ bool bibi_pairing_code_changed(const char *code) {
 }
 
 bool bibi_pairing_confirmed(void) {
-    if (!pairing_success_panel || wifi_startup_wait || wifi_setup_open) return false;
+    if (home_view_prologue_active()) return false;
+    if (wifi_startup_wait || wifi_setup_open) return false;
     close_wifi_setup();
     pairing_unlocking = true;
     lv_obj_set_hidden(pairing_panel, true);
-    lv_obj_set_hidden(pairing_success_panel, false);
-    lv_obj_move_foreground(pairing_success_panel);
+    // The heroes come home: one short scene, then the flat.
     set_brightness(255);
-
-    ui::play_welcome();
-    lv_timer_t *finish = lv_timer_create([](lv_timer_t *) {
+    home_view_welcome_home([] {
         pairing_unlocking = false;
-        lv_obj_set_hidden(pairing_success_panel, true);
         close_pairing_screen();
-    }, 2050, nullptr);
-    lv_timer_set_repeat_count(finish, 1);
+        home_view_wake();
+        home_view_hint_rooms();
+    });
     return true;
 }
 
+static void after_prologue(bool skipped);
+static void start_setup_steps();
+
+static bool home_local_time(int64_t &seconds, int &ms) {
+    timeval tv;
+    gettimeofday(&tv, nullptr);
+    if (tv.tv_sec < 1700000000) return false;
+    tm local;
+    const time_t now = tv.tv_sec;
+    localtime_r(&now, &local);
+    // Days from the civil date (Howard Hinnant's algorithm), in local time.
+    int y = local.tm_year + 1900;
+    const unsigned m = static_cast<unsigned>(local.tm_mon + 1), d = static_cast<unsigned>(local.tm_mday);
+    y -= m <= 2;
+    const int era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const int64_t days = static_cast<int64_t>(era) * 146097 + static_cast<int64_t>(doe) - 719468;
+    seconds = days * 86400 + local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec;
+    ms = static_cast<int>(tv.tv_usec / 1000);
+    return true;
+}
+
+static void after_prologue(bool) {
+    last_activity = lv_tick_get();
+    start_awake_cycle(last_activity);
+    if (pairing_lost_later) {
+        pairing_lost_later = false;
+        bibi_pairing_lost();
+        return;
+    }
+    start_setup_steps();
+    home_view_wake();
+}
+
+// Wi-Fi first (only if nothing is saved), then the QR for the account.
+static void start_setup_steps() {
+    if (!bibi_wifi_has_profiles()) {
+        open_wifi_setup();
+    } else if (photo_pairing_locked()) {
+        wifi_startup_wait = true;
+        wifi_startup_time = lv_tick_get();
+        ui::set_steps(ui::wifi_steps, 1, 2);
+        lv_label_set_text(wifi_setup_title, "Wi-Fi");
+        lv_label_set_text(wifi_setup_instruction, "Подключаемся к Wi-Fi…");
+        lv_label_set_text(wifi_setup_footer, "PWR — выбрать другую сеть");
+        lv_obj_set_hidden(wifi_setup_qr_card, true);
+        lv_obj_set_hidden(wifi_setup_panel, false);
+        lv_obj_move_foreground(wifi_setup_panel);
+    }
+}
+
+
 void user_ui_init(void) {
     lv_obj_t *screen = lv_screen_active();
-#if LV_USE_PERF_MONITOR
-    // The round panel clips the debug FPS text, leaving stray white pixels.
-    lv_sysmon_hide_performance(lv_display_get_default());
-#endif
     lv_obj_set_scrollable(screen, false);
     lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
 
-    for (int i = 0; i < 2; ++i) {
-        Eye &eye = eyes[i];
-        const int offset = i == 0 ? -78 : 78;
-        eye.lid = rounded_shape(screen, normal.width[i], normal.height[i], normal.white[i]);
-        lv_obj_align(eye.lid, LV_ALIGN_CENTER, offset, 0);
-        const int pupil = normal.pupil[i];
-        eye.pupil = rounded_shape(eye.lid, pupil, pupil, normal.iris);
-        lv_obj_center(eye.pupil);
-        eye.depth = rounded_shape(eye.pupil, pupil * 72 / 100, pupil * 72 / 100, 0x245AA8);
-        lv_obj_set_style_bg_opa(eye.depth, 105, 0);
-        lv_obj_align(eye.depth, LV_ALIGN_CENTER, -5, -6);
-        eye.glints[0] = rounded_shape(eye.pupil, 24, 24, 0xFFFFFF);
-        lv_obj_align(eye.glints[0], LV_ALIGN_CENTER, -17, -18);
-        eye.glints[1] = rounded_shape(eye.pupil, 10, 10, 0xFFFFFF);
-        lv_obj_align(eye.glints[1], LV_ALIGN_CENTER, 18, 14);
+    HomeHooks hooks;
+    hooks.local_time = home_local_time;
+    hooks.heart = [] { send_wave(false); };
+    hooks.prologue_done = after_prologue;
+    hooks.needs_wifi = [] { return !bibi_wifi_has_profiles(); };
+    uint8_t said = 0;
+    load_blob("pillow", &said, sizeof(said));
+    hooks.pillow_said = said != 0;
+    uint8_t me_saved = 0;
+    if (load_blob("me", &me_saved, sizeof(me_saved))) me_hero = static_cast<int8_t>(me_saved ? 1 : 0);
+    hooks.me = [] { return me(); };
+    hooks.feel = feel;
+    // Requests go one at a time; if one is waiting, say so instead of losing it silently.
+    hooks.invite = [](int kind) {
+        if (!couple_link_request(CoupleRequest::invite, static_cast<uint32_t>(kind))) say("Подожди секунду");
+    };
+    hooks.reply = [](int answer) {
+        if (!couple_link_request(CoupleRequest::reply, static_cast<uint32_t>(answer))) say("Подожди секунду");
+    };
+    hooks.box_leave = [] {
+        if (!couple_link_request(CoupleRequest::box_leave, 0)) say("Подожди секунду");
+    };
+    hooks.box_open = [] { couple_link_request(CoupleRequest::box_open, 0); };
+    uint8_t box = 0;
+    load_blob("box", &box, sizeof(box));
+    hooks.box_waiting = box != 0;
+    hooks.box_saved = [](bool waiting) {
+        const uint8_t value = waiting ? 1 : 0;
+        save_blob("box", &value, sizeof(value));
+    };
+    hooks.command = [](int which, int hero) {
+        if (!couple_link_request(CoupleRequest::command, static_cast<uint32_t>(which * 2 + hero)))
+            ESP_LOGW("BIBI", "A request is waiting; the command stays on this keychain");
+    };
+    hooks.pillow_seen = [] {
+        uint8_t one = 1;
+        save_blob("pillow", &one, sizeof(one));
+    };
+    hooks.shop_open = [] { couple_link_request(CoupleRequest::shop, 0); };
+    hooks.shop_buy = [](int item) {
+        const uint32_t op = (esp_random() & 0xFFFFFF) | 1;
+        if (couple_link_request(CoupleRequest::buy, static_cast<uint32_t>(item) | op << 8)) return true;
+        say("Подожди секунду");
+        return false;
+    };
+    hooks.shop_wear = [](int item, bool on) {
+        const bool sent = on ? couple_link_request(CoupleRequest::wear, static_cast<uint32_t>(item))
+                             : couple_link_request(CoupleRequest::wear_off, home::shop_item(item).slot);
+        if (!sent) say("Подожди секунду");
+        return sent;
+    };
+    home_view_init(screen, hooks);
+    // What the flat wore last time, until the server tells.
+    int8_t worn[home::shop_slots];
+    for (auto &w : worn) w = -1;
+    if (load_blob("worn", worn, sizeof(worn))) home_view_shop_state(-1, 0, worn);
+    gift_init();
+    gift_set_reporters(home_view_plan_text, home_view_perf_text);
+    lv_timer_create([](lv_timer_t *) { home_view_service(); }, 200, nullptr);
+    uint8_t near_off = 0;
+    load_blob("nearoff", &near_off, sizeof(near_off));
+    near_enable(!near_off);
 
-        eye.star = rounded_shape(eye.pupil, 37, 37, 0);
-        lv_obj_set_style_bg_opa(eye.star, LV_OPA_TRANSP, 0);
-        lv_obj_align(eye.star, LV_ALIGN_CENTER, 13, -13);
-        lv_obj_add_event_cb(eye.star, draw_star, LV_EVENT_DRAW_MAIN, nullptr);
-        lv_obj_set_hidden(eye.star, true);
-
-        eye.sleep_lid = rounded_shape(eye.lid, lv_pct(100), 1, 0xB795E4);
-        lv_obj_align(eye.sleep_lid, LV_ALIGN_TOP_MID, 0, 0);
-        lv_obj_set_hidden(eye.sleep_lid, true);
-
-        eye.smile = rounded_shape(screen, 152, 96, 0);
-        lv_obj_set_style_bg_opa(eye.smile, LV_OPA_TRANSP, 0);
-        lv_obj_align(eye.smile, LV_ALIGN_CENTER, offset, 3);
-        lv_obj_add_event_cb(eye.smile, draw_smile, LV_EVENT_DRAW_MAIN, nullptr);
-        lv_obj_set_hidden(eye.smile, true);
-    }
-
-    pet_init(screen);
-    set_face_mode(dog_visible);
     ui::build_home(screen);
     couple_notice_timer = lv_timer_create([](lv_timer_t *timer) {
         ui::hide_notice();
         lv_timer_pause(timer);
+        lv_timer_set_period(timer, 3600);
     }, 3600, nullptr);
     if (couple_notice_timer) lv_timer_pause(couple_notice_timer);
     // Wall clock from the network (SNTP); shown once the time is known.
@@ -1521,17 +1577,22 @@ void user_ui_init(void) {
         if (std::strcmp(lv_label_get_text(ui::clock_label), text) != 0) lv_label_set_text(ui::clock_label, text);
     }, 1000, nullptr);
 
-    // One transparent touch target covers the whole face and battery indicator.
+    // One transparent touch target covers the whole screen.
     lv_obj_t *touch_area = lv_obj_create(screen);
     lv_obj_remove_style_all(touch_area);
     lv_obj_set_size(touch_area, lv_pct(100), lv_pct(100));
     lv_obj_center(touch_area);
     lv_obj_set_scrollable(touch_area, false);
     lv_obj_set_clickable(touch_area, true);
+    // Keep swipes here instead of passing them to the screen.
+    lv_obj_set_gesture_bubble(touch_area, false);
     lv_obj_add_event_cb(touch_area, bibi_touch, LV_EVENT_ALL, nullptr);
 
     lv_timer_create(photo_button_tick, 20, nullptr);
     ui::build_panels(screen, BIBI_WEB_URL);
+    power_fx_init(screen);
+    update_fx_init(ui::update_panel);
+    lv_timer_create(power_tick, 1000, nullptr);
     lv_obj_add_event_cb(ui::settings_list, [](lv_event_t *) { last_activity = lv_tick_get(); },
                         LV_EVENT_SCROLL, nullptr);
     lv_obj_add_event_cb(update_panel, bibi_touch, LV_EVENT_PRESSED, nullptr);
@@ -1539,28 +1600,19 @@ void user_ui_init(void) {
     lv_timer_create(settings_tick, 20, nullptr);
 
     last_activity = lv_tick_get();
-    last_personality_tick = last_activity;
-    last_personality_save = last_activity;
-    last_environment_read = last_activity - 15000;
-    start_awake_cycle(last_activity);
     update_battery(last_activity);
-    lv_timer_create(animate_eyes, 25, nullptr);
-    lv_timer_create(bmi160_tick, 40, nullptr);
-    lv_timer_create(personality_tick, 1000, nullptr);
+    lv_timer_create(screen_tick, 25, nullptr);
     lv_timer_t *memory_timer = lv_timer_create(log_memory, 1800, nullptr);
     lv_timer_set_repeat_count(memory_timer, 1);
     photo_sync_ui_init();
-    if (!bibi_wifi_has_profiles()) {
-        open_wifi_setup();
-    } else if (photo_pairing_locked()) {
-        wifi_startup_wait = true;
-        wifi_startup_time = lv_tick_get();
-        ui::set_steps(ui::wifi_steps, 1, 2);
-        lv_label_set_text(wifi_setup_title, "Wi-Fi");
-        lv_label_set_text(wifi_setup_instruction, "Подключаемся к Wi-Fi…");
-        lv_label_set_text(wifi_setup_footer, "PWR — выбрать другую сеть");
-        lv_obj_set_hidden(wifi_setup_qr_card, true);
-        lv_obj_set_hidden(wifi_setup_panel, false);
-        lv_obj_move_foreground(wifi_setup_panel);
+    const GiftState gift = gift_state();
+    if (gift == GiftState::armed) {
+        home_view_show_star();               // waits for the recipient
+    } else if (gift_in_progress()) {
+        // Interrupted: continue from the chapter it reached.
+        home_view_start_prologue(false, static_cast<uint8_t>(gift) - static_cast<uint8_t>(GiftState::greeting) + 1);
+    } else {
+        start_setup_steps();
+        home_view_wake();
     }
 }

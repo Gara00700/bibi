@@ -109,14 +109,16 @@ async function photoToRgb565(dataUrl) {
   return out;
 }
 
-function pet(mood, duration = 2600) {
-  const image = $('#petImage');
+// The home picture: Sofa and Igor; a short cheer after sending something.
+function cheer(duration = 2600) {
+  const image = $('#heroImage');
   const disc = $('.hero .disc');
-  image.src = `pet-${mood}.webp`;
-  disc.classList.toggle('bounce', mood !== 'idle');
-  clearTimeout(pet.timer);
-  pet.timer = setTimeout(() => {
-    image.src = 'pet-idle.webp';
+  if (!image) return;
+  image.src = 'heroes-love.webp';
+  disc.classList.add('bounce');
+  clearTimeout(cheer.timer);
+  cheer.timer = setTimeout(() => {
+    image.src = 'heroes-home.webp';
     disc.classList.remove('bounce');
   }, duration);
 }
@@ -135,6 +137,7 @@ function refresh(name = $('.screen.active')?.dataset.screen) {
   if (name === 'home' || name === 'dates') { loadTogether(); loadMoments(); }
   if (name === 'album') loadMoments();
   if (name === 'devices') loadDevices();
+  if (name === 'together') loadMoods();
 }
 
 function openSheet(sheet) { sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); }
@@ -146,7 +149,7 @@ $$('.sheet-backdrop').forEach(backdrop => backdrop.addEventListener('click', eve
 
 // ------------------------------------------------------------------- home
 
-let togetherData = { care: { people: 0, feed: 0, play: 0 }, dates: [], togetherSince: null, togetherDays: -1 };
+let togetherData = { dates: [], togetherSince: null, togetherDays: -1 };
 async function loadTogether() {
   try {
     togetherData = await request('couple/together');
@@ -169,10 +172,6 @@ async function loadTogether() {
   } else {
     $('#nextDate').textContent = '';
   }
-  const care = togetherData.care;
-  $('#careLine').textContent = care.people >= 2 ? 'Сегодня вы оба позаботились о псе. Он счастлив!'
-    : care.people === 1 ? 'Сегодня о псе позаботился один из вас. Ждём второго!'
-    : 'Пёс ждёт, что о нём сегодня позаботятся.';
   renderDates();
 }
 
@@ -184,25 +183,196 @@ $('#latestCard').addEventListener('click', () => {
   if (latest) openViewer(latest);
 });
 
-$$('[data-care], #thinkingOfYou').forEach(button => button.addEventListener('click', async () => {
-  const action = button.dataset.care || 'heart';
+$('#thinkingOfYou').addEventListener('click', async () => {
+  const button = $('#thinkingOfYou');
   button.disabled = true;
   try {
-    const result = await request('couple/together', { action });
-    if (action === 'heart') {
-      pet('love');
-      toast(state.partnerName ? `Сердечко летит: ${state.partnerName}` : 'Сердечко отправлено');
-    } else {
-      pet('happy');
-      togetherData.care = result.care;
-      loadTogether();
-    }
+    await request('couple/together', { action: 'heart' });
+    cheer();
+    toast(state.partnerName ? `Сердечко летит: ${state.partnerName}` : 'Сердечко отправлено');
   } catch (_) {
     toast('Не получилось. Попробуй ещё раз.');
   } finally {
     button.disabled = false;
   }
+});
+
+$('#missYou').addEventListener('click', async () => {
+  const button = $('#missYou');
+  button.disabled = true;
+  try {
+    const result = await request('couple/wave', {});
+    if (result.ok) {
+      cheer();
+      toast('«Скучаю» летит на брелок половинки');
+    } else {
+      toast(`Только что отправляли. Ещё через ${result.wait} с`);
+    }
+  } catch (_) {
+    toast('Не получилось. Нужен брелок половинки и связь.');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// ------------------------------------------------------------------ moods
+
+const INVITES = { 1: ['тянется тебя обнять', 'Прилипай'], 2: ['зовёт гулять на 15 минут', 'Уже в кроссах'],
+  3: ['зовёт на чай и созвон', 'Ставлю чайник'] };
+
+async function loadMoods() {
+  try {
+    const data = await request('couple/moods');
+    renderMoods(data.moods);
+    const invite = data.invite && INVITES[data.invite.kind];
+    $('#inviteCard').hidden = !invite;
+    if (invite) {
+      $('#inviteTitle').textContent = `${state.partnerName || 'Половинка'} ${invite[0]}`;
+      $('#inviteYes').textContent = invite[1];
+    }
+  } catch (_) {
+    // keep what is shown
+  }
+}
+
+async function answerInvite(answer) {
+  try {
+    const result = await request('couple/invite/reply', { answer });
+    toast(result.reply === 'OK' ? (answer === 1 ? 'Герои уже вместе!' : 'Обнимашка летит') : 'Приглашение уже устарело');
+  } catch (_) {
+    toast('Не получилось. Попробуй ещё раз.');
+  }
+  loadMoods();
+}
+$('#inviteYes').addEventListener('click', () => answerInvite(1));
+$('#inviteLater').addEventListener('click', () => answerInvite(2));
+
+$$('[data-invite]').forEach(button => button.addEventListener('click', async () => {
+  button.disabled = true;
+  try {
+    const result = await request('couple/invite', { kind: Number(button.dataset.invite) });
+    toast(result.ok ? 'Позвали! Ждём ответа на брелоке' : `Уже позвали. Ещё через ${result.wait} с`);
+  } catch (_) {
+    toast('Не получилось. Нужен брелок половинки и связь.');
+  } finally {
+    button.disabled = false;
+  }
 }));
+
+$('#leaveBox').addEventListener('click', async () => {
+  try {
+    await request('couple/box', {});
+    toast('Сюрприз ждёт в зале на брелоке половинки');
+  } catch (_) {
+    toast('Не получилось. Нужен брелок половинки и связь.');
+  }
+});
+
+// together.cpp on the keychain: mood_word(), in this order, 1..8.
+const MOODS = [['Радуюсь', '😊'], ['Люблю', '😍'], ['Скучаю', '🥺'], ['Нет сил', '😴'],
+  ['Грущу', '😢'], ['Злюсь', '😠'], ['Много дел', '💼'], ['Болею', '🤒']];
+const moodText = mood => mood ? `${MOODS[mood.mood - 1][1]} ${MOODS[mood.mood - 1][0]}` : '—';
+
+function renderMoods(moods) {
+  $('#moodMine').textContent = moodText(moods?.me);
+  $('#moodPartner').textContent = moodText(moods?.partner);
+  $('#moodPartnerLabel').textContent = state.partnerName || 'вторая половинка';
+  $('#moodChoice').replaceChildren(...MOODS.map(([word, emoji], i) => {
+    const button = document.createElement('button');
+    const face = document.createElement('span');
+    face.textContent = emoji;
+    button.append(face, word);
+    button.classList.toggle('chosen', moods?.me?.mood === i + 1);
+    button.addEventListener('click', async () => {
+      try {
+        const result = await request('couple/mood', { mood: i + 1 });
+        toast(result.delivered ? `Половинка узнает: «${word}»` : 'Сохранили. Брелока половинки пока нет');
+        loadMoods();
+      } catch (_) {
+        toast('Не получилось. Попробуй ещё раз.');
+      }
+    });
+    return button;
+  }));
+}
+
+// ---------------------------------------------------------------- drawing
+
+// The keychain's palette (together.cpp), so a drawing looks the same on both.
+const DRAW_COLORS = ['#FFF4EA', '#FF8A5B', '#FF5E87', '#FFD95A', '#7DDBA3', '#8FB8FF'];
+const drawSheet = $('#drawSheet');
+const drawCanvas = $('#drawCanvas');
+const drawContext = drawCanvas.getContext('2d');
+let drawColor = DRAW_COLORS[1], drawLast = null, drawDirty = false;
+
+function clearDrawing() {
+  drawContext.fillStyle = '#000';
+  drawContext.fillRect(0, 0, SIDE, SIDE);
+  drawDirty = false;
+}
+
+function drawPoint(event) {
+  const box = drawCanvas.getBoundingClientRect();
+  return [(event.clientX - box.left) * SIDE / box.width, (event.clientY - box.top) * SIDE / box.height];
+}
+
+function drawTo(point) {
+  drawContext.strokeStyle = drawColor;
+  drawContext.lineWidth = 8;
+  drawContext.lineCap = drawContext.lineJoin = 'round';
+  drawContext.beginPath();
+  drawContext.moveTo(...(drawLast || point));
+  drawContext.lineTo(point[0] + (drawLast ? 0 : 0.1), point[1]);
+  drawContext.stroke();
+  drawLast = point;
+  drawDirty = true;
+}
+
+drawCanvas.addEventListener('pointerdown', event => {
+  drawCanvas.setPointerCapture(event.pointerId);
+  drawLast = null;
+  drawTo(drawPoint(event));
+});
+drawCanvas.addEventListener('pointermove', event => { if (drawLast) drawTo(drawPoint(event)); });
+['pointerup', 'pointercancel'].forEach(name => drawCanvas.addEventListener(name, () => { drawLast = null; }));
+
+$('#drawPalette').replaceChildren(...DRAW_COLORS.map(color => {
+  const button = document.createElement('button');
+  button.style.background = color;
+  button.setAttribute('aria-label', 'Цвет');
+  button.classList.toggle('chosen', color === drawColor);
+  button.addEventListener('click', () => {
+    drawColor = color;
+    $$('#drawPalette button').forEach(other => other.classList.toggle('chosen', other === button));
+  });
+  return button;
+}));
+
+$('#openDrawing').addEventListener('click', () => { clearDrawing(); openSheet(drawSheet); });
+$('#drawClear').addEventListener('click', clearDrawing);
+$('#drawSend').addEventListener('click', async () => {
+  if (!drawDirty) {
+    toast('Сначала нарисуй что-нибудь');
+    return;
+  }
+  const button = $('#drawSend');
+  button.disabled = true;
+  try {
+    // The same path as a photo: the drawing arrives on the partner's keychain.
+    const response = await fetch('/app-api/couple/photo', {
+      method: 'POST', headers: { 'content-type': 'application/x-bibi-rgb565' },
+      body: await photoToRgb565(drawCanvas.toDataURL('image/png')),
+    });
+    if (!response.ok) throw new Error(String(response.status));
+    closeSheet(drawSheet);
+    toast('Рисунок летит на брелок');
+    setScreen('album');
+  } catch (_) {
+    toast('Не удалось отправить рисунок');
+  } finally {
+    button.disabled = false;
+  }
+});
 
 // ------------------------------------------------------------------ album
 
@@ -451,7 +621,7 @@ $('#sinceForm').addEventListener('submit', async event => {
   try {
     const result = await request('couple/together', { action: 'since', date: $('#sinceDate').value });
     toast(`${result.togetherDays} ${daysWord(result.togetherDays)} вместе!`);
-    pet('love');
+    cheer();
     loadTogether();
   } catch (_) {
     toast('Проверь дату: она должна быть не позже сегодняшней');
@@ -647,7 +817,14 @@ $('#wifiForm').addEventListener('submit', async event => {
     try {
       await ble.ssid.writeValueWithResponse(encoder.encode(ssid));
       await ble.password.writeValueWithResponse(encoder.encode($('#wifiPassword').value));
-      await ble.command.writeValueWithResponse(Uint8Array.of(1));
+      // 1: the keychain decides, 2: the phone's hotspot, 3: home. Builds before 16 know only 1.
+      const kind = Number($('#wifiKind').value) || 1;
+      try {
+        await ble.command.writeValueWithResponse(Uint8Array.of(kind));
+      } catch (error) {
+        if (kind === 1) throw error;
+        await ble.command.writeValueWithResponse(Uint8Array.of(1));
+      }
     } catch (_) {
       bleState('Брелок не принял сеть', 'Открой на брелоке PWR → Wi‑Fi', true);
       return;
@@ -691,6 +868,9 @@ function showStep(step) {
   app.inert = true;
   registration.classList.add('open');
   registration.setAttribute('aria-hidden', 'false');
+  registration.classList.toggle('landing', step === 'welcome');
+  if (registration.dataset.step && registration.dataset.step !== step) registration.scrollTop = 0;
+  registration.dataset.step = step;
   $$('.step').forEach(item => item.classList.toggle('active', item.dataset.registerStep === step));
 }
 
@@ -774,6 +954,8 @@ async function joinInvite() {
 }
 
 $('#startRegistration').addEventListener('click', () => showAccount('register'));
+$('[data-create-account]').addEventListener('click', () => showAccount('register'));
+$('[data-login-link]').addEventListener('click', event => { event.preventDefault(); showAccount('login'); });
 $('#existingAccount').addEventListener('click', () => showAccount('login'));
 $('#switchAccountMode').addEventListener('click', () => showAccount(accountMode === 'register' ? 'login' : 'register'));
 $('#accountBack').addEventListener('click', () => showStep('welcome'));

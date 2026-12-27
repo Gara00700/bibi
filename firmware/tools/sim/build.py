@@ -26,11 +26,19 @@ CC = shlex.split(os.environ.get("CC", f"{sys.executable} -m ziglang cc"))
 FLAGS = ["-O2", "-g0", "-DLV_CONF_INCLUDE_SIMPLE", "-DBIBI_SIMULATOR", f"-I{HERE}", f"-I{LVGL}",
          f"-I{APP}", "-w"]
 # UI sources that only depend on LVGL.
-APP_SOURCES = ["pet.cpp", "pet_art.c", "reaction_art.c", "ui.cpp", "photo_reactions.cpp", "bibi_font_16.c", "bibi_font_20.c", "bibi_font_26.c"]
+APP_SOURCES = ["icons.cpp", "together.cpp", "power_fx.cpp", "update_fx.cpp", "reaction_art.c", "ui.cpp",
+               "photo_reactions.cpp", "bibi_font_16.c", "bibi_font_20.c", "bibi_font_26.c",
+               "home_art.c", "home_gfx.cpp", "home_actor.cpp", "home_life.cpp", "home_scene.cpp", "home_prologue.cpp",
+               "home_view.cpp", "home_shop.cpp"]
 
 
 def compile_one(source: Path, object_file: Path, cpp=False):
-    if object_file.exists() and object_file.stat().st_mtime > source.stat().st_mtime:
+    # App objects also depend on the app's headers (sprite numbers in home_art.h
+    # change when art is added), so a newer header rebuilds them.
+    newest = source.stat().st_mtime
+    if source.parent == APP:
+        newest = max([newest] + [h.stat().st_mtime for h in APP.glob("*.h")])
+    if object_file.exists() and object_file.stat().st_mtime > newest:
         return object_file
     object_file.parent.mkdir(parents=True, exist_ok=True)
     command = CC[:-1] + ["c++" if cpp else "cc"] if CC[-1] == "cc" else CC
@@ -76,13 +84,17 @@ def to_images():
             round_image = Image.new("RGB", (466, 466), (24, 24, 28))
             round_image.paste(image, (0, 0), mask)
             frames.append(round_image)
-            raw.unlink()
+            # BIBI_SIM_KEEP_FRAMES=1 keeps the raw frames for tools that need every
+            # frame in full colour (the overview video).
+            if not os.environ.get("BIBI_SIM_KEEP_FRAMES"):
+                raw.unlink()
         if not frames:
             continue
         frames[len(frames) // 2].save(OUT / f"{folder.name}.png")
         frames[0].save(OUT / f"{folder.name}.gif", save_all=True, append_images=frames[1:],
                        duration=40, loop=0, optimize=False)
-        folder.rmdir()
+        if not os.environ.get("BIBI_SIM_KEEP_FRAMES"):
+            folder.rmdir()
         print(f"{folder.name}: {len(frames)} frames")
 
 
