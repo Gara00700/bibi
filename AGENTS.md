@@ -21,8 +21,8 @@
 | Обновление по воздуху | `firmware/components/user_app/bibi_ota.cpp`, `vps-api/publish_firmware.py` |
 | Предпросмотр экрана на компьютере | `firmware/tools/sim/build.py` (PNG и GIF в `firmware/tools/sim/out/`) |
 | Веб-интерфейс | `web/dist/index.html`, `web/dist/styles.css`, `web/dist/app.js` |
-| «Вместе»: сердце (стук и рука), рисунок, настроение | экраны — `together.cpp`, связка — `open_together()` в `user_app.cpp`, обмен — `couple_link.cpp` (задача «Сердца» с ритмом стука, отправка рисунка), сервер — `pets.py` (`hand`, `mood`) и `drawing.py` |
-| «Рядом» по Bluetooth | реклама и короткий поиск — `near.cpp` (задача NimBLE, таймер раз в секунду), ключи дня — `couple_link_run` (`GET pet/near`), встреча и настройка — `near_ui_tick` в `user_app.cpp`, сервер — `pets.py` (`near`, `meet`) |
+| «Вместе»: сердце (стук и рука), рисунок, настроение | экраны — `together.cpp`, связка — `open_together()` в `user_app.cpp`, обмен — `couple_link.cpp` (задача «Сердца» с ритмом стука, отправка рисунка), сервер — `vps-api/together.py` (`hand` с ритмом стука, `mood`, `wave`) и `drawing.py` |
+| «Рядом» по Bluetooth | реклама и короткий поиск — `near.cpp` (задача NimBLE, таймер раз в секунду), ключи дня — `couple_link_run` (`GET pet/near`), встреча и настройка — `near_ui_tick` в `user_app.cpp`, сервер — `vps-api/together.py` (`near`, `meet`) |
 | Заряд и его анимации | определение зарядки и низкого заряда — `power_tick` в `user_app.cpp` (пороги `charge_step_mv`, `charge_hold_mv`, `charge_full_mv`), заставки и искра на дуге — `power_fx.cpp` |
 | Квартира Софы и Игоря (главный экран) | рисунки — `firmware/tools/home/make_home_art.py` → `home_art.c/.h` (не правь вручную), кадр и свет — `home_gfx.cpp`, герои из частей — `home_actor.cpp`, распорядок, истории и следы — `home_life.cpp` (тесты `firmware/tools/home/run_tests.py`), комната — `home_scene.cpp`, экран, касания и замеры — `home_view.cpp`, связка — `screen_tick` и `bibi_touch` в `user_app.cpp` |
 | Подарочный пролог «Ты там?» | раскадровка — `home_prologue.cpp`, глава и USB-команды — `home_gift.cpp` (NVS `bibi_home`), порядок проверки — `docs/home/README.md` |

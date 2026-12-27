@@ -109,14 +109,16 @@ async function photoToRgb565(dataUrl) {
   return out;
 }
 
-function pet(mood, duration = 2600) {
-  const image = $('#petImage');
+// The home picture: Sofa and Igor; a short cheer after sending something.
+function cheer(duration = 2600) {
+  const image = $('#heroImage');
   const disc = $('.hero .disc');
-  image.src = `pet-${mood}.webp`;
-  disc.classList.toggle('bounce', mood !== 'idle');
-  clearTimeout(pet.timer);
-  pet.timer = setTimeout(() => {
-    image.src = 'pet-idle.webp';
+  if (!image) return;
+  image.src = 'heroes-love.webp';
+  disc.classList.add('bounce');
+  clearTimeout(cheer.timer);
+  cheer.timer = setTimeout(() => {
+    image.src = 'heroes-home.webp';
     disc.classList.remove('bounce');
   }, duration);
 }
@@ -135,7 +137,7 @@ function refresh(name = $('.screen.active')?.dataset.screen) {
   if (name === 'home' || name === 'dates') { loadTogether(); loadMoments(); }
   if (name === 'album') loadMoments();
   if (name === 'devices') loadDevices();
-  if (name === 'home' || name === 'pets') loadPets();
+  if (name === 'together') loadMoods();
 }
 
 function openSheet(sheet) { sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); }
@@ -147,7 +149,7 @@ $$('.sheet-backdrop').forEach(backdrop => backdrop.addEventListener('click', eve
 
 // ------------------------------------------------------------------- home
 
-let togetherData = { care: { people: 0, feed: 0, play: 0 }, dates: [], togetherSince: null, togetherDays: -1 };
+let togetherData = { dates: [], togetherSince: null, togetherDays: -1 };
 async function loadTogether() {
   try {
     togetherData = await request('couple/together');
@@ -170,10 +172,6 @@ async function loadTogether() {
   } else {
     $('#nextDate').textContent = '';
   }
-  const care = togetherData.care;
-  $('#careLine').textContent = care.people >= 2 ? 'Сегодня вы оба позаботились о питомце. Он счастлив!'
-    : care.people === 1 ? 'Сегодня о питомце позаботился один из вас. Ждём второго!'
-    : 'Питомец ждёт, что о нём сегодня позаботятся.';
   renderDates();
 }
 
@@ -185,218 +183,48 @@ $('#latestCard').addEventListener('click', () => {
   if (latest) openViewer(latest);
 });
 
-$$('[data-care], #thinkingOfYou').forEach(button => button.addEventListener('click', async () => {
-  const action = button.dataset.care || 'heart';
+$('#thinkingOfYou').addEventListener('click', async () => {
+  const button = $('#thinkingOfYou');
   button.disabled = true;
   try {
-    const result = await request('couple/together', { action });
-    if (action === 'heart') {
-      pet('love');
-      toast(state.partnerName ? `Сердечко летит: ${state.partnerName}` : 'Сердечко отправлено');
-    } else {
-      pet('happy');
-      togetherData.care = result.care;
-      loadTogether();
-    }
+    await request('couple/together', { action: 'heart' });
+    cheer();
+    toast(state.partnerName ? `Сердечко летит: ${state.partnerName}` : 'Сердечко отправлено');
   } catch (_) {
     toast('Не получилось. Попробуй ещё раз.');
   } finally {
     button.disabled = false;
   }
-}));
-
-// ------------------------------------------------------------------- pets
-
-let petsKey = '';
-async function loadPets() {
-  let data;
-  try {
-    data = await request('couple/pets');
-  } catch (_) {
-    $('#petsStatus').textContent = 'Не удалось загрузить питомцев.';
-    return;
-  }
-  const key = JSON.stringify(data);
-  if (key === petsKey) return;
-  petsKey = key;
-  const partner = state.partnerName;
-  // A married couple raises one shared pet: both keychains report the same one.
-  const pets = data.family ? data.pets.filter((pet, i) => i === 0 || pet.genes !== data.pets[0].genes) : data.pets;
-  $('#petsStatus').textContent = pets.length ? '' : 'Питомцы появятся, когда на брелоке вылупится первое яйцо.';
-  $('#petsList').replaceChildren(...pets.map(pet => petCard(pet, data.family, partner)));
-  drawHomePet(data.pets.find(pet => pet.who === 'me') || (data.family && data.pets[0]));
-
-  const family = data.family;
-  $('#familyCard').hidden = !family;
-  $('#loveCard').hidden = !!family;
-  if (family) {
-    BibiPet.draw($('#treeMother'), { genes: family.mother.genes, stage: 3 }, { zoom: 0.62 });
-    BibiPet.draw($('#treeFather'), { genes: family.father.genes, stage: 3 }, { zoom: 0.62 });
-    // Grandparents, when the parents were shared pets themselves.
-    const grand = family.grandparents || [];
-    $('#treeGrand').hidden = !grand.some(genes => genes > 0 && BibiPet.valid(genes));
-    document.querySelectorAll('#treeGrand canvas').forEach((canvas, i) => {
-      const genes = grand[i];
-      const known = genes > 0 && BibiPet.valid(genes);
-      canvas.classList.toggle('empty', !known);
-      if (known) BibiPet.draw(canvas, { genes, stage: 3 }, { zoom: 0.3, margin: 4 });
-      else canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
-    });
-    $('#treeMotherName').textContent = family.mother.name || 'Мама';
-    $('#treeFatherName').textContent = family.father.name || 'Папа';
-    const since = new Date(family.started * 1000).toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' });
-    $('#familyMeta').textContent = `Поколение ${family.generation} · свадьба ${since}`;
-    const history = data.history || [];
-    $('#familyHistory').hidden = !history.length;
-    $('#historyList').replaceChildren(...history.map(past => {
-      const item = document.createElement('li');
-      const parents = [past.mother, past.father].map(parent => {
-        const canvas = document.createElement('canvas');
-        canvas.width = 104;
-        canvas.height = 88;
-        BibiPet.draw(canvas, { genes: parent.genes, stage: 3 }, { zoom: 0.3, margin: 2 });
-        return canvas;
-      });
-      const text = document.createElement('span');
-      text.textContent = `${past.mother.name || 'Мама'} и ${past.father.name || 'Папа'}`;
-      const meta = document.createElement('small');
-      meta.textContent = `Поколение ${past.generation}` + (past.name ? ` · малыш ${past.name}` : '');
-      text.append(meta);
-      item.append(parents[0], parents[1], text);
-      return item;
-    }));
-  } else {
-    $('#loveHearts').replaceChildren(...Array.from({ length: data.loveFull }, (_, i) => {
-      const heart = document.createElement('span');
-      heart.textContent = '♥';
-      heart.classList.toggle('on', i < data.love);
-      return heart;
-    }));
-    $('#loveText').textContent = data.love >= data.loveFull
-      ? 'Сердце полное! Взрослые питомцы могут пожениться — нужно кольцо из магазина на брелоке.'
-      : 'Ходите в гости с брелоков: каждый визит добавляет сердечко. Не чаще раза в три часа.';
-  }
-  renderMoods(data.moods);
-  const team = data.team;
-  $('#teamMe').textContent = team.me >= 0 ? team.me : '—';
-  $('#teamPartner').textContent = team.partner >= 0 ? team.partner : '—';
-  $('#teamPartnerLabel').textContent = partner || 'вторая половинка';
-  $('#teamText').textContent = team.bonus ? 'Командный бонус получен: +10 монет на оба брелока!'
-    : 'Если вы оба сыграете в «Ловлю» сегодня, питомцы получат командный бонус.';
-}
-
-function petCard(pet, family, partner) {
-  const card = document.createElement('article');
-  card.className = 'pet-card';
-  const about = BibiPet.describe(pet.genes);
-  const head = document.createElement('div');
-  head.className = 'pet-head';
-  const title = document.createElement('div');
-  const name = document.createElement('h2');
-  name.textContent = pet.name || (about ? about.species : 'Питомец');
-  const whose = document.createElement('small');
-  whose.textContent = family ? 'Общий питомец' : pet.who === 'me' ? 'Твой питомец' :
-    pet.who === 'partner' ? (partner ? `Питомец · ${partner}` : 'Питомец второй половинки') : 'Питомец';
-  title.append(name, whose);
-  head.append(title);
-
-  if (pet.phase === 0 || !about) {
-    const egg = document.createElement('div');
-    egg.className = 'portrait egg';
-    egg.textContent = '🥚';
-    card.append(egg, head);
-    const note = document.createElement('p');
-    note.className = 'muted small';
-    note.textContent = 'Ещё в яйце. Постучи по нему на брелоке!';
-    card.append(note);
-    return card;
-  }
-  const canvas = document.createElement('canvas');
-  canvas.className = 'portrait';
-  canvas.width = canvas.height = 440;
-  canvas.setAttribute('role', 'img');
-  canvas.setAttribute('aria-label', `${about.breed}, ${about.color.toLowerCase()}`);
-  BibiPet.draw(canvas, pet, { zoom: 1.2, margin: 70 });
-  const rarity = document.createElement('span');
-  rarity.className = 'rarity r' + about.rarityLevel;
-  rarity.textContent = about.rarity;
-  head.append(rarity);
-  card.append(canvas, head);
-
-  const facts = document.createElement('dl');
-  facts.className = 'facts';
-  const row = (label, value, color) => {
-    if (!value) return;
-    const dt = document.createElement('dt');
-    dt.textContent = label;
-    const dd = document.createElement('dd');
-    if (color !== undefined) {
-      const swatch = document.createElement('i');
-      swatch.className = 'swatch';
-      swatch.style.background = '#' + color.toString(16).padStart(6, '0');
-      dd.append(swatch);
-    }
-    dd.append(value);
-    facts.append(dt, dd);
-  };
-  const stage = pet.phase === 2 ? 'Улетел на радугу' : pet.stage >= 3 ? BibiPet.formName(pet.form) : BibiPet.stageName(pet.stage);
-  row('Порода', about.breed === about.species ? about.species : `${about.breed} · ${about.species.toLowerCase()}`);
-  row('Окрас', about.color, about.colorRgb);
-  row('Узор', about.marking ? `${about.pattern}, ${about.marking.toLowerCase()}` : about.pattern);
-  row('Глаза', about.eyes);
-  row('Шерсть', about.coat);
-  row('Звание', stage);
-  row('Поколение', String(pet.generation));
-  card.append(facts);
-  return card;
-}
-
-// The home screen shows your own pet once the keychain has reported it.
-function drawHomePet(pet) {
-  const canvas = $('#petCanvas');
-  const alive = pet && pet.phase === 1 && BibiPet.valid(pet.genes);
-  canvas.hidden = !alive;
-  $('#petImage').hidden = !!alive;
-  if (alive) BibiPet.draw(canvas, pet, { zoom: 0.85, margin: 64 });
-}
-
-$('#petWave').addEventListener('click', async () => {
-  const button = $('#petWave');
-  button.disabled = true;
-  try {
-    const result = await request('couple/pets/wave', {});
-    if (result.ok) {
-      pet('love');
-      toast(state.partnerName ? `Питомец · ${state.partnerName} узнает, что ты скучаешь` : 'Отправлено. Питомец помашет лапой');
-    } else {
-      toast(`Чуть позже: через ${Math.ceil(result.wait / 60)} мин.`);
-    }
-  } catch (error) {
-    toast(error.message === 'no_partner' ? 'Сначала нужен брелок второй половинки' : 'Не получилось. Попробуй ещё раз.');
-  } finally {
-    button.disabled = false;
-  }
 });
 
-$('#petGift').addEventListener('click', async () => {
-  const button = $('#petGift');
+$('#missYou').addEventListener('click', async () => {
+  const button = $('#missYou');
   button.disabled = true;
   try {
-    const result = await request('couple/pets/gift', {});
+    const result = await request('couple/wave', {});
     if (result.ok) {
-      pet('happy');
-      toast('Мороженое летит на брелок второй половинки');
+      cheer();
+      toast('«Скучаю» летит на брелок половинки');
     } else {
-      toast('Сегодня угощение уже было. Завтра можно снова');
+      toast(`Только что отправляли. Ещё через ${result.wait} с`);
     }
-  } catch (error) {
-    toast(error.message === 'no_partner' ? 'Сначала нужен брелок второй половинки' : 'Не получилось. Попробуй ещё раз.');
+  } catch (_) {
+    toast('Не получилось. Нужен брелок половинки и связь.');
   } finally {
     button.disabled = false;
   }
 });
 
 // ------------------------------------------------------------------ moods
+
+async function loadMoods() {
+  try {
+    const data = await request('couple/moods');
+    renderMoods(data.moods);
+  } catch (_) {
+    // keep what is shown
+  }
+}
 
 // together.cpp on the keychain: mood_word(), in this order, 1..8.
 const MOODS = [['Радуюсь', '😊'], ['Люблю', '😍'], ['Скучаю', '🥺'], ['Нет сил', '😴'],
@@ -415,10 +243,9 @@ function renderMoods(moods) {
     button.classList.toggle('chosen', moods?.me?.mood === i + 1);
     button.addEventListener('click', async () => {
       try {
-        const result = await request('couple/pets/mood', { mood: i + 1 });
+        const result = await request('couple/mood', { mood: i + 1 });
         toast(result.delivered ? `Половинка узнает: «${word}»` : 'Сохранили. Брелока половинки пока нет');
-        petsKey = '';
-        loadPets();
+        loadMoods();
       } catch (_) {
         toast('Не получилось. Попробуй ещё раз.');
       }
@@ -752,7 +579,7 @@ $('#sinceForm').addEventListener('submit', async event => {
   try {
     const result = await request('couple/together', { action: 'since', date: $('#sinceDate').value });
     toast(`${result.togetherDays} ${daysWord(result.togetherDays)} вместе!`);
-    pet('love');
+    cheer();
     loadTogether();
   } catch (_) {
     toast('Проверь дату: она должна быть не позже сегодняшней');

@@ -74,7 +74,7 @@
       precision mediump float;
       uniform vec3 color;
       uniform bool screen;
-      uniform sampler2D pet;
+      uniform sampler2D picture;
       varying vec3 surfaceNormal;
       varying vec2 uv;
       void main() {
@@ -89,7 +89,7 @@
         if (screen) {
           float border = smoothstep(.405, .49, length(uv - .5));
           float gloss = smoothstep(.12, .95, uv.x - uv.y + .45) * .17;
-          plastic = mix(texture2D(pet, uv).rgb, vec3(.045,.018,.07), border) + vec3(.36,.22,.52) * gloss;
+          plastic = mix(texture2D(picture, uv).rgb, vec3(.045,.018,.07), border) + vec3(.36,.22,.52) * gloss;
         }
         gl_FragColor = vec4(plastic, 1.);
       }`);
@@ -98,7 +98,7 @@
     gl.useProgram(program);
 
     const image = new Image();
-    image.src = 'pet-idle.webp';
+    image.src = 'heroes-home.webp';
     const [mesh] = await Promise.all([
       fetch('bibi-model.bin').then(response => {
         if (!response.ok) throw new Error('Model unavailable');
