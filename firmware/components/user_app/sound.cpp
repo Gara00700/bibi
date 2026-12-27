@@ -20,8 +20,8 @@ namespace {
 constexpr char tag[] = "BIBI_SOUND";
 constexpr int rate = 24000;
 std::atomic_bool playing{false};
-std::atomic_int level{1};
-constexpr int volumes[] = {0, 45, 62, 78};
+std::atomic_int level{3};  // loud by default: the speaker sits inside the case
+constexpr int volumes[] = {0, 50, 70, 92};
 
 // One note: a start and end pitch (a glide), length, loudness 0..100.
 struct Note {
@@ -125,7 +125,7 @@ void play_task(void *argument) {
                         const float env = fminf(1.0f, fminf(n / 120.0f, (total - n) / 240.0f));
                         // A little second harmonic makes small speakers sound warmer.
                         const float wave = sinf(phase) * 0.8f + sinf(2 * phase) * 0.2f;
-                        value = static_cast<int16_t>(60.0f * note.loud * env * wave);
+                        value = static_cast<int16_t>(95.0f * note.loud * env * wave);  // up to ~9500 of 32767
                     }
                     pcm[2 * i] = pcm[2 * i + 1] = value;
                 }
@@ -151,7 +151,7 @@ void play_task(void *argument) {
 void sound_init() {
     nvs_handle_t handle;
     if (nvs_open("bibi_home", NVS_READONLY, &handle) == ESP_OK) {
-        uint8_t saved = 1;
+        uint8_t saved = 3;
         if (nvs_get_u8(handle, "sound", &saved) == ESP_OK && saved <= 3) level = saved;
         nvs_close(handle);
     }
