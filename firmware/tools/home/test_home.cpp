@@ -59,9 +59,9 @@ static void test_deterministic() {
 static void test_stories_and_days() {
     Config cfg;
     World w;
-    int seen[8] = {};
+    int seen[32] = {};
     for (int d = 0; d < 14; ++d) {
-        int per_day[8] = {};
+        int per_day[32] = {};
         int last = -1;
         for (int s = 0; s < 86400; s += 5) {
             life_at(at(day0(d) + s), cfg, w);

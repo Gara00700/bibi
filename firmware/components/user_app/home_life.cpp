@@ -167,7 +167,7 @@ enum Op : uint8_t { GO, DO, FACE, EMOTE, SAY, PROP, SYNC, WAIT, EXPR, HOLD, TOSS
 };
 constexpr uint8_t keep_pose = 255;  // DO: hold the pose the hero already has
 enum PropId : uint8_t { P_PLATES, P_PANCAKE_LEFT, P_PANCAKE_PAN, P_MUG_DESK, P_LAPTOP, P_BLANKET, P_TOILET, P_CURTAIN,
-                        P_BAG, P_BOOK, P_FOAM };
+                        P_BAG, P_BOOK, P_FOAM, P_PIZZA, P_DIM, P_FRIDGE };
 constexpr uint8_t own_bed = 250;     // spot: this role's side of the bed
 constexpr uint8_t mug_of_0 = 250;    // item: role 0's mug
 constexpr uint8_t mug_of_1 = 251;    // item: role 1's mug
@@ -313,6 +313,125 @@ const Step welcome[] = {
 };
 const char *const welcome_lines[] = {""};
 
+
+// 6. The night fridge: role 0 sneaks to the fridge, the light catches them,
+// role 1 comes too and they share a sandwich, then back to bed.
+const Step night_fridge[] = {
+    S_EXPR(0, open, flat), S_GO(0, k_fridge), S_FACE(0, left), S_PROP(0, P_FRIDGE, 1), S_EXPR(0, wide, o),
+    S_EMO(0, bang, 900), S_DO(0, reach, 0, 1400), S_HOLD(0, toast), S_FACE(0, right), S_EXPR(0, happy, smile),
+    S_DO(0, hold, 0, 900),
+    S_WAIT(1, 2600), S_EMO(1, question, 1200), S_GO(1, k_table), S_FACE(1, left), S_EXPR(1, sad, pout),
+    S_SYNC,
+    S_SAY(1, 0, 1600), S_DO(1, hips, 0, 1600), S_DO(0, hold, 0, 1600),
+    S_SYNC,
+    S_EXPR(0, happy, smile), S_DO(0, hand_out, 0, 1100), S_HOLD(0, none), S_PROP(0, P_FRIDGE, 0),
+    S_HOLD(1, toast), S_EXPR(1, happy, open), S_DO(1, hold, 30, 2200), S_EMO(1, heart, 1500),
+    S_DO(0, stand, 0, 1100), S_EMO(0, hearts, 1500), S_DO(0, stand, 0, 1100),
+    S_SYNC,
+    S_HOLD(1, none), S_BED(0), S_BED(1),
+};
+const char *const night_fridge_lines[] = {"Поделишься?"};
+
+// 7. The last slice: both reach for it, turn away in a huff, then share it.
+const Step last_slice[] = {
+    S_PROP(0, P_PIZZA, 1), S_GO(0, k_chair_l), S_GO(1, k_chair_r),
+    S_SYNC,
+    S_DO(0, sit_eat, 30, 2400), S_DO(1, sit_eat, 34, 2400),
+    S_SYNC,
+    S_EXPR(0, wide, o), S_EXPR(1, wide, o), S_EMO(0, bang, 900), S_EMO(1, bang, 900), S_DO(0, sit_side, 0, 1000),
+    S_DO(1, sit_side, 0, 1000),
+    S_SYNC,
+    S_EXPR(0, sad, pout), S_EXPR(1, sad, pout), S_FACE(0, left), S_FACE(1, right), S_DO(0, sit_side, 0, 2000),
+    S_DO(1, sit_side, 0, 2000),
+    S_SYNC,
+    S_FACE(0, right), S_EXPR(0, happy, smile), S_SAY(0, 0, 1800), S_PROP(0, P_PIZZA, 2), S_DO(0, sit_side, 0, 1800),
+    S_FACE(1, left), S_EXPR(1, happy, smile), S_DO(1, sit_side, 0, 1800),
+    S_SYNC,
+    S_DO(0, sit_eat, 30, 3000), S_DO(1, sit_eat, 34, 3000), S_EMO(1, hearts, 1800), S_PROP(1, P_PIZZA, 0),
+};
+const char *const last_slice_lines[] = {"Пополам?"};
+
+// 8. Washing up together: role 0 washes, role 1 blows foam, foam moustaches.
+const Step foam_story[] = {
+    S_GO(0, k_sink), S_FACE(0, back), S_PROP(0, P_FOAM, 1), S_DO(0, type, 20, 3600),
+    S_WAIT(1, 1200), S_GO(1, k_counter), S_FACE(1, left), S_EXPR(1, wink, tongue), S_DO(1, reach, 0, 700),
+    S_SYNC,
+    S_FACE(0, front), S_HAT(0, 2), S_EXPR(0, wide, o), S_EMO(0, bang, 900), S_DO(0, stand, 0, 1000),
+    S_DO(1, stand, 0, 1000),
+    S_SYNC,
+    S_EXPR(0, wink, grin), S_DO(0, reach, 0, 700), S_HAT(1, 2), S_EXPR(1, wide, o), S_DO(1, stand, 0, 700),
+    S_SYNC,
+    S_EXPR(0, happy, open), S_EXPR(1, happy, open), S_SAY(1, 0, 1800), S_DO(0, cheer, 24, 2200), S_DO(1, cheer, 26, 2200),
+    S_EMO(0, note, 2200),
+    S_SYNC,
+    S_HAT(0, 0), S_HAT(1, 0), S_EXPR(0, open, smile), S_EXPR(1, open, smile), S_PROP(0, P_FOAM, 0),
+    S_PROP(0, P_PLATES, 0), S_PROP(0, P_PANCAKE_LEFT, 0), S_DO(0, stand, 0, 600), S_DO(1, stand, 0, 600),
+};
+const char *const foam_lines[] = {"Усы тебе идут!"};
+
+// 9. A film: popcorn, the sofa, one falls asleep, the other turns the lamp down.
+const Step movie[] = {
+    S_GO(0, k_stove), S_FACE(0, right), S_EMO(0, steam, 2000), S_DO(0, reach, 25, 2200), S_HOLD(0, plate),
+    S_GO(0, h_sofa_l),
+    S_GO(1, h_sofa_r), S_PROP(1, P_LAPTOP, 1), S_DO(1, sit, 0, 1200),
+    S_SYNC,
+    S_HOLD(0, none), S_DO(0, sit, 0, 2600), S_DO(1, sit, 0, 2600), S_EXPR(0, side_right, smile),
+    S_SYNC,
+    S_EXPR(1, closed, flat), S_DO(1, sit_lean, 0, 2000), S_EMO(1, zzz, 3000), S_DO(0, sit_lean, 0, 2000),
+    S_SYNC,
+    S_EXPR(0, happy, smile), S_SAY(0, 0, 1600), S_PROP(0, P_DIM, 1), S_DO(0, sit_lean, 0, 3000),
+    S_EMO(0, heart, 1500), S_DO(1, sit_lean, 0, 3000),
+};
+const char *const movie_lines[] = {"Спи, досмотрю за двоих"};
+
+// 10. Toothbrushes: they mimic each other in the mirror and laugh.
+const Step brushes[] = {
+    S_GO(0, b_sink), S_GO(1, b_sink_r),
+    S_SYNC,
+    S_FACE(0, back), S_FACE(1, back), S_HOLD(0, brush), S_HOLD(1, brush), S_DO(0, brush, 16, 2200),
+    S_DO(1, brush, 18, 2200),
+    S_SYNC,
+    S_FACE(0, right), S_EXPR(0, wink, tongue), S_DO(0, shrug, 0, 900), S_FACE(1, left), S_DO(1, brush, 0, 900),
+    S_SYNC,
+    S_EXPR(1, wink, tongue), S_DO(1, shrug, 0, 900), S_DO(0, stand, 0, 900),
+    S_SYNC,
+    S_EXPR(0, happy, open), S_EXPR(1, happy, open), S_SAY(0, 0, 1600), S_DO(0, cheer, 24, 1800),
+    S_DO(1, cheer, 26, 1800), S_EMO(1, note, 1800),
+    S_SYNC,
+    S_HOLD(0, none), S_HOLD(1, none), S_EXPR(0, open, smile), S_EXPR(1, open, smile), S_DO(0, stand, 0, 500),
+    S_DO(1, stand, 0, 500),
+};
+const char *const brushes_lines[] = {"Ты дразнишься!"};
+
+// 11. Singing in the shower: notes fly over the curtain, the other sings along
+// with a hairbrush, a bow at the end.
+const Step shower_song[] = {
+    S_GO(0, b_shower), S_PROP(0, P_CURTAIN, 1), S_SHOW(0, 0), S_EMO(0, note, 9000), S_WAIT(0, 4000),
+    S_WAIT(1, 1600), S_GO(1, b_mid), S_FACE(1, front), S_EXPR(1, wide, o), S_EMO(1, question, 1000), S_DO(1, stand, 0, 1000),
+    S_HOLD(1, brush), S_EXPR(1, happy, open), S_DO(1, dance, 20, 3000), S_EMO(1, note, 3000),
+    S_SYNC,
+    S_PROP(0, P_CURTAIN, 0), S_SHOW(0, 1), S_FACE(0, front), S_EXPR(0, happy, grin), S_SAY(0, 0, 1600),
+    S_DO(0, cheer, 0, 1600),
+    S_EXPR(1, happy, open), S_DO(1, cheer, 26, 1600),
+    S_SYNC,
+    S_HOLD(1, none), S_DO(0, stand, 0, 500), S_DO(1, stand, 0, 500),
+};
+const char *const shower_lines[] = {"Браво! Бис!"};
+
+// 12. The weekend walk: out of the door, back for the keys, out again.
+const Step forgot_keys[] = {
+    S_GO(0, h_front), S_GO(1, h_rug_r),
+    S_SYNC,
+    S_GO(0, out), S_GO(1, out),
+    S_WAIT(0, 1500),
+    S_SYNC,
+    S_GO(0, h_front), S_EXPR(0, wide, o), S_EMO(0, bang, 900), S_GO(0, h_desk_side), S_DO(0, reach, 0, 900),
+    S_HOLD(0, key), S_EXPR(0, happy, smile), S_SAY(0, 0, 1600), S_DO(0, hold, 0, 1600),
+    S_SYNC,
+    S_HOLD(0, none), S_GO(0, out),
+};
+const char *const keys_lines[] = {"Ключи забыли!"};
+
 struct Story {
     Room room;
     const char *name;
@@ -329,6 +448,13 @@ const Story stories[] = {
     STORY(bath, "busy_bath", busy_bath, busy_bath_lines, "заперлись в ванной", "ждёт очередь"),
     STORY(hall, "blanket", blanket, blanket_lines, "тянет одеяло", "не отдаёт одеяло"),
     STORY(hall, "welcome", welcome, welcome_lines, "вернулись домой", "встречает"),
+    STORY(kitchen, "night_fridge", night_fridge, night_fridge_lines, "крадётся к холодильнику", "застукала"),
+    STORY(kitchen, "last_slice", last_slice, last_slice_lines, "делит пиццу", "делит пиццу"),
+    STORY(kitchen, "foam", foam_story, foam_lines, "моет посуду", "пускает пену"),
+    STORY(hall, "movie", movie, movie_lines, "смотрит кино", "уснул на плече"),
+    STORY(bath, "brushes", brushes, brushes_lines, "чистит зубы", "дразнится в зеркале"),
+    STORY(bath, "shower_song", shower_song, shower_lines, "поёт в душе", "подпевает"),
+    STORY(hall, "forgot_keys", forgot_keys, keys_lines, "забыл ключи", "ждёт у двери"),
 };
 
 // --------------------------------------------------------------------------
@@ -414,7 +540,8 @@ const CommandInfo commands[command_count] = {
 };
 const char *const laugh_lines[] = {"Ха-ха!", "Ну ты даёшь", "Хи-хи"};
 
-enum StoryId { st_breakfast, st_work_tea, st_busy_bath, st_blanket, st_welcome, st_count };
+enum StoryId { st_breakfast, st_work_tea, st_busy_bath, st_blanket, st_welcome, st_night_fridge, st_last_slice,
+               st_foam, st_movie, st_brushes, st_shower_song, st_forgot_keys, st_count };
 
 // --------------------------------------------------------------------------
 // Activities: long stretches with small moves chosen per 6 seconds.
@@ -437,7 +564,7 @@ Spot act_spot(Act act, int who, int partner_act) {
         case a_away: return Spot::out;
         case a_tea: return Spot::k_window;
         case a_tidy: return Spot::k_sink;
-        case a_phone: return Spot::h_bed_edge;
+        case a_phone: return partner_act == a_phone && who == 1 ? Spot::h_sofa_r : Spot::h_bed_edge;
         case a_cook: return Spot::k_stove;
         case a_sofa: return who == 0 ? Spot::h_sofa_l : Spot::h_sofa_r;
         case a_brush: return who == 0 ? Spot::b_sink : Spot::b_sink_r;
@@ -509,7 +636,12 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
     const bool swap_morning = pl.rnd(2);
     const int day_end = 24 * 3600;
 
-    // Night and morning.
+    // Night and morning. Some nights someone sneaks to the fridge.
+    if (pl.rnd(4) == 0) {
+        const int at = (90 + static_cast<int>(pl.rnd(90))) * 60;
+        pl.add(0, at, -1, false, a_sleep, a_sleep);
+        pl.add(at, at + 1200, st_night_fridge, pl.rnd(2), a_sleep, a_sleep);
+    }
     if (blanket_day) {
         pl.add(0, wake - 120, -1, false, a_sleep, a_sleep);
         pl.add(wake - 120, wake + 600, st_blanket, swap_morning, a_sleep, a_sleep);
@@ -537,6 +669,9 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
     const bool bath_morning = pl.rnd(2);
     if (bath_morning) {
         pl.add(t, t + 900, st_busy_bath, pl.rnd(2), a_dress, a_shower);
+        t += 900;
+    } else if (pl.rnd(2)) {
+        pl.add(t, t + 900, st_shower_song, pl.rnd(2), a_shower, a_dress);
         t += 900;
     } else {
         pl.add(t, t + 900, -1, false, a_shower, a_dress);
@@ -605,7 +740,7 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
             int stop = next > evening ? evening : next;
             if (walk && cursor <= walk_at && stop > walk_at) {
                 pl.add(cursor, walk_at, -1, false, a_sofa, a_sofa);
-                pl.add(walk_at, walk_at + 5400, -1, false, a_away, a_away);
+                pl.add(walk_at, walk_at + 5400, st_forgot_keys, pl.rnd(2), a_away, a_away);
                 const int back = walk_at + 5400;
                 pl.add(back, back + 900, -1, false, a_tea, a_cook);
                 cursor = back + 900;
@@ -630,11 +765,25 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
     const bool cook_igor = pl.rnd(2);
     pl.add(t, t + 2700, -1, false, cook_igor ? a_read : a_cook, cook_igor ? a_cook : a_read);
     t += 2700;
-    pl.add(t, bed - 2400, -1, false, a_sofa, a_sofa);
+    // Dinner: sometimes a fight for the last slice, sometimes foam at the sink.
+    const int dinner = static_cast<int>(pl.rnd(3));
+    if (dinner == 0) {
+        pl.add(t, t + 1500, st_last_slice, pl.rnd(2), a_tidy, a_sofa);
+        t += 1500;
+    } else if (dinner == 1) {
+        pl.add(t, t + 1200, st_foam, pl.rnd(2), a_sofa, a_sofa);
+        t += 1200;
+    }
+    // The sofa together; some evenings a film.
+    if (pl.rnd(2)) {
+        pl.add(t, bed - 2400, st_movie, pl.rnd(2), a_sofa, a_sofa);
+    } else {
+        pl.add(t, bed - 2400, -1, false, a_sofa, a_sofa);
+    }
     if (!p.used_stories[st_busy_bath]) {
         pl.add(bed - 2400, bed - 1200, st_busy_bath, pl.rnd(2), a_brush, a_phone);
     } else {
-        pl.add(bed - 2400, bed - 1200, -1, false, a_brush, a_phone);
+        pl.add(bed - 2400, bed - 1200, st_brushes, pl.rnd(2), a_phone, a_phone);
     }
     pl.add(bed - 1200, bed, -1, false, a_phone, a_brush);
     pl.add(bed, day_end, -1, false, a_sleep, a_sleep);
@@ -661,12 +810,12 @@ struct Sim {
     bool visible = true;
     Emote emote = Emote::none;
     uint32_t emote_at = 0, emote_ms = 0;
-    bool hat = false;
+    uint8_t hat = 0;
     bool done = false;     // state at t captured
     ActorDraw at_t;
     Pos pos_t{hall, 0, 0};
     bool visible_t = true;
-    bool hat_t = false;
+    uint8_t hat_t = 0;
     uint8_t last_op = DO;
     uint32_t pose_started = 0;
     uint16_t frame10 = 0;
@@ -715,6 +864,9 @@ void set_prop(Props &p, uint8_t id, uint8_t v, int sofa_role) {
         case P_BAG: p.bag_kitchen = v; break;
         case P_BOOK: p.book_sofa = v; break;
         case P_FOAM: p.foam = v; break;
+        case P_PIZZA: p.pizza = v; break;
+        case P_DIM: p.dim = v; break;
+        case P_FRIDGE: p.fridge_open = v; break;
     }
 }
 
@@ -1221,6 +1373,11 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
             pr.laptop_on = sp.laptop_on;
             if (s.story == st_blanket) pr.blanket = sp.blanket;
             pr.toilet_closed = sp.toilet_closed;
+            pr.curtain_closed = pr.curtain_closed || sp.curtain_closed;
+            pr.foam = pr.foam || sp.foam;
+            pr.pizza = sp.pizza;
+            pr.dim = sp.dim;
+            pr.fridge_open = sp.fridge_open;
             pr.bag_kitchen = pr.bag_kitchen || sp.bag_kitchen;
             pr.front_open = sp.front_open;
             pr.flying = sp.flying;
@@ -1241,7 +1398,7 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
                     h.emote = sim.emote;
                     h.emote_age = into_ms - sim.emote_at;
                 }
-                h.draw.hat = sim.hat_t ? 1 : 0;
+                h.draw.hat = sim.hat_t;
             }
         } else {
             // After the story: walk from where it ended to the activity.
@@ -1344,6 +1501,8 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
             if (w.hero[who].room == r && !asleep) someone = true;
         }
         l.lamp = someone && day < 800 ? 1000 : 0;
+        if (r == hall && w.props.dim && l.lamp) l.lamp = 300;
+        if (r == kitchen && w.props.fridge_open) l.lamp = l.lamp > 550 ? l.lamp : 550;
         // The blanket fight wakes them: a dim lamp so it can be seen.
         if (in_story && s.story == st_blanket && r == hall && day < 800) l.lamp = 450;
         if (r == hall && day < 800 && (!asleep0 || !asleep1) &&
@@ -1392,10 +1551,17 @@ int life_plan_text(const Clock &clock, const Config &config, char *out, int capa
 namespace home {
 namespace {
 
+// The day's lines from the server, 3 per command and hero.
+char learned[command_count][2][3][64];
+uint8_t learned_count[command_count][2];
+
 const char *command_line(const Interrupt &cmd) {
     if (cmd.line && cmd.line[0]) return cmd.line;
-    const uint32_t pick = static_cast<uint32_t>(cmd.start) % 3;
-    return commands[cmd.command].lines[cmd.actor][pick];
+    const uint32_t pick = static_cast<uint32_t>(cmd.start);
+    const int n = learned_count[cmd.command][cmd.actor];
+    // Mostly the fresh lines, now and then one of our own.
+    if (n && pick % 4 != 0) return learned[cmd.command][cmd.actor][pick % n];
+    return commands[cmd.command].lines[cmd.actor][pick % 3];
 }
 
 bool in_sight(const Hero &h) { return h.room != outside && h.visible; }
@@ -1491,6 +1657,16 @@ void apply_command(const Clock &clock, const Config &config, const Interrupt &cm
 }
 
 }  // namespace
+
+void command_learn_line(int command, int hero, const char *line) {
+    if (command < 0 || command >= command_count || hero < 0 || hero > 1 || !line || !line[0]) return;
+    uint8_t &n = learned_count[command][hero];
+    if (n >= 3) return;
+    std::snprintf(learned[command][hero][n], sizeof(learned[command][hero][n]), "%s", line);
+    ++n;
+}
+
+void command_forget_lines() { std::memset(learned_count, 0, sizeof(learned_count)); }
 
 const char *command_title(int command) {
     return command >= 0 && command < command_count ? commands[command].title : "";

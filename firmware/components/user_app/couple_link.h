@@ -49,3 +49,6 @@ void bibi_hand_partner(bool holding);
 // The partner's taps: gaps in ms before each tap (the first is 0).
 void bibi_hand_taps(const uint16_t *gaps, int count);
 void bibi_drawing_sent(bool ok);
+// The day's lines for the heroes arrived (reset first, then one call a line).
+void bibi_hero_lines_reset();
+void bibi_hero_line(int command, int hero, const char *line);

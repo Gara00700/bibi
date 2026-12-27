@@ -56,7 +56,7 @@ struct ActorDraw {
     int braid_lag = 0;  // Sofa's braid trails behind fast moves
     int lift = 0;       // jump or bob, pixels up
     bool shadow = true;
-    uint8_t hat = 0;    // 1: a pancake on the head
+    uint8_t hat = 0;    // 1: a pancake on the head, 2: a foam moustache
 };
 
 // Draws a hero. `t` is milliseconds for idle breathing and blinking.

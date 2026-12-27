@@ -401,6 +401,21 @@ class PetTests(CoupleTests):
         self.assertEqual(hero_lines.clean("a" * 80)[-1], "…")
         self.assertIsNone(hero_lines.ask(0, 0, 12, ask_api=lambda body: {}))   # a broken reply
 
+    def test_a_day_pack_of_hero_lines(self):
+        import hero_lines
+        with patch.dict(os.environ, {"DEEPSEEK_API_KEY": ""}):
+            self.assertEqual(self.call("GET", f"/api/devices/{CODE_A}/pet/lines", device=KEY_A)[1], b"NONE\n")
+        content = json.dumps({"0-1": ["Чмок!", "Люблю 😘", "x" * 90], "3-0": ["Порядок!"]})
+        fake = lambda body: {"choices": [{"message": {"content": content}}]}
+        with app.ACCOUNTS.connect() as db:
+            reply = link.lines(db, 1, "2099-02-02", ask_api=fake)
+            again = link.lines(db, 1, "2099-02-02", ask_api=lambda body: 1 / 0)   # cached for the day
+        self.assertEqual(reply, again)
+        parsed = [line.split() for line in reply.splitlines()]
+        self.assertEqual([(p[1], p[2]) for p in parsed], [("0", "1"), ("0", "1"), ("0", "1"), ("3", "0")])
+        self.assertEqual(bytes.fromhex(parsed[1][3]).decode(), "Люблю")
+        self.assertIn("Софа", hero_lines.persona())
+
     def test_moods_travel_to_the_partner(self):
         self.assertEqual(self.pet(CODE_A, KEY_A, "mood/3"), "OK\n")
         self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["mood", "3"])

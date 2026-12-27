@@ -408,7 +408,8 @@ void draw_actor(Frame &f, const ActorDraw &a, uint32_t t) {
 
     if (a.shadow && !seated) f.shadow(a.x, a.y, 7);
     auto hat = [&] {
-        if (a.hat) f.blit(HS_PANCAKE_HEAD, x - 3, head_y - 1);
+        if (a.hat == 1) f.blit(HS_PANCAKE_HEAD, x - 3, head_y - 1);
+        if (a.hat == 2 && a.face != Face::back) f.blit(HS_FOAM, (a.face == Face::right ? x + 3 : a.face == Face::left ? x - 7 : x - 2), head_y + 13);
     };
 
     Placer p{f, x, 0, flip};

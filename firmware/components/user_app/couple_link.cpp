@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "lvgl.h"
@@ -25,6 +26,46 @@ uint32_t seen_event;
 
 // Sync task only.
 char reply[160];
+EXT_RAM_BSS_ATTR char lines_page[4096];  // PSRAM: read once in hours
+TickType_t lines_at;
+bool lines_once;
+
+// GET pet/lines four times a day: fresh lines for the commands, also offline.
+void fetch_lines() {
+    if (lines_once && xTaskGetTickCount() - lines_at < pdMS_TO_TICKS(6 * 3600 * 1000)) return;
+    size_t received = 0;
+    if (!bibi_device_call("pet/lines", false, lines_page, sizeof(lines_page) - 1, received)) return;
+    lines_page[received] = 0;
+    lines_once = true;
+    lines_at = xTaskGetTickCount();
+    if (std::strncmp(lines_page, "LINE ", 5) != 0) return;
+    if (!lvgl_lock(1000)) return;
+    bibi_hero_lines_reset();
+    for (char *line = lines_page; *line;) {
+        char *end = std::strchr(line, '\n');
+        if (end) *end = 0;
+        int command = -1, hero = -1;
+        char hex[160] = "";
+        if (std::sscanf(line, "LINE %d %d %159s", &command, &hero, hex) == 3) {
+            char text[80];
+            size_t n = 0;
+            bool ok = true;
+            for (const char *c = hex; c[0] && c[1] && n + 1 < sizeof(text); c += 2) {
+                auto v = [](char d) { return d >= '0' && d <= '9' ? d - '0' : d >= 'a' && d <= 'f' ? d - 'a' + 10 : -1; };
+                if (v(c[0]) < 0 || v(c[1]) < 0) {
+                    ok = false;
+                    break;
+                }
+                text[n++] = static_cast<char>(v(c[0]) << 4 | v(c[1]));
+            }
+            text[n] = 0;
+            if (ok) bibi_hero_line(command, hero, text);
+        }
+        if (!end) break;
+        line = end + 1;
+    }
+    lvgl_unlock();
+}
 
 bool call(const char *path, bool post, char *out, size_t capacity) {
     size_t received = 0;
@@ -99,6 +140,7 @@ void couple_link_run(const CoupleStatus &status) {
 
     char path[64];
     upload_drawing();
+    fetch_lines();
     if (near_tokens_due()) near_set_tokens(call("pet/near", false, reply, sizeof(reply)) ? reply : nullptr);
     if (ack) {
         std::snprintf(path, sizeof(path), "pet/seen/%" PRIu32, ack);

@@ -43,6 +43,9 @@ struct Props {
     bool front_open = false;
     bool book_sofa = false;    // left on the sofa
     bool foam = false;
+    uint8_t pizza = 0;         // on the table: 1 the last slice, 2 cut in halves
+    bool dim = false;          // the lamp turned down for a film
+    bool fridge_open = false;  // the night fridge glows
     // A thrown item in flight (the pancake).
     bool flying = false;
     int fly_x = 0, fly_y = 0;
@@ -106,6 +109,10 @@ struct Interrupt {
 };
 constexpr int command_count = static_cast<int>(Command::count);
 const char *command_title(int command);           // «Поцеловать»
+// Fresh lines from the server's day pack (GET pet/lines), used when the
+// command gets no line of its own; forget clears them before a new pack.
+void command_learn_line(int command, int hero, const char *line);
+void command_forget_lines();
 // «Игорь поцеловал Софу», for the partner's keychain.
 void command_notice(int command, int actor, char *out, int capacity);
 // Whether the command can play now (both at home and in sight when it needs the other).

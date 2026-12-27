@@ -89,6 +89,7 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
             if (p.pancake_in_pan) f.blit(HS_PANCAKE, 114, 51);
         }
         if (p.bag_kitchen) f.blit(HS_BAG, 124, 52);
+        if (p.fridge_open) f.rect(16, 54, 37, 87, HC_BULB);  // the open fridge glows
         if (p.foam) {
             f.blit(HS_FOAM_S, 70, 56);
             f.blit(HS_FOAM_S, 80, 55);
@@ -155,6 +156,11 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
             if (p.plates >= 1) f.blit(HS_PLATE, 54, 101);
             if (p.plates >= 2) f.blit(HS_PLATE, 93, 101);
             if (p.pancake_left) f.blit(HS_TOAST_HALF, 57, 99);
+            if (p.pizza == 1) f.blit(HS_PIZZA, 74, 99);
+            if (p.pizza == 2) {
+                f.blit(HS_TOAST_HALF, 66, 100);
+                f.blit(HS_TOAST_HALF, 86, 100);
+            }
         }
     }
 

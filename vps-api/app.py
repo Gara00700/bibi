@@ -330,6 +330,9 @@ class Handler(BaseHTTPRequestHandler):
         if action == "album":
             with ALBUM_LOCK:
                 self.device_album(code, couple_id, holder)
+        elif action == "pet/lines":
+            with ACCOUNTS.connect() as db:
+                self.text(link.lines(db, couple_id, today()))
         elif action == "pet/near":
             with ACCOUNTS.connect() as db:
                 self.text(link.near(db, couple_id, code, today()))

@@ -246,3 +246,12 @@ def command(db, couple_id, code, value, hour, day, ask_api=None):
     if hero_lines._allowed_today(db, couple_id, day):
         line = hero_lines.ask(value // 2, value % 2, hour, ask_api)
     return f"CMD {line.encode().hex() if line else '-'}\n"
+
+
+def lines(db, couple_id, day, ask_api=None):
+    """GET pet/lines: the day's lines for the heroes, LINE <command> <hero>
+    <hex of UTF-8> each, or NONE."""
+    pack = hero_lines.day_pack(db, couple_id, day, ask_api)
+    if not pack:
+        return "NONE\n"
+    return "".join(f"LINE {command} {hero} {line.encode().hex()}\n" for command, hero, line in pack)

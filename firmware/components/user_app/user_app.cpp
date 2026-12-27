@@ -699,6 +699,9 @@ void bibi_couple_event(const CoupleStatus &status) {
     couple_link_seen(status.event);
 }
 
+void bibi_hero_lines_reset() { home::command_forget_lines(); }
+void bibi_hero_line(int command, int hero, const char *line) { home::command_learn_line(command, hero, line); }
+
 void bibi_couple_reply(CoupleRequest request, const char *reply) {
     if (request == CoupleRequest::wave) {
         if (!reply) say("Не получилось. Нет связи");
