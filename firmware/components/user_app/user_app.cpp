@@ -238,6 +238,7 @@ static char shown_pairing_code[9];
 static bool pairing_open;
 // D24168 permits local use only. Network features still require real activation.
 static bool local_home;
+static bool guided_setup;
 static bool activation_required() {
     return photo_pairing_locked() && (!local_home || photo_pairing_reset_pending());
 }
@@ -859,24 +860,33 @@ static void refresh_wifi_setup() {
     wifi_qr_is_url = address_qr;
     wifi_qr_visible = show_qr;
     lv_obj_set_hidden(wifi_setup_qr_card, !show_qr);
-    ui::set_steps(ui::wifi_steps, photo_pairing_locked() ? 1 : 0, photo_pairing_locked() ? 2 : 0);
-    lv_label_set_text(wifi_setup_title, "Wi-Fi");
+    const bool saved = state == BibiWifiSetup::connected;
+    const bool choosing = joined || state == BibiWifiSetup::connecting || saved;
+    ui::set_steps(ui::wifi_steps, choosing ? 2 : 1, photo_pairing_locked() ? 3 : 2);
+    lv_label_set_text(wifi_setup_title, choosing ? "Игорь" : "Софа");
     lv_label_set_text(wifi_setup_instruction,
-        state == BibiWifiSetup::starting ? "Запускаем сеть Биби…" :
-        state == BibiWifiSetup::connecting ? "Подключаемся к сети…" :
-        state == BibiWifiSetup::connected ? "Сеть сохранена!" :
-        state == BibiWifiSetup::bad_network ? "Проверь пароль Wi-Fi" :
-        state == BibiWifiSetup::save_failed ? "Не удалось сохранить" :
-        joined ? "Открой страницу по QR" : "Подключи телефон по QR");
-    lv_label_set_text(wifi_setup_label, !show_qr ? "" : joined ? "http://192.168.4.1/" : "BIBI-Setup");
-    char password_line[32];
+        state == BibiWifiSetup::starting ? "Сейчас покажу код!" :
+        state == BibiWifiSetup::connecting ? "Проверяю сеть…" :
+        saved ? "Ура! Wi-Fi подключён!" :
+        state == BibiWifiSetup::bad_network ? "Проверь сеть и пароль" :
+        state == BibiWifiSetup::save_failed ? "Попробуем ещё раз?" :
+        joined ? "Выбери Wi-Fi на телефоне" : "Наведи камеру на код");
+    lv_label_set_text(wifi_setup_label, show_qr ? (joined ? "192.168.4.1" : "BIBI-Setup") :
+                      saved ? "Готово!" : "");
+    char password_line[40];
     std::snprintf(password_line, sizeof(password_line), "Пароль %s", wifi_setup_password);
-    lv_label_set_text(wifi_setup_hint, !show_qr ? "Статус будет на экране" :
-                      joined ? "Или введи адрес в браузере" : password_line);
+    lv_label_set_text(wifi_setup_hint, show_qr ? (joined ? "Нет окна? Сканируй этот QR" : password_line) :
+                      saved ? "Верни интернет на телефоне" : "Оставь телефон рядом");
+    ESP_LOGI("BIBI_SETUP", "Wi-Fi stage=%d QR=%s", int(state), !show_qr ? "off" : joined ? "portal" : "network");
 }
 
 static void open_wifi_setup() {
     wifi_startup_wait = false;
+    guided_setup = photo_pairing_locked();
+    if (pairing_open) {
+        pairing_open = false;
+        lv_obj_set_hidden(pairing_panel, true);
+    }
     bibi_wifi_begin_setup(wifi_setup_password);
     settings_open = false;
     wifi_setup_open = true;
@@ -885,7 +895,7 @@ static void open_wifi_setup() {
     lv_obj_set_hidden(wifi_setup_panel, false);
     lv_obj_move_foreground(wifi_setup_panel);
     lv_label_set_text(wifi_setup_footer, activation_required() || (!local_home && !bibi_wifi_has_profiles()) ?
-                      "Биби продолжит сам" : "PWR — отмена");
+                      "Подключись к сети" : "PWR — позже");
     refresh_wifi_setup();
     set_brightness(255);
 }
@@ -976,13 +986,19 @@ static void settings_tick(lv_timer_t *) {
         }
         if (state == BibiWifiSetup::connected && !bibi_wifi_setup_active()) {
             close_wifi_setup();
-            if (activation_required()) show_activation_screen();
+            if (photo_pairing_locked() && (guided_setup || activation_required())) show_activation_screen();
         } else if (toggle && !activation_required() && (local_home || bibi_wifi_has_profiles())) {
             close_wifi_setup();
         }
         return;
     }
     if (wifi_startup_wait) {
+        if (toggle && local_home && !activation_required()) {
+            wifi_startup_wait = false;
+            lv_obj_set_hidden(wifi_setup_panel, true);
+            start_awake_cycle(now);
+            return;
+        }
         if (bibi_wifi_ready()) {
             wifi_startup_wait = false;
             lv_obj_set_hidden(wifi_setup_panel, true);
@@ -997,14 +1013,16 @@ static void settings_tick(lv_timer_t *) {
         if (toggle) close_reset_screen();
         return;
     }
-    if (activation_required()) {
-        if (toggle) {
+    if (activation_required() || (pairing_open && photo_pairing_locked())) {
+        if (toggle && !activation_required()) {
+            close_pairing_screen();
+        } else if (toggle) {
             open_wifi_setup();
         } else if (pairing_open && !shown_pairing_code[0] && !pairing_wait_notified &&
                    now - pairing_wait_started >= 16000) {
             pairing_wait_notified = true;
             lv_label_set_text(pairing_instruction, bibi_wifi_ready() ?
-                              "Сервер молчит. Пробуем ещё…" : "Подключаемся к Wi-Fi…");
+                              "Жду ответ сервера…" : "Проверь Wi-Fi");
         }
         return;
     }
@@ -1129,10 +1147,10 @@ static void show_activation_screen() {
     pairing_open = true;
     pairing_wait_started = lv_tick_get();
     pairing_wait_notified = false;
-    ui::set_steps(ui::pairing_steps, 2, 2);
-    lv_label_set_text(pairing_title, "Привязка");
+    ui::set_steps(ui::pairing_steps, 3, 3);
+    lv_label_set_text(pairing_title, "Софа");
     lv_label_set_text(pairing_instruction, photo_pairing_reset_pending() ?
-                      "Отвязываем Биби…" : "Подключаемся к серверу…");
+                      "Отвязываем Биби…" : "Получаю код для тебя…");
     lv_obj_set_hidden(pairing_qr_card, true);
     lv_label_set_text(pairing_code_label, "");
     lv_label_set_text(pairing_hint, activation_required() ? "PWR — настроить Wi-Fi" : "PWR — назад");
@@ -1164,6 +1182,14 @@ void ui::action(ui::Action id) {
         case ui::Action::speaker_test:
             if (!speaker_level()) lv_label_set_text(ui::volume_value, "Звук выключен");
             else speaker_play(Cue::test);
+            break;
+        case ui::Action::introduction:
+            settings_open = false;
+            lv_obj_set_hidden(settings_panel, true);
+            wake_now(last_activity);
+            set_brightness(255);
+            home_view_set_visible(true);
+            home_view_start_prologue(true, 0);
             break;
         case ui::Action::wifi_setup:
             open_wifi_setup();
@@ -1424,9 +1450,9 @@ bool bibi_pairing_code_changed(const char *code) {
     std::snprintf(url, sizeof(url), "%s#pair=%s", BIBI_WEB_URL, code);
     lv_qrcode_set_data(pairing_qr, url);
     lv_obj_set_hidden(pairing_qr_card, false);
-    lv_label_set_text(pairing_instruction, "Наведи камеру на QR");
+    lv_label_set_text(pairing_instruction, "Сканируй и войди на сайт");
     lv_label_set_text_fmt(pairing_code_label, "%.4s-%.4s", code, code + 4);
-    lv_label_set_text(pairing_hint, "Или введи код на сайте");
+    lv_label_set_text(pairing_hint, "Привяжи Биби к аккаунту");
     ESP_LOGI("BIBI_PAIR", "QR and activation code shown");
     return true;
 }
@@ -1434,6 +1460,7 @@ bool bibi_pairing_code_changed(const char *code) {
 bool bibi_pairing_confirmed(void) {
     if (home_view_prologue_active()) return false;
     if (wifi_startup_wait || wifi_setup_open) return false;
+    if (local_home && !pairing_open && (manual_sleep || covered())) return false;
     close_wifi_setup();
     pairing_unlocking = true;
     lv_obj_set_hidden(pairing_panel, true);
@@ -1480,25 +1507,30 @@ static void after_prologue(bool) {
         bibi_pairing_lost();
         return;
     }
+    guided_setup = true;
     start_setup_steps();
     home_view_wake();
 }
 
 // Wi-Fi first (only if nothing is saved), then the QR for the account.
 static void start_setup_steps() {
-    if (local_home && !activation_required()) {
+    if (local_home && !guided_setup && !activation_required()) {
         ESP_LOGI("BIBI", "Local apartment ready, paired=%d", !photo_pairing_locked());
         return;
     }
     if (!bibi_wifi_has_profiles()) {
         open_wifi_setup();
     } else if (photo_pairing_locked()) {
+        if (bibi_wifi_ready()) {
+            show_activation_screen();
+            return;
+        }
         wifi_startup_wait = true;
         wifi_startup_time = lv_tick_get();
-        ui::set_steps(ui::wifi_steps, 1, 2);
-        lv_label_set_text(wifi_setup_title, "Wi-Fi");
-        lv_label_set_text(wifi_setup_instruction, "Подключаемся к Wi-Fi…");
-        lv_label_set_text(wifi_setup_footer, "PWR — выбрать другую сеть");
+        ui::set_steps(ui::wifi_steps, 2, 3);
+        lv_label_set_text(wifi_setup_title, "Игорь");
+        lv_label_set_text(wifi_setup_instruction, "Подключаюсь к Wi-Fi…");
+        lv_label_set_text(wifi_setup_footer, local_home && !activation_required() ? "PWR — позже" : "PWR — сменить сеть");
         lv_obj_set_hidden(wifi_setup_qr_card, true);
         lv_obj_set_hidden(wifi_setup_panel, false);
         lv_obj_move_foreground(wifi_setup_panel);

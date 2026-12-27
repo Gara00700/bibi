@@ -106,29 +106,48 @@ void load_profiles() {
 
 constexpr char page[] = R"HTML(<!doctype html><html lang="ru"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>БИБИ · Wi-Fi</title>
-<style>*{box-sizing:border-box}body{margin:0;background:#171423;color:#292038;font:16px system-ui,sans-serif}
-main{max-width:27rem;margin:7vh auto;padding:1.6rem;background:#fff8f7;border-radius:1.5rem}
-h1{margin:.1em 0}p{line-height:1.45;color:#554a64}label{display:block;font-weight:600}
-input,select,button{width:100%;font:inherit;padding:.8em;margin:.35em 0 .8em;border:1px solid #cfc5dc;border-radius:.7em}
-button{background:#6248aa;color:white;font-weight:700;border:0}button:disabled{opacity:.65}
-.secondary{background:#eee6f8;color:#38276b}details{margin-bottom:.8em}summary{cursor:pointer}
-#status{min-height:3em;font-weight:600} @media(max-width:480px){main{margin:1rem}}</style>
-<main><h1>Подключим БИБИ</h1><p>БИБИ помнит две сети: точку доступа телефона и домашний Wi‑Fi. Если точка доступа включена, он подключается к ней, а без неё сам переходит на домашний Wi‑Fi.</p>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#211932;color:#fff4ea;font:16px system-ui,sans-serif}
+main{max-width:27rem;margin:auto;padding:20px 18px 26px}
+header{display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:700;letter-spacing:1px;color:#ffaf85}
+header i{display:inline-block;width:8px;height:8px;border-radius:5px;background:#945e63;margin-left:5px}
+header i:nth-child(2){width:24px;background:#ff8a5b}
+section{display:flex;align-items:center;gap:12px;margin:20px 0}
+img{width:26%;height:auto;image-rendering:pixelated;border-radius:50%}
+section p{position:relative;background:#fff0d6;color:#361f37;border-radius:15px;padding:12px 14px;line-height:1.35;margin:0}
+section p:before{content:"";position:absolute;left:-7px;top:44%;border:8px solid transparent;border-left:0;border-right-color:#fff0d6}
+b{display:block;color:#9e3b41;margin-bottom:3px}
+h1{font-size:24px;line-height:1.2;margin:0 0 18px}
+label,summary{display:block;font-weight:600;font-size:15px}
+input,select,button{display:block;width:100%;min-width:0;font:inherit;padding:12px;margin:6px 0 12px;border:1px solid #695779;border-radius:12px;background:#34294b;color:#fff4ea}
+button{background:#ff986e;color:#321b29;font-weight:750;border:0;cursor:pointer}button:disabled{opacity:.62}
+.secondary{background:transparent;color:#ffe1ce;padding:6px}
+details{margin-bottom:16px}summary{cursor:pointer;color:#ffbb98;font-weight:500}
+.check{display:flex;align-items:center;gap:8px;margin-bottom:16px;font-weight:400}
+input[type=checkbox]{width:18px;height:18px;accent-color:#ff986e;margin:0}
+#status{font-size:15px;line-height:1.5;color:#ffdec3;margin:10px 0;text-align:center}
+@media(max-width:350px){main{padding:14px}section{font-size:14px}h1{font-size:21px}}
+</style>
+<main><header>БИБИ <span aria-label="Шаг 2"><i></i><i></i><i></i></span></header>
+<section><img alt="Софа и Игорь" src="data:image/webp;base64,)HTML"
+#include "setup_heroes.inc"
+R"HTML("><p><b>Игорь</b><span id="line">Мы на связи! Выбери сеть, к которой подключим наш дом.</span></p></section>
+<h1>Wi-Fi для Биби</h1>
 <form id="setup" method="post" action="/save">
 <label for="networks">Сети 2,4 ГГц</label><select id="networks"><option value="">Ищем сети…</option></select>
 <details id="manual"><summary>Ввести название вручную</summary>
 <label>Название Wi-Fi<input name="ssid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label></details>
 <label>Пароль Wi-Fi<input name="password" type="password" maxlength="64" autocomplete="new-password"></label>
-<label><input id="showPassword" type="checkbox" style="width:auto;margin:0 .4em .8em 0">Показать пароль</label>
+<label class="check"><input id="showPassword" type="checkbox">Показать пароль</label>
 <label for="kind">Что это за сеть</label><select name="kind" id="kind">
 <option value="auto">Пусть БИБИ определит сам</option><option value="hotspot">Точка доступа телефона</option><option value="home">Домашний Wi-Fi</option>
 </select>
-<button id="connect">Подключить БИБИ</button><button id="refresh" class="secondary" type="button">Обновить список сетей</button>
-</form><p id="status" role="status">Если страница закроется, посмотри на экран БИБИ.</p></main>
+<button id="connect">Подключить Биби</button><button id="refresh" class="secondary" type="button">Обновить список сетей</button>
+</form><p id="status" role="status">Окно закрылось? Следующий шаг появится на Биби.</p></main>
 <script>
 const form=document.querySelector('#setup'), list=document.querySelector('#networks');
 const statusText=document.querySelector('#status'), connect=document.querySelector('#connect'), refresh=document.querySelector('#refresh');
-const messages={connecting:'БИБИ подключается к сети…',connected:'Wi-Fi сохранён. БИБИ подключится к серверу. Посмотри на экран брелока.',
+const messages={connecting:'БИБИ подключается к сети…',connected:'Верни телефон в интернет. Если на Биби появился новый QR, отсканируй его и войди в аккаунт.',
 bad_network:'Подключиться не получилось. Проверь пароль и выбери сеть 2,4 ГГц.',
 save_failed:'Не удалось сохранить сеть. Попробуй ещё раз.'};
 let applying=false, timer;
@@ -137,7 +156,12 @@ function show(state){
  applying=state==='connecting';
  connect.disabled=applying||state==='connected'; refresh.disabled=connect.disabled;
  if(applying)timer=setTimeout(poll,950);
- if(state==='connected')form.elements.password.value='';
+ if(state==='connected'){
+   form.elements.password.value=''; form.hidden=true;
+   document.querySelector('#line').textContent='Получилось! Наш дом в сети.';
+   document.querySelector('h1').textContent='Wi-Fi подключён';
+ }
+ if(state==='connecting')statusText.scrollIntoView({block:'nearest'});
 }
 async function poll(){
  try{const response=await fetch('/status',{cache:'no-store'});show(await response.text());}
@@ -153,13 +177,14 @@ async function scan(){
  finally{refresh.disabled=applying;}
 }
 list.onchange=()=>{if(list.value){form.elements.ssid.value=list.value;document.querySelector('#manual').open=false;}};
-refresh.onclick=scan;
+refresh.onclick=()=>{form.elements.ssid.value='';scan();};
+form.elements.ssid.oninput=()=>{list.value='';};
 document.querySelector('#showPassword').onchange=event=>{
  form.elements.password.type=event.target.checked?'text':'password';
 };
 form.onsubmit=async event=>{
  event.preventDefault();
- if(!form.elements.ssid.value){statusText.textContent='Выбери сеть или введи её название.';return;}
+ if(!form.elements.ssid.value){statusText.textContent='Выбери сеть или введи её название.';list.focus();return;}
  clearTimeout(timer);show('connecting');clearTimeout(timer);
  try{
   const response=await fetch('/save',{method:'POST',body:new URLSearchParams(new FormData(form))});

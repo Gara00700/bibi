@@ -225,23 +225,30 @@ int main(int argc, char **argv) {
             panel_scene("settings-motor", ui::settings_panel, 10);
         }},
         {"pairing", [] {
-            ui::set_steps(ui::pairing_steps, 2, 2);
-            lv_label_set_text(ui::pairing_title, "Активация");
-            lv_label_set_text(ui::pairing_instruction, "Наведи камеру на QR");
+            ui::set_steps(ui::pairing_steps, 3, 3);
+            lv_label_set_text(ui::pairing_title, "Софа");
+            lv_label_set_text(ui::pairing_instruction, "Сканируй и войди на сайт");
             lv_qrcode_set_data(ui::pairing_qr, "https://bibi.example/#pair=7KQ2M9XP");
             lv_label_set_text(ui::pairing_code_label, "7KQ2-M9XP");
-            lv_label_set_text(ui::pairing_hint, "Или введи код на сайте");
+            lv_label_set_text(ui::pairing_hint, "Привяжи Биби к аккаунту");
             panel_scene("pairing", ui::pairing_panel, 10);
         }},
         {"wifi", [] {
-            ui::set_steps(ui::wifi_steps, 1, 2);
-            lv_label_set_text(ui::wifi_title, "Wi-Fi");
-            lv_label_set_text(ui::wifi_instruction, "Подключи телефон по QR");
+            ui::set_steps(ui::wifi_steps, 1, 3);
+            lv_label_set_text(ui::wifi_title, "Софа");
+            lv_label_set_text(ui::wifi_instruction, "Наведи камеру на код");
             lv_qrcode_set_data(ui::wifi_qr, "WIFI:T:WPA;S:BIBI-Setup;P:48213077;;");
             lv_label_set_text(ui::wifi_label, "BIBI-Setup");
             lv_label_set_text(ui::wifi_hint, "Пароль 48213077");
-            lv_label_set_text(ui::wifi_footer, "Биби продолжит сам");
-            panel_scene("wifi", ui::wifi_panel, 10);
+            lv_label_set_text(ui::wifi_footer, "PWR — позже");
+            panel_scene("wifi", ui::wifi_panel, 32);
+            ui::set_steps(ui::wifi_steps, 2, 3);
+            lv_label_set_text(ui::wifi_title, "Игорь");
+            lv_label_set_text(ui::wifi_instruction, "Выбери Wi-Fi на телефоне");
+            lv_qrcode_set_data(ui::wifi_qr, "http://192.168.4.1/");
+            lv_label_set_text(ui::wifi_label, "192.168.4.1");
+            lv_label_set_text(ui::wifi_hint, "Нет окна? Сканируй этот QR");
+            panel_scene("portal", ui::wifi_panel, 32);
         }},
         {"reset", [] { panel_scene("reset", ui::reset_panel, 10); }},
         {"welcome", [] { ui::play_welcome(); panel_scene("welcome", ui::welcome_panel, 30); }},

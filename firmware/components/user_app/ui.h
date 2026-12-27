@@ -28,6 +28,7 @@ enum class Action : intptr_t {
     volume,          // «Громкость»: off, quiet, medium, loud
     speaker_test,    // «Проверить звук»: three notes
     vibration,       // «Вибрация»: off, in scenes, the 2/3 test
+    introduction,
     wifi_setup,
     my_bibi,
     reset_open,

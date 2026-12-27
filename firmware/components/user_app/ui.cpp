@@ -1,4 +1,8 @@
 #include "ui.h"
+#include "home_actor.h"
+#ifndef BIBI_SIMULATOR
+#include "esp_heap_caps.h"
+#endif
 
 #include <cmath>
 #include <cstdlib>
@@ -119,11 +123,98 @@ lv_obj_t *steps(lv_obj_t *parent, int y) {
     return row;
 }
 
+// Two small pixel stages beside a fixed QR. Reuse the apartment's characters.
+constexpr int gw = 96, gh = 156;
+struct Guide {
+    lv_obj_t *panel, *canvas, *card;
+    uint16_t *pixels;
+    bool sofa;
+    bool centered;
+};
+Guide guides[4]{};
+home::Frame *stage;
+uint16_t guide_lut[256];
+constexpr uint32_t night = 0x211932;
+
+void *guide_memory(size_t bytes) {
+#ifdef BIBI_SIMULATOR
+    return std::malloc(bytes);
+#else
+    return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
+}
+
+void guide_tick(lv_timer_t *) {
+    using namespace home;
+    const uint32_t t = lv_tick_get();
+    for (auto &g : guides) {
+        if (!g.canvas || lv_obj_is_hidden(g.panel)) continue;
+        const bool waiting = lv_obj_is_hidden(g.card);
+        if (waiting != g.centered) {
+            g.centered = waiting;
+            lv_obj_align(g.canvas, LV_ALIGN_CENTER, (g.sofa ? -1 : 1) * (waiting ? 50 : 158), 4);
+        }
+        const int phase = (t / 160 + (g.sofa ? 0 : 6)) % 24;
+        ActorDraw a;
+        a.who = g.sofa ? Who::sofa : Who::igor;
+        a.x = 16; a.y = 48;
+        a.face = g.sofa ? Face::right : Face::left;
+        a.frame = phase % 4;
+        if (phase < 6) {
+            a.face = Face::front;
+            a.pose = Pose::wave;
+            a.mouth = Mouth::open;
+        } else if (waiting) {
+            a.pose = Pose::hold;
+            a.item = g.sofa ? Item::key : Item::phone;
+        } else {
+            a.pose = Pose::hand_out;
+            a.lift = phase == 8 ? 2 : phase == 9 ? 1 : 0;
+        }
+        a.shadow = false;
+        stage->clear(0);
+        draw_actor(*stage, a, t);
+        if (phase < 9) stage->blit(HS_HEART, 12, 3 - phase / 3);
+        for (int y = 0; y < gh; ++y)
+            for (int x = 0; x < gw; ++x)
+                g.pixels[y * gw + x] = guide_lut[stage->at(x / 3, y / 3)];
+        lv_obj_invalidate(g.canvas);
+    }
+}
+
+void dress_guide(lv_obj_t *panel, lv_obj_t *card, lv_obj_t *speech, int first) {
+    lv_obj_set_style_bg_color(panel, lv_color_hex(night), 0);
+    lv_obj_set_style_bg_color(speech, lv_color_hex(0xFFF0D6), 0);
+    lv_obj_set_style_bg_opa(speech, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(speech, lv_color_hex(0x361F37), 0);
+    lv_obj_set_style_pad_hor(speech, 12, 0);
+    lv_obj_set_style_pad_ver(speech, 6, 0);
+    lv_obj_set_style_radius(speech, 10, 0);
+    if (!stage) {
+        stage = static_cast<home::Frame *>(guide_memory(sizeof(home::Frame)));
+        if (!stage) return;
+        home::relight(home::Light{}, guide_lut);
+        guide_lut[0] = 0x20C6;
+        lv_timer_create(guide_tick, 160, nullptr);
+    }
+    for (int i = 0; i < 2; ++i) {
+        auto &g = guides[first + i];
+        g.panel = panel; g.card = card; g.sofa = !i;
+        g.pixels = static_cast<uint16_t *>(guide_memory(gw * gh * sizeof(uint16_t)));
+        if (!g.pixels) continue;
+        g.canvas = lv_canvas_create(panel);
+        lv_canvas_set_buffer(g.canvas, g.pixels, gw, gh, LV_COLOR_FORMAT_RGB565);
+        lv_obj_set_clickable(g.canvas, false);
+        lv_obj_align(g.canvas, LV_ALIGN_CENTER, i ? 158 : -158, 4);
+        lv_canvas_fill_bg(g.canvas, lv_color_hex(night), LV_OPA_COVER);
+    }
+}
+
 lv_obj_t *qr_card(lv_obj_t *parent, lv_obj_t **qr, const char *data, int y) {
     lv_obj_t *card = box(parent);
-    lv_obj_set_size(card, 204, 204);
+    lv_obj_set_size(card, 208, 208);
     lv_obj_align(card, LV_ALIGN_CENTER, 0, y);
-    lv_obj_set_style_radius(card, 30, 0);
+    lv_obj_set_style_radius(card, 16, 0);
     lv_obj_set_style_bg_color(card, lv_color_hex(0xFFF8F1), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
     *qr = lv_qrcode_create(card);
@@ -260,6 +351,7 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     settings_row(settings_list, LV_SYMBOL_BELL, "Вибрация", &vibration_value, Action::vibration);
     settings_row(settings_list, LV_SYMBOL_EDIT, "Я в Биби", &me_value, Action::me_toggle);
     settings_row(settings_list, LV_SYMBOL_BLUETOOTH, "Рядом", &near_value, Action::near_toggle);
+    settings_row(settings_list, LV_SYMBOL_PLAY, "Знакомство", nullptr, Action::introduction);
     settings_row(settings_list, LV_SYMBOL_WIFI, "Wi-Fi", &wifi_value, Action::wifi_setup);
     settings_row(settings_list, LV_SYMBOL_HOME, "Мой Биби", nullptr, Action::my_bibi);
     settings_row(settings_list, LV_SYMBOL_REFRESH, "Обновление", &update_value, Action::update_check);
@@ -282,9 +374,9 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
     // Pairing and "my BIBI".
     pairing_panel = panel(screen);
     lv_obj_add_event_cb(pairing_panel, on_click, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(Action::pairing_close)));
-    pairing_steps = steps(pairing_panel, -186);
-    pairing_title = label(pairing_panel, "", &bibi_font_26, text, -158);
-    pairing_instruction = label(pairing_panel, "", &bibi_font_16, muted, -126);
+    pairing_steps = steps(pairing_panel, -202);
+    pairing_title = label(pairing_panel, "", &bibi_font_20, accent, -177);
+    pairing_instruction = label(pairing_panel, "", &bibi_font_16, text, -139);
     pairing_qr_card = qr_card(pairing_panel, &pairing_qr, web_url, -6);
     pairing_code_label = label(pairing_panel, "", &bibi_font_26, accent, 124);
     lv_obj_set_style_text_letter_space(pairing_code_label, 3, 0);
@@ -292,13 +384,16 @@ void build_panels(lv_obj_t *screen, const char *web_url) {
 
     // Wi-Fi setup.
     wifi_panel = panel(screen);
-    wifi_steps = steps(wifi_panel, -186);
-    wifi_title = label(wifi_panel, "", &bibi_font_26, text, -158);
-    wifi_instruction = label(wifi_panel, "", &bibi_font_16, muted, -126);
+    wifi_steps = steps(wifi_panel, -202);
+    wifi_title = label(wifi_panel, "", &bibi_font_20, accent, -177);
+    wifi_instruction = label(wifi_panel, "", &bibi_font_16, text, -139);
     wifi_qr_card = qr_card(wifi_panel, &wifi_qr, nullptr, -6);
     wifi_label = label(wifi_panel, "", &bibi_font_26, accent, 124);
     wifi_hint = label(wifi_panel, "", &bibi_font_16, text, 156);
     wifi_footer = label(wifi_panel, "", &bibi_font_16, muted, 184);
+
+    dress_guide(wifi_panel, wifi_qr_card, wifi_instruction, 0);
+    dress_guide(pairing_panel, pairing_qr_card, pairing_instruction, 2);
 
     // Over-the-air update: a progress ring along the edge of the screen.
     update_panel = panel(screen);
