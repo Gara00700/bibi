@@ -60,7 +60,8 @@ enum class Eyes : uint8_t { open, blink, happy, closed, wide, side_left, side_ri
                             heart, angry, star, dizzy, teary };
 enum class Mouth : uint8_t { smile, open, flat, o, grin, pout, tongue, cat, wobble, kiss, yawn };
 
-enum class Item : uint8_t { none, plate, pancake, pan, mug_s, mug_i, book, bag, brush, pillow, key, toast, pizza, phone };
+enum class Item : uint8_t { none, plate, pancake, pan, mug_s, mug_i, book, bag, brush, pillow, key, toast, pizza, phone,
+                            gift, flowers };
 
 struct ActorDraw {
     Who who = Who::sofa;

@@ -144,6 +144,8 @@ void life_at(const Clock &clock, const Config &config, World &out, const Interru
 
 // Debug and tests: the stories of a day as text, and the story names.
 int life_stories_count();
+// Stories that only happen on their date (New Year, February 14, March 8).
+bool life_story_dated(int story);
 const char *life_story_name(int story);
 int life_plan_text(const Clock &clock, const Config &config, char *out, int capacity);
 

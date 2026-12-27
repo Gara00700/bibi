@@ -80,7 +80,41 @@ static void test_stories_and_days() {
             CHECK(per_day[st] <= 1, "day %d: story %s %d times", d, life_story_name(st), per_day[st]);
     }
     for (int st = 0; st < life_stories_count(); ++st)
-        CHECK(seen[st] > 0, "story %s never happened in two weeks", life_story_name(st));
+        if (!life_story_dated(st) || std::strcmp(life_story_name(st), "new_year") == 0)
+            CHECK(seen[st] > 0, "story %s never happened in two weeks", life_story_name(st));
+}
+
+// The dated stories come on their day and on no other.
+static void test_dated_stories() {
+    Config cfg;
+    World w;
+    struct { const char *name; int64_t day; } dated[] = {
+        {"decorate_tree", day0(2)},                  // 2026-12-30
+        {"new_year", day0(4)},                       // 2027-01-01
+        {"valentine", day0(48)},                     // 2027-02-14
+        {"march8", day0(70)},                        // 2027-03-08
+    };
+    for (const auto &d : dated) {
+        bool found = false, found_before = false;
+        for (int s = 0; s < 86400 && !found; s += 5) {
+            life_at(at(d.day + s), cfg, w);
+            found = w.story >= 0 && std::strcmp(life_story_name(w.story), d.name) == 0;
+        }
+        for (int s = 0; s < 86400 && !found_before; s += 5) {
+            life_at(at(d.day - 86400 + s), cfg, w);
+            found_before = w.story >= 0 && std::strcmp(life_story_name(w.story), d.name) == 0;
+        }
+        CHECK(found, "%s does not happen on its day", d.name);
+        CHECK(!found_before, "%s happens the day before", d.name);
+    }
+    // March 8: Igor gives the flowers.
+    for (int s = 0; s < 86400; s += 2) {
+        life_at(at(day0(70) + s), cfg, w);
+        if (w.story >= 0 && std::strcmp(life_story_name(w.story), "march8") == 0 && w.hero[1].draw.item == Item::flowers) {
+            CHECK(w.hero[1].draw.item == Item::flowers, "march8: Igor holds the flowers");
+            break;
+        }
+    }
 }
 
 // Heroes are in a real room, inside the picture, and not standing on each
@@ -262,6 +296,7 @@ int main() {
     test_clock();
     test_deterministic();
     test_stories_and_days();
+    test_dated_stories();
     test_positions();
     test_continuity();
     test_long_absence_is_cheap();

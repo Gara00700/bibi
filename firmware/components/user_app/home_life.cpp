@@ -1,6 +1,7 @@
 #include "home_life.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace home {
@@ -637,6 +638,42 @@ const Step new_year[] = {
 };
 const char *const new_year_lines[] = {"Три… два… один…", "С Новым годом!", "Пусть год будет нашим"};
 
+// 23. Valentine's Day (February 14): a present for the one on the sofa, heart
+// eyes, and they sit close.
+const Step valentine[] = {
+    S_GO(1, h_sofa_l), S_HOLD(1, book), S_DO(1, sit_read, 0, 3000),
+    S_WAIT(0, 600), S_HOLD(0, gift), S_EXPR(0, happy, cat), S_GO(0, h_sofa_front), S_FACE(0, left),
+    S_SYNC,
+    S_SAY(0, 0, 2000), S_DO(0, hand_out, 0, 2000), S_HOLD(1, none), S_EXPR(1, wide, o), S_EMO(1, bang, 800),
+    S_DO(1, sit, 0, 800), S_EXPR(1, heart, cat), S_EMO(1, hearts, 2400), S_DO(1, sit, 0, 1200),
+    S_SYNC,
+    S_HOLD(0, none), S_HOLD(1, gift), S_EXPR(0, happy, smile), S_DO(0, heart_hands, 0, 1800), S_SAY(1, 1, 1800),
+    S_DO(1, sit, 0, 1800),
+    S_SYNC,
+    S_GO(0, h_sofa_r),
+    S_SYNC,
+    S_HOLD(1, none), S_EXPR(0, closed, smile), S_EXPR(1, closed, smile), S_DO(0, sit_lean, 0, 3000),
+    S_DO(1, sit_lean, 0, 3000), S_EMO(0, heart, 2000),
+};
+const char *const valentine_lines[] = {"С Днём влюблённых!", "Люблю тебя"};
+
+// 24. March 8: Igor (role 0) brings Sofa flowers.
+const Step march8[] = {
+    S_GO(1, h_rug_l), S_FACE(1, front), S_DO(1, stand, 0, 2600),
+    S_WAIT(0, 500), S_HOLD(0, flowers), S_EXPR(0, happy, smile), S_GO(0, h_rug_r), S_FACE(0, left),
+    S_SYNC,
+    S_FACE(1, right), S_SAY(0, 0, 2000), S_DO(0, hand_out, 0, 2000), S_EXPR(1, star, open), S_EMO(1, spark, 1000),
+    S_DO(1, stand, 0, 2000),
+    S_SYNC,
+    S_HOLD(0, none), S_HOLD(1, flowers), S_EXPR(1, heart, cat), S_EMO(1, hearts, 2200), S_DO(1, hold, 0, 2200),
+    S_EXPR(0, happy, smile), S_DO(0, stand, 0, 2200),
+    S_SYNC,
+    S_SAY(1, 1, 1600), S_DO(0, hug, 0, 2400), S_DO(1, hug, 0, 2400), S_EMO(0, hearts, 2400),
+    S_SYNC,
+    S_HOLD(1, none), S_EXPR(0, open, smile), S_EXPR(1, open, smile), S_DO(0, stand, 0, 500), S_DO(1, stand, 0, 500),
+};
+const char *const march8_lines[] = {"С 8 Марта, родная!", "Какие красивые!"};
+
 struct Story {
     Room room;
     const char *name;
@@ -670,6 +707,8 @@ const Story stories[] = {
     STORY(hall, "quarrel", quarrel, quarrel_lines, "дуется", "мирится"),
     STORY(hall, "decorate_tree", decorate_tree, decorate_tree_lines, "наряжает ёлку", "подаёт игрушки"),
     STORY(hall, "new_year", new_year, new_year_lines, "встречает Новый год", "встречает Новый год"),
+    STORY(hall, "valentine", valentine, valentine_lines, "дарит валентинку", "получает подарок"),
+    STORY(hall, "march8", march8, march8_lines, "дарит цветы", "получает цветы"),
 };
 
 // --------------------------------------------------------------------------
@@ -807,7 +846,7 @@ const char *const laugh_lines[] = {"Ха-ха!", "Ну ты даёшь", "Хи-�
 enum StoryId { st_breakfast, st_work_tea, st_busy_bath, st_blanket, st_welcome, st_night_fridge, st_last_slice,
                st_foam, st_movie, st_brushes, st_shower_song, st_forgot_keys, st_exercise, st_boo, st_pillow_fight,
                st_tickle, st_kitchen_dance, st_sofa_nap, st_coffee_bed, st_quarrel, st_decorate_tree, st_new_year,
-               st_count };
+               st_valentine, st_march8, st_count };
 
 // --------------------------------------------------------------------------
 // Activities: long stretches with small moves chosen per 6 seconds.
@@ -1093,9 +1132,16 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
         t += 1200;
     }
     // The sofa together; some evenings a film.
-    // December 30: the last toys and the star go on the tree.
+    // Dated evenings: the tree on December 30, a valentine on February 14,
+    // flowers for Sofa on March 8.
     if (doy == 363) {
         pl.add(t, t + 1500, st_decorate_tree, pl.rnd(2), a_sofa, a_sofa);
+        t += 1500;
+    } else if (doy == 44) {
+        pl.add(t, t + 1500, st_valentine, pl.rnd(2), a_sofa, a_sofa);
+        t += 1500;
+    } else if (doy == 66) {
+        pl.add(t, t + 1500, st_march8, true, a_sofa, a_sofa);
         t += 1500;
     }
     const int sofa_evening = static_cast<int>(pl.rnd(5));
@@ -1163,8 +1209,10 @@ void apply_walk(Sim &s, const Seg &seg, uint32_t into) {
     s.at_t.y = y;
     s.at_t.pose = Pose::walk;
     s.at_t.frame = static_cast<int>(into / 125);
-    if (seg.x1 != seg.x0) s.at_t.face = seg.x1 > seg.x0 ? Face::right : Face::left;
-    else s.at_t.face = seg.y1 < seg.y0 ? Face::back : Face::front;
+    // Mostly towards the viewer or away: walk facing front or back.
+    const int dx = seg.x1 - seg.x0, dy = seg.y1 - seg.y0;
+    if (dx != 0 && std::abs(dy) <= 2 * std::abs(dx)) s.at_t.face = dx > 0 ? Face::right : Face::left;
+    else s.at_t.face = dy < 0 ? Face::back : Face::front;
     s.pos_t = {seg.room, x, y};
     s.visible_t = !seg.hidden;
     s.hat_t = s.hat;
@@ -1878,6 +1926,10 @@ void daylight(int doy, int minute, int &day, int &dusk) {
 
 const char *spot_name(Spot spot) { return info(spot).name; }
 Room spot_room(Spot spot) { return info(spot).room; }
+bool life_story_dated(int story) {
+    return story == st_decorate_tree || story == st_new_year || story == st_valentine || story == st_march8;
+}
+
 int life_stories_count() { return st_count; }
 const char *life_story_name(int story) { return story >= 0 && story < st_count ? stories[story].name : "-"; }
 
@@ -2068,6 +2120,29 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
     w.props.shoes_igor = w.hero[1].room != outside;
     if (w.hero[0].draw.pose != Pose::lie && w.hero[1].draw.pose != Pose::lie && w.props.blanket == 1) w.props.blanket = 3;
     if (w.hero[0].draw.pose != Pose::lie && w.hero[1].draw.pose != Pose::lie && w.props.blanket == 2) w.props.blanket = 3;
+
+    // Glances: two heroes in one room, each busy with their own thing, look at
+    // each other now and then; sometimes one of them blushes.
+    if (!in_story) {
+        Hero &a = w.hero[0], &b = w.hero[1];
+        const bool together = a.visible && b.visible && a.room == b.room && a.room != outside &&
+                              a.draw.pose != Pose::lie && b.draw.pose != Pose::lie;
+        const uint32_t window = abs_ms / 8000, in = abs_ms % 8000;
+        const uint32_t g = hash3(p.seed, static_cast<uint32_t>(p.day), window + 5000) % 100;
+        if (together && g < 14 && in < 1800) {
+            for (int who = 0; who < 2; ++who) {
+                Hero &me = w.hero[who];
+                const Hero &other = w.hero[1 - who];
+                if (me.draw.eyes != Eyes::open || me.draw.face == Face::back) continue;
+                const bool right = other.draw.x > me.draw.x;
+                if (me.draw.face == Face::front) me.draw.eyes = right ? Eyes::side_right : Eyes::side_left;
+                if (g < 4 && who == static_cast<int>(window % 2)) {
+                    me.draw.blush = true;
+                    me.draw.mouth = Mouth::cat;
+                }
+            }
+        }
+    }
 
     // Light: daylight through the windows, a lamp where someone is awake.
     int day, dusk;

@@ -2705,6 +2705,10 @@ static const uint8_t px_pancake_head[] = {
 static const uint8_t px_phone[] = {
     1,1,1,1,1,116,116,1,1,117,117,1,1,116,116,1,1,1,1,1,
 };
+static const uint8_t px_flowers[] = {
+    0,13,1,0,1,11,0,13,8,13,1,11,8,11,0,13,1,19,1,11,0,0,0,1,19,1,0,0,0,0,1,19,
+    1,0,0,0,0,1,19,1,0,0,0,0,0,1,0,0,0,
+};
 static const uint8_t px_present_a[] = {
     0,0,1,0,1,0,0,0,1,0,8,0,1,0,1,1,1,8,1,1,1,1,13,13,8,13,13,1,1,13,13,8,
     13,13,1,1,1,1,1,1,1,1,
@@ -4373,6 +4377,7 @@ const home_sprite_t home_sprites[HS_COUNT] = {
     {5, 5, px_ring},
     {6, 3, px_pancake_head},
     {4, 5, px_phone},
+    {7, 7, px_flowers},
     {7, 6, px_present_a},
     {5, 5, px_present_b},
     {11, 11, px_gift_box},

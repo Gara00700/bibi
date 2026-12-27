@@ -1257,6 +1257,22 @@ bool home_view_touch(lv_event_t *event) {
         feel(Feel::sparkle);
         return true;
     }
+    // The New Year tree: a tap makes everyone in the hall look at it, sparks and a chime.
+    if (room == hall && world.props.tree && wx >= 115 && wx <= 134 && wy >= 103 && wy <= 132) {
+        for (int w2 = 0; w2 < 2; ++w2) {
+            if (world.hero[w2].room != hall || !world.hero[w2].visible) continue;
+            overrides[w2].who = w2;
+            overrides[w2].pose = Pose::stand;
+            overrides[w2].emote = Emote::spark;
+            overrides[w2].started = now;
+            overrides[w2].until = now + 1800;
+        }
+        Clock c;
+        get_clock(c);
+        say_status(c.day_of_year >= 300 ? "С наступающим!" : "С Новым годом!", now);
+        feel(Feel::sparkle);
+        return true;
+    }
     // The pillow from the first evening.
     if (pillow_hit(room, wx, wy) && !hooks.pillow_said && world.hero[0].room == room && world.hero[0].visible) {
         hooks.pillow_said = true;

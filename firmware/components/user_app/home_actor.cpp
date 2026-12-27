@@ -75,6 +75,13 @@ void front_arms(Pose pose, int frame, ArmPose &l, ArmPose &r) {
     r = {1, 4, 1, 8};
     const bool alt = frame & 1;
     switch (pose) {
+        case Pose::walk: {
+            // Arms swing opposite to the legs.
+            const bool step = (frame >> 1) & 1;
+            l = {-1, 4, step ? -1 : -3, step ? 7 : 8};
+            r = {1, 4, step ? 2 : 0, step ? 8 : 7};
+            break;
+        }
         case Pose::wave:
             r = {4, -2, alt ? 7 : 5, alt ? -6 : -8};
             break;
@@ -556,6 +563,8 @@ int item_sprite(Item item) {
         case Item::toast: return HS_TOAST;
         case Item::pizza: return HS_PIZZA;
         case Item::phone: return HS_PHONE;
+        case Item::gift: return HS_GIFT_BOX;
+        case Item::flowers: return HS_FLOWERS;
         default: return -1;
     }
 }
@@ -683,8 +692,10 @@ void draw_actor(Frame &f, const ActorDraw &in, uint32_t t) {
             leg(f, front - 1, y - 6, front + 1, y - 1, look.pants);
             shoe(f, flip ? front - 2 : front - 1, y, 4);
         } else {
-            const int lift_l = a.pose == Pose::dance && (a.frame & 1) ? 1 : 0;
-            const int lift_r = a.pose == Pose::dance && !(a.frame & 1) ? 1 : 0;
+            const bool stepping = a.pose == Pose::dance || a.pose == Pose::walk;
+            const int phase = a.pose == Pose::walk ? (a.frame >> 1) & 1 : a.frame & 1;
+            const int lift_l = stepping && phase ? 1 : 0;
+            const int lift_r = stepping && !phase ? 1 : 0;
             leg(f, x - 4, y - 6 - lift_l, x - 2, y - 1 - lift_l, look.pants);
             leg(f, x + 1, y - 6 - lift_r, x + 3, y - 1 - lift_r, look.pants);
             shoe(f, x - 5, y - lift_l, 4);
