@@ -41,5 +41,9 @@ void home_view_service();                  // USB console requests; call from a 
 // «Мы дома!» after the first pairing; calls done when over (under 2 s).
 void home_view_welcome_home(void (*done)());
 
+// Paints Sofa (0) or Igor (1) standing, three times larger, on black into a
+// w x h RGB565 buffer (90 x 120 fits a hero). For the heart screen.
+void home_view_paint_hero(uint16_t *dst, int w, int h, int who, bool happy);
+
 int home_view_plan_text(char *out, int capacity);
 int home_view_perf_text(char *out, int capacity);

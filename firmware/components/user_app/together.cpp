@@ -6,6 +6,7 @@
 #include <initializer_list>
 
 #include "bibi_fonts.h"
+#include "home_view.h"
 #include "icons.h"
 #include "ui.h"
 
@@ -20,8 +21,50 @@ lv_obj_t *hand_pad, *hand_status;
 lv_obj_t *canvas, *draw_status, *swatches[drawing_colors];
 lv_obj_t *mood_status;
 uint8_t *canvas_pixels;
-bool holding, partner_holding, has_partner;
-PetLook hand_mine, hand_partner;
+bool holding, partner_holding;
+uint32_t pressed_at;
+// Sofa and Igor next to the heart, painted from the flat's sprites.
+constexpr int hero_w = 90, hero_h = 120;
+lv_obj_t *hero_canvas[2];
+uint16_t *hero_pixels[2];
+bool heroes_happy = false;
+
+void paint_heroes(bool happy) {
+    for (int who = 0; who < 2; ++who) {
+        if (!hero_pixels[who]) {
+            hero_pixels[who] = static_cast<uint16_t *>(std::malloc(hero_w * hero_h * 2));
+            if (!hero_pixels[who]) return;
+            lv_canvas_set_buffer(hero_canvas[who], hero_pixels[who], hero_w, hero_h, LV_COLOR_FORMAT_RGB565);
+        }
+        home_view_paint_hero(hero_pixels[who], hero_w, hero_h, who, happy);
+        lv_obj_invalidate(hero_canvas[who]);
+    }
+    heroes_happy = happy;
+}
+
+void free_heroes() {
+    for (int who = 0; who < 2; ++who) {
+        if (!hero_pixels[who]) continue;
+        lv_canvas_set_buffer(hero_canvas[who], nullptr, 0, 0, LV_COLOR_FORMAT_RGB565);
+        std::free(hero_pixels[who]);
+        hero_pixels[who] = nullptr;
+    }
+}
+
+void pulse_pad(int strength) {
+    // One beat: the glow swells and goes.
+    lv_anim_t anim;
+    lv_anim_init(&anim);
+    lv_anim_set_var(&anim, hand_pad);
+    lv_anim_set_values(&anim, strength, 0);
+    lv_anim_set_duration(&anim, 380);
+    lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&anim, [](void *object, int32_t value) {
+        lv_obj_set_style_shadow_width(static_cast<lv_obj_t *>(object), value * 2, 0);
+        lv_obj_set_style_shadow_spread(static_cast<lv_obj_t *>(object), value / 3, 0);
+    });
+    lv_anim_start(&anim);
+}
 lv_timer_t *status_timer;
 
 // The drawing: strokes as they will be sent.
@@ -207,7 +250,8 @@ void update_hand() {
     lv_obj_set_style_bg_color(hand_pad, lv_color_hex(both ? 0x3A1724 : ui::surface), 0);
     lv_label_set_text(hand_status, both ? "Вы держитесь за руки" :
                       holding ? (partner_holding ? "" : "Ждём, когда половинка приложит палец") :
-                      partner_holding ? "Половинка держит тебя за руку!" : "Приложи палец к сердцу и держи");
+                      partner_holding ? "Половинка держит тебя за руку!" :
+                      "Стучи по сердцу — у половинки застучит. Держи — возьмёшь за руку");
     if (both) {
         // A heartbeat on the pad.
         lv_anim_t anim;
@@ -226,9 +270,7 @@ void update_hand() {
         lv_anim_delete(hand_pad, nullptr);
         lv_obj_set_style_shadow_width(hand_pad, 0, 0);
     }
-    pet_portrait_show(0, hand_panel, hand_mine, has_partner ? 168 : center, 200, 0.28f, both);
-    if (has_partner) pet_portrait_show(1, hand_panel, hand_partner, 298, 200, 0.28f, both);
-    else pet_portrait_hide(1);
+    if (both != heroes_happy || !hero_pixels[0]) paint_heroes(both);
 }
 
 void hand_pressed(lv_event_t *event) {
@@ -237,13 +279,27 @@ void hand_pressed(lv_event_t *event) {
     const bool down = code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING;
     if (down == holding) return;
     holding = down;
+    const uint32_t now = lv_tick_get();
+    if (down) {
+        pressed_at = now;
+    } else if (now - pressed_at < 300) {
+        // A tap: one beat here and on the partner's keychain.
+        if (hooks.tap) hooks.tap();
+        pulse_pad(14);
+    }
     if (hooks.hand) hooks.hand(holding);
     update_hand();
 }
 
 void build_hand(lv_obj_t *screen) {
     hand_panel = full_panel(screen);
-    ui::label(hand_panel, "Держу за руку", &bibi_font_20, ui::text, -190);
+    ui::label(hand_panel, "Сердце", &bibi_font_20, ui::text, -190);
+    for (int who = 0; who < 2; ++who) {
+        hero_canvas[who] = lv_canvas_create(hand_panel);
+        lv_obj_set_size(hero_canvas[who], hero_w, hero_h);
+        lv_obj_align(hero_canvas[who], LV_ALIGN_CENTER, who ? 62 : -62, -100);
+        lv_obj_set_clickable(hero_canvas[who], false);
+    }
     hand_status = ui::label(hand_panel, "", &bibi_font_16, ui::muted, -6);
     lv_obj_set_width(hand_status, 320);
     lv_obj_set_style_text_align(hand_status, LV_TEXT_ALIGN_CENTER, 0);
@@ -440,14 +496,14 @@ void build_menu(lv_obj_t *screen) {
     ui::label(menu_panel, "с половинкой", &bibi_font_16, ui::muted, 16);
     struct Item { icons::Icon icon; const char *name; int x, y; int which; };
     static const Item items[] = {
-        {icons::Icon::hand, "Рука", 0, -150, 0}, {icons::Icon::pencil, "Рисунок", 150, -8, 1},
+        {icons::Icon::hand, "Сердце", 0, -150, 0}, {icons::Icon::pencil, "Рисунок", 150, -8, 1},
         {icons::Icon::mood, "Настроение", 0, 128, 2}, {icons::Icon::heart, "Скучаю", -150, -8, 3},
     };
     for (const Item &item : items)
         icon_button(menu_panel, item.icon, item.name, item.x, item.y - 12, 82, [](lv_event_t *event) {
             touched();
             switch (static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(event)))) {
-                case 0: if (hooks.open_hand) hooks.open_hand(); break;  // the app knows both pets
+                case 0: if (hooks.open_hand) hooks.open_hand(); break;
                 case 1: open_draw(); break;
                 case 2: show_only(mood_panel); break;
                 default: if (hooks.wave) hooks.wave(); break;
@@ -461,12 +517,6 @@ const char *mood_word(int mood) {
     static const char *const words[mood_count] = {"Радуюсь", "Люблю", "Скучаю", "Нет сил",
                                                   "Грущу",   "Злюсь", "Много дел", "Болею"};
     return mood >= 1 && mood <= mood_count ? words[mood - 1] : "";
-}
-
-PetMood mood_pet(int mood) {
-    static const PetMood pets[mood_count] = {PetMood::happy, PetMood::love,    PetMood::sad,     PetMood::sleepy,
-                                             PetMood::sad,   PetMood::grumpy,  PetMood::curious, PetMood::cold};
-    return mood >= 1 && mood <= mood_count ? pets[mood - 1] : PetMood::idle;
 }
 
 uint32_t drawing_color(int index) { return palette[index >= 0 && index < drawing_colors ? index : 0]; }
@@ -490,10 +540,7 @@ void together_open() {
     show_only(menu_panel);
 }
 
-void together_open_hand(const PetLook &mine, const PetLook *partner) {
-    hand_mine = mine;
-    has_partner = partner != nullptr;
-    if (partner) hand_partner = *partner;
+void together_open_hand() {
     holding = false;
     partner_holding = false;
     show_only(hand_panel);
@@ -518,8 +565,7 @@ void together_close() {
     if (holding && hooks.hand) hooks.hand(false);
     holding = partner_holding = false;
     lv_anim_delete(hand_pad, nullptr);
-    pet_portrait_hide(0);
-    pet_portrait_hide(1);
+    free_heroes();
     free_draw();
     show_only(nullptr);
 }
@@ -528,6 +574,11 @@ void together_hand_partner(bool held) {
     if (held == partner_holding) return;
     partner_holding = held;
     if (!lv_obj_is_hidden(hand_panel)) update_hand();
+}
+
+void together_heart_beat() {
+    if (!hand_pad || lv_obj_is_hidden(hand_panel)) return;
+    pulse_pad(20);
 }
 
 void together_say(const char *text) {

@@ -904,6 +904,31 @@ void home_view_welcome_home(void (*done)()) {
     full_redraw = true;
 }
 
+void home_view_paint_hero(uint16_t *dst, int w, int h, int who, bool happy) {
+    static Frame *tmp;
+    if (!tmp) tmp = static_cast<Frame *>(big_alloc(sizeof(Frame)));
+    if (!tmp || !dst) return;
+    tmp->clear(0);
+    ActorDraw a;
+    a.who = who ? Who::igor : Who::sofa;
+    a.x = 77;
+    a.y = 112;
+    a.face = Face::front;
+    a.pose = happy ? Pose::cheer : Pose::stand;
+    a.frame = 1;
+    a.eyes = happy ? Eyes::happy : Eyes::open;
+    a.mouth = happy ? Mouth::open : Mouth::smile;
+    a.shadow = false;
+    draw_actor(*tmp, a, 0);
+    uint16_t colors[256];
+    Light light;
+    relight(light, colors);
+    const int ww = w / scale, wh = h / scale;
+    const int x0 = 77 - ww / 2, y0 = 113 - wh;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) dst[y * w + x] = colors[tmp->at(x0 + x / scale, y0 + y / scale)];
+}
+
 int home_view_plan_text(char *out, int capacity) {
     Clock clock;
     get_clock(clock);

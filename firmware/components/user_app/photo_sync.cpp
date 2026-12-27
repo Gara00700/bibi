@@ -6,7 +6,7 @@
 #include "bibi_wifi.h"
 #include "haptics.h"
 #include "photo_reactions.h"
-#include "pet_link.h"
+#include "couple_link.h"
 
 #include <cstring>
 #include <cstdlib>
@@ -37,7 +37,7 @@
 
 static const char *TAG = "BIBI_SYNC";
 // Album format 4 adds the TOGETHER line and reaction/anniversary notifications,
-// format 5 the PET line for the puppies (pet_link.cpp).
+// format 5 the PET line: notifications from the partner (couple_link.cpp).
 static constexpr char ALBUM_PATH[] = "album?display=5";
 static int last_http_status;
 static std::atomic_bool pairing_locked{true};
@@ -437,7 +437,7 @@ struct CoupleSummary {
 };
 
 static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, CoupleSummary &summary,
-                       PetStatus &pet) {
+                       CoupleStatus &pet) {
     char list[ALBUM_CAPACITY * 21 + 260] = {};
     size_t received;
     count = 0;
@@ -448,18 +448,15 @@ static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, Cou
     }
     char *line = list;
     pet = {};
-    pet.partner_phase = pet.partner_stage = pet.partner_form = -1;
     if (std::strncmp(line, "PET ", 4) == 0) {
         // A PET line this firmware cannot read must not stop the photos.
         char *end = std::strchr(line, '\n');
         if (!end) return false;
         *end = '\0';
-        if (!pet_link_parse(line, pet)) ESP_LOGW(TAG, "Unknown pet line: %s", line);
+        if (!couple_link_parse(line, pet)) ESP_LOGW(TAG, "Unknown PET line: %s", line);
         line = end + 1;
         if (std::strncmp(line, "PARTNER ", 8) == 0 && (end = std::strchr(line, '\n'))) {
-            *end = '\0';
-            pet_link_parse_partner(line, pet);
-            line = end + 1;
+            line = end + 1;  // the partner's old pet name: not used any more
         }
     }
     if (std::strncmp(line, "TOGETHER ", 9) == 0) {
@@ -510,7 +507,7 @@ static lv_area_t photo_area(lv_obj_t *object, int32_t side) {
             bounds.x1 + offset + side - 1, bounds.y1 + offset + side - 1};
 }
 
-// RGB565 is opaque. Never redraw the pet/room underneath a covered tile.
+// RGB565 is opaque. Never redraw the flat underneath a covered tile.
 // Outside the current square, keep the real background visible.
 static void photo_cover(lv_event_t *event) {
     if (!current_photo) return;
@@ -995,7 +992,7 @@ static void sync_task(void *) {
                 size_t count;
                 uint32_t seconds = 0;
                 CoupleSummary update;
-                PetStatus pet;
+                CoupleStatus pet;
                 if (read_album(versions, count, seconds, update, pet)) {
                     album_connection = ServerStatus::ready;
                     album_failures = 0;
@@ -1009,7 +1006,7 @@ static void sync_task(void *) {
                         }
                         lvgl_unlock();
                     }
-                    pet_link_run(pet);
+                    couple_link_run(pet);
                 } else if (last_http_status == 401 || last_http_status == 403) {
                     lose_pairing();
                     continue;

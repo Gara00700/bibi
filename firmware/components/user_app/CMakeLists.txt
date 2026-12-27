@@ -1,5 +1,5 @@
 idf_component_register(
-  SRCS "user_app.cpp" "photo_sync.cpp" "photo_reactions.cpp" "bibi_wifi.cpp" "pet.cpp" "tama.cpp" "genes.cpp" "album.cpp" "shop.cpp" "family.cpp" "pet_link.cpp" "icons.cpp" "room.cpp" "catch_game.cpp" "minigames.cpp" "together.cpp" "power_fx.cpp" "update_fx.cpp" "near.cpp" "goals.cpp" "pet_art.c" "reaction_art.c" "haptics.cpp"
+  SRCS "user_app.cpp" "photo_sync.cpp" "photo_reactions.cpp" "bibi_wifi.cpp" "couple_link.cpp" "icons.cpp" "together.cpp" "power_fx.cpp" "update_fx.cpp" "near.cpp" "reaction_art.c" "haptics.cpp"
        "bibi_server.cpp" "bibi_ota.cpp" "ui.cpp"
        "home_art.c" "home_gfx.cpp" "home_actor.cpp" "home_life.cpp" "home_scene.cpp" "home_prologue.cpp" "home_view.cpp" "home_gift.cpp"
        "bibi_font_16.c" "bibi_font_20.c" "bibi_font_26.c"
