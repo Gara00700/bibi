@@ -393,6 +393,10 @@ class PetTests(CoupleTests):
         self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["cmd", "3"])
         self.assertTrue(self.pet(CODE_A, KEY_A, "cmd/3").startswith("WAIT "))
         self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/cmd/12", device=KEY_A)[0], 400)
+        # The ring of build 24: tickle (8) and heart (9) go through; walk and tea_call (6, 7) only by invitation.
+        for value, status in ((14, 400), (17, 200), (19, 200), (20, 400)):
+            with patch.object(app.link, "COMMAND_EVERY", 0):
+                self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/cmd/{value}", device=KEY_A)[0], status, value)
         # With DeepSeek: a short line in glyphs the keychain can draw.
         fake = lambda body: {"choices": [{"message": {"content": "«Иди ко мне, солнце! 😊»"}}]}
         with app.ACCOUNTS.connect() as db:

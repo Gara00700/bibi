@@ -26,7 +26,7 @@ WAVE_EVERY = 120            # seconds between two "I miss you" waves of one keyc
 MEET_EVERY = 3 * 3600       # a meeting nearby counts once per three hours
 
 
-COMMANDS = 6                # home_life.h: Command (the ring of your own hero)
+RING = (0, 1, 2, 3, 4, 5, 8, 9)   # home_life.h: ring_order (8 tickle, 9 heart since build 24)
 INVITES = 3                 # 1 «Прилипнуть» (a hug), 2 «Гулять?» 15 minutes, 3 «Чай и созвон»
 INVITE_TTL = 30 * 60        # an unanswered invitation fades; it never becomes a yes
 ANSWERS = 2                 # 1 yes, 2 later

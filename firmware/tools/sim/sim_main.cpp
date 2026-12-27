@@ -216,7 +216,7 @@ int main(int argc, char **argv) {
             lv_label_set_text(ui::me_value, "Игорь");
             lv_label_set_text(ui::near_value, "Половинка рядом");
             lv_label_set_text(ui::wifi_value, "Телефон: iPhone Ани");
-            lv_label_set_text(ui::update_value, "Сборка 23, проверить");
+            lv_label_set_text(ui::update_value, "Сборка 24, проверить");
             lv_obj_set_hidden(ui::settings_panel, false);
             lv_obj_update_layout(ui::settings_panel);
             ui::scroll_settings_to(1, false);

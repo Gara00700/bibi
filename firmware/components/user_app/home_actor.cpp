@@ -127,6 +127,67 @@ void front_arms(Pose pose, int frame, ArmPose &l, ArmPose &r) {
         case Pose::reach:
             r = {3, -1, 5, -5};
             break;
+        case Pose::yawn:
+            r = {2, 2, -4, -2};
+            break;
+        case Pose::think:
+            r = {3, 3, -3, -1};
+            l = {0, 5, 4, 5};   // the other arm under the elbow
+            break;
+        case Pose::facepalm:
+            r = {2, 0, -4, -7};
+            break;
+        case Pose::clap:
+            l = alt ? ArmPose{0, 3, 5, 2} : ArmPose{-1, 3, 2, 3};
+            r = alt ? ArmPose{0, 3, -4, 2} : ArmPose{1, 3, -1, 3};
+            break;
+        case Pose::heart_hands:
+            l = {-5, -9, 4, -19};
+            r = {5, -9, -3, -19};
+            break;
+        case Pose::scratch:
+            r = {4, -4, 1, alt ? -15 : -14};
+            break;
+        case Pose::blow_kiss:
+            r = alt ? ArmPose{4, 0, 7, -4} : ArmPose{2, 2, -4, -1};
+            break;
+        case Pose::phone_call:
+            r = {3, 1, 2, -7};
+            break;
+        case Pose::cross_arms:
+            l = {1, 4, 7, 4};
+            r = {-1, 4, -6, 5};
+            break;
+        case Pose::laugh:
+            l = {-2, 5, 3, 6};
+            r = {2, 5, -2, 6};
+            break;
+        case Pose::jump:
+            l = {-3, -3, -5, -9};
+            r = {3, -3, 4, -9};
+            break;
+        case Pose::point:
+            r = {4, 2, 8, 1};
+            break;
+        case Pose::tickle:
+            l = {0, 3, alt ? 4 : 3, alt ? 1 : 2};
+            r = {0, 3, alt ? -3 : -2, alt ? 2 : 1};
+            break;
+        case Pose::pillow_swing:
+            r = alt ? ArmPose{3, -3, 2, -10} : ArmPose{4, 1, 7, -2};
+            l = alt ? ArmPose{-3, -3, -1, -10} : ArmPose{-1, 4, -2, 8};
+            break;
+        case Pose::high_five:
+            r = {4, -3, 6, -9};
+            break;
+        case Pose::sit_doze:
+            l = {0, 4, 3, 7};
+            r = {0, 4, -3, 7};
+            break;
+        case Pose::sit_floor:
+            l = {-2, 5, 1, 8};
+            r = {2, 5, -1, 8};
+            break;
         default:
             break;
     }
@@ -192,12 +253,63 @@ void side_arms(Pose pose, int frame, ArmPose &near, ArmPose &far) {
             near = alt ? ArmPose{2, -2, 4, -6} : ArmPose{2, 3, 5, 5};
             far = alt ? ArmPose{2, 3, 5, 5} : ArmPose{2, -2, 4, -6};
             break;
+        case Pose::yawn:
+            near = {3, 2, 5, -3};
+            break;
+        case Pose::think:
+            near = {3, 3, 4, -2};
+            break;
+        case Pose::facepalm:
+            near = {3, 1, 4, -6};
+            break;
+        case Pose::clap:
+            near = {3, 3, alt ? 6 : 5, 2};
+            far = {3, 3, alt ? 6 : 7, 2};
+            break;
+        case Pose::heart_hands:
+        case Pose::jump:
+            near = {2, -4, 2, -10};
+            far = {1, -4, 1, -10};
+            break;
+        case Pose::scratch:
+            near = {1, -4, -2, alt ? -14 : -13};
+            break;
+        case Pose::blow_kiss:
+            near = alt ? ArmPose{5, 0, 9, -3} : ArmPose{3, 2, 5, -2};
+            break;
+        case Pose::phone_call:
+            near = {2, 2, 2, -7};
+            break;
+        case Pose::cross_arms:
+            near = {2, 4, 4, 4};
+            far = {2, 4, 4, 5};
+            break;
+        case Pose::laugh:
+            near = {2, 5, 3, 6};
+            break;
+        case Pose::point:
+            near = {4, 1, 8, 0};
+            break;
+        case Pose::tickle:
+            near = {5, 2, 8, alt ? 1 : 2};
+            far = {5, 2, 8, alt ? 2 : 1};
+            break;
+        case Pose::pillow_swing:
+            near = alt ? ArmPose{2, -3, 1, -10} : ArmPose{4, 1, 8, -1};
+            far = alt ? ArmPose{1, -3, 0, -10} : ArmPose{4, 1, 8, 0};
+            break;
+        case Pose::high_five:
+            near = {3, -2, 6, -7};
+            break;
+        case Pose::bow:
+            near = {1, 4, 2, 8};
+            break;
         default:
             break;
     }
 }
 
-void face_front(Frame &f, int hx, int hy, const ActorDraw &a, bool blink) {
+void face_front(Frame &f, int hx, int hy, const ActorDraw &a, bool blink, uint32_t t = 0) {
     // hx, hy: the head sprite's top-left corner.
     Eyes eyes = a.eyes;
     if (blink && (eyes == Eyes::open || eyes == Eyes::side_left || eyes == Eyes::side_right || eyes == Eyes::sad))
@@ -236,6 +348,46 @@ void face_front(Frame &f, int hx, int hy, const ActorDraw &a, bool blink) {
                 f.put(x - 1, ey + 1, HC_INK);
                 f.rect(x, ey + 2, x + 1, ey + 2, HC_INK);
                 f.put(x + 2, ey + 1, HC_INK);
+                break;
+            case Eyes::heart:
+                f.put(x - 1, ey, HC_EMOTE_HEART);
+                f.put(x + 2, ey, HC_EMOTE_HEART);
+                f.rect(x - 1, ey + 1, x + 2, ey + 1, HC_EMOTE_HEART);
+                f.rect(x, ey + 2, x + 1, ey + 2, HC_EMOTE_HEART);
+                f.put(x, ey, HC_INK);
+                f.put(x + 1, ey, HC_INK);
+                break;
+            case Eyes::angry:
+                f.rect(x, ey + 1, x + 1, ey + 2, HC_INK);
+                f.put(i == 0 ? x : x + 1, ey + 2, a.who == Who::sofa ? HC_IRIS : HC_IRIS_IGOR);
+                if (i == 0) {
+                    f.put(x - 1, ey - 2, HC_INK);
+                    f.rect(x, ey - 1, x + 1, ey - 1, HC_INK);
+                } else {
+                    f.put(x + 2, ey - 2, HC_INK);
+                    f.rect(x, ey - 1, x + 1, ey - 1, HC_INK);
+                }
+                break;
+            case Eyes::star:
+                f.rect(x, ey, x + 1, ey + 2, HC_INK);
+                f.rect(x, ey + 2, x + 1, ey + 2, a.who == Who::sofa ? HC_IRIS : HC_IRIS_IGOR);
+                f.put(x, ey, HC_WHITE);
+                f.put(x + 1, ey + 1, HC_WHITE);
+                if ((t / 300) % 2 == static_cast<uint32_t>(i)) f.put(i == 0 ? x - 2 : x + 3, ey - 1, HC_STAR);
+                break;
+            case Eyes::dizzy:
+                f.put(x - 1, ey, HC_INK);
+                f.put(x + 2, ey, HC_INK);
+                f.rect(x, ey + 1, x + 1, ey + 1, HC_INK);
+                f.put(x - 1, ey + 2, HC_INK);
+                f.put(x + 2, ey + 2, HC_INK);
+                break;
+            case Eyes::teary:
+                f.rect(x, ey, x + 1, ey + 2, HC_INK);
+                f.rect(x, ey + 2, x + 1, ey + 2, HC_WATER);
+                f.put(x, ey, HC_WHITE);
+                f.put(i == 0 ? x - 1 : x + 2, ey - 2, HC_INK);
+                if (i == 0) f.put(x - 1, ey + 3 + static_cast<int>((t / 180) % 4), HC_WATER);
                 break;
             case Eyes::wink:
                 if (i == 1) {
@@ -282,6 +434,27 @@ void face_front(Frame &f, int hx, int hy, const ActorDraw &a, bool blink) {
             f.rect(mx - 1, my, mx + 2, my, HC_INK);
             f.rect(mx, my + 1, mx + 1, my + 1, HC_BLUSH);
             break;
+        case Mouth::cat:
+            f.put(mx - 2, my, HC_INK);
+            f.put(mx - 1, my + 1, HC_INK);
+            f.rect(mx, my, mx + 1, my, HC_INK);
+            f.put(mx + 2, my + 1, HC_INK);
+            f.put(mx + 3, my, HC_INK);
+            break;
+        case Mouth::wobble:
+            f.put(mx - 1, my + 1, HC_INK);
+            f.rect(mx, my, mx + 1, my, HC_INK);
+            f.put(mx + 2, my + 1, HC_INK);
+            break;
+        case Mouth::kiss:
+            f.rect(mx, my, mx + 1, my + 1, HC_LIP);
+            f.put(mx + 2, my, HC_INK);
+            f.put(mx + 2, my + 1, HC_INK);
+            break;
+        case Mouth::yawn:
+            f.rect(mx - 1, my - 1, mx + 2, my + 2, HC_INK);
+            f.rect(mx, my, mx + 1, my + 1, HC_MOUTH);
+            break;
     }
 }
 
@@ -304,6 +477,23 @@ void face_side(Frame &f, const Placer &p, int hy, const ActorDraw &a, bool blink
             f.rect(ex, ey + 1, ex + 1, ey + 1, HC_INK);
             f.put(ex + 2, ey + 2, HC_INK);
             break;
+        case Eyes::heart:
+            f.rect(ex, ey + 1, ex + 1, ey + 1, HC_EMOTE_HEART);
+            f.put(ex, ey, HC_EMOTE_HEART);
+            f.put(ex + 1, ey, HC_EMOTE_HEART);
+            f.put(p.flip ? ex + 1 : ex, ey + 2, HC_EMOTE_HEART);
+            break;
+        case Eyes::dizzy:
+            f.put(ex - 1, ey, HC_INK);
+            f.put(ex + 1, ey, HC_INK);
+            f.put(ex, ey + 1, HC_INK);
+            f.put(ex - 1, ey + 2, HC_INK);
+            f.put(ex + 1, ey + 2, HC_INK);
+            break;
+        case Eyes::angry:
+            f.rect(ex, ey + 1, ex + 1, ey + 2, HC_INK);
+            f.rect(ex - 1, ey - 1, ex + 2, ey - 1, HC_INK);
+            break;
         default:
             f.rect(ex, ey, ex + 1, ey + 2, HC_INK);
             f.rect(ex, ey + 2, ex + 1, ey + 2, a.who == Who::sofa ? HC_IRIS : HC_IRIS_IGOR);
@@ -321,8 +511,19 @@ void face_side(Frame &f, const Placer &p, int hy, const ActorDraw &a, bool blink
             f.put(p.flip ? mx : mx - 1, hy + 16, HC_MOUTH);
             break;
         case Mouth::smile:
+        case Mouth::cat:
             f.put(mx, hy + 15, HC_INK);
             f.put(p.px(7), hy + 16, HC_INK);
+            break;
+        case Mouth::yawn:
+            f.rect(mx - 1, hy + 14, mx, hy + 17, HC_INK);
+            f.put(p.flip ? mx : mx - 1, hy + 15, HC_MOUTH);
+            f.put(p.flip ? mx : mx - 1, hy + 16, HC_MOUTH);
+            break;
+        case Mouth::kiss:
+            f.put(mx, hy + 15, HC_LIP);
+            f.put(mx, hy + 16, HC_LIP);
+            f.put(p.px(9), hy + 15, HC_INK);
             break;
         default:
             f.put(mx, hy + 16, HC_INK);
@@ -367,12 +568,52 @@ int actor_top(const ActorDraw &a) {
         case Pose::sit_lean:
         case Pose::sit_eat:
         case Pose::sit_type:
-        case Pose::sit_read: return a.y - 26 - a.lift;
+        case Pose::sit_read:
+        case Pose::sit_doze: return a.y - 26 - a.lift;
+        case Pose::sit_floor: return a.y - 29 - a.lift;
+        case Pose::bow: return a.y - 29 - a.lift;
         default: return a.y - 32 - a.lift;
     }
 }
 
-void draw_actor(Frame &f, const ActorDraw &a, uint32_t t) {
+bool pose_seated(Pose pose) {
+    return pose == Pose::sit || pose == Pose::sit_side || pose == Pose::sit_lean || pose == Pose::sit_eat ||
+           pose == Pose::sit_type || pose == Pose::sit_read || pose == Pose::sit_doze || pose == Pose::sit_floor;
+}
+
+namespace {
+
+// A pose's own face when the caller left the everyday one (open eyes, a smile).
+ActorDraw with_pose_face(const ActorDraw &in) {
+    ActorDraw a = in;
+    if (a.eyes != Eyes::open || a.mouth != Mouth::smile) return a;
+    const bool alt = a.frame & 1;
+    switch (a.pose) {
+        case Pose::yawn: a.eyes = Eyes::closed; a.mouth = Mouth::yawn; break;
+        case Pose::laugh: a.eyes = Eyes::happy; a.mouth = alt ? Mouth::grin : Mouth::open; break;
+        case Pose::sit_doze: a.eyes = Eyes::closed; a.mouth = (a.frame % 4) == 3 ? Mouth::o : Mouth::flat; break;
+        case Pose::bow: a.eyes = Eyes::closed; break;
+        case Pose::heart_hands: a.eyes = Eyes::happy; a.mouth = Mouth::cat; a.blush = true; break;
+        case Pose::blow_kiss: a.eyes = alt ? Eyes::wink : Eyes::closed; a.mouth = Mouth::kiss; a.blush = true; break;
+        case Pose::cross_arms: a.eyes = Eyes::angry; a.mouth = Mouth::pout; break;
+        case Pose::think: a.eyes = (a.frame / 3) % 2 ? Eyes::side_left : Eyes::side_right; a.mouth = Mouth::flat; break;
+        case Pose::facepalm: a.eyes = Eyes::closed; a.mouth = Mouth::wobble; break;
+        case Pose::tickle: a.eyes = Eyes::happy; a.mouth = Mouth::grin; break;
+        case Pose::jump:
+        case Pose::high_five:
+        case Pose::clap: a.eyes = Eyes::happy; a.mouth = Mouth::open; break;
+        case Pose::scratch: a.eyes = Eyes::happy; a.mouth = Mouth::wobble; a.blush = true; break;
+        case Pose::phone_call: a.mouth = (a.frame % 3) ? Mouth::open : Mouth::smile; break;
+        case Pose::pillow_swing: a.eyes = Eyes::happy; a.mouth = Mouth::grin; break;
+        default: break;
+    }
+    return a;
+}
+
+}  // namespace
+
+void draw_actor(Frame &f, const ActorDraw &in, uint32_t t) {
+    const ActorDraw a = with_pose_face(in);
     const Look &look = looks[static_cast<int>(a.who)];
     const bool blink = blinking(a.who, t + (a.who == Who::igor ? 1700 : 0));
     const bool sofa = a.who == Who::sofa;
@@ -392,21 +633,32 @@ void draw_actor(Frame &f, const ActorDraw &a, uint32_t t) {
 
     const bool side = a.face == Face::right || a.face == Face::left;
     const bool flip = a.face == Face::left;
-    const bool seated = a.pose == Pose::sit || a.pose == Pose::sit_side || a.pose == Pose::sit_lean ||
-                        a.pose == Pose::sit_eat || a.pose == Pose::sit_type || a.pose == Pose::sit_read;
+    const bool floor = a.pose == Pose::sit_floor;
+    const bool seated = pose_seated(a.pose) && !floor;
     const bool side_seat = a.pose == Pose::sit_side || a.pose == Pose::sit_eat;
     int bob = a.lift;
     if (a.pose == Pose::walk && (a.frame & 1)) bob += 1;
     if (a.pose == Pose::stretch) bob += 1;
+    if (a.pose == Pose::laugh && (a.frame & 1)) bob += 1;
+    if (a.pose == Pose::jump) {
+        static const int8_t arc[6] = {0, 3, 5, 6, 5, 3};
+        bob += arc[a.frame % 6];
+    }
+    if (a.pose == Pose::clap && (a.frame % 4) == 1) bob += 1;
     const int y = a.y - bob;
     const int x = a.x;
     // Body anchor: the hem of the torso.
-    const int hem = seated ? y : y - 6;
+    const int hem = seated ? y : floor ? y - 3 : y - 6;
     const int torso_y = hem - 10;
     int head_y = torso_y - 16 - breath;
     if (a.pose == Pose::sit_lean) head_y += 2;
+    if (a.pose == Pose::sit_doze) head_y += 1 + ((a.frame % 4) == 3 ? 0 : 1);
+    if (a.pose == Pose::bow) head_y += 3;
+    if (a.pose == Pose::laugh && (a.frame & 1)) head_y -= 1;
+    // Sofa's loose hair follows the steps.
+    const int sway = sofa && a.pose == Pose::walk ? ((a.frame >> 1) & 1) : 0;
 
-    if (a.shadow && !seated) f.shadow(a.x, a.y, 7);
+    if (a.shadow && !seated) f.shadow(a.x, a.y, a.pose == Pose::jump ? 7 - bob / 3 : 7);
     auto hat = [&] {
         if (a.hat == 1) f.blit(HS_PANCAKE_HEAD, x - 3, head_y - 1);
         if (a.hat == 2 && a.face != Face::back) f.blit(HS_FOAM, (a.face == Face::right ? x + 3 : a.face == Face::left ? x - 7 : x - 2), head_y + 13);
@@ -415,7 +667,13 @@ void draw_actor(Frame &f, const ActorDraw &a, uint32_t t) {
     Placer p{f, x, 0, flip};
 
     // Legs.
-    if (!seated) {
+    if (floor) {
+        // Cross-legged: the knees out to the sides, the feet tucked in.
+        leg(f, x - 7, y - 3, x + 6, y - 1, look.pants);
+        f.rect(x - 1, y - 2, x, y - 1, look.pants_d);
+        shoe(f, x - 4, y, 3);
+        shoe(f, x + 1, y, 3);
+    } else if (!seated) {
         if (side) {
             static const int8_t stride[4] = {0, 2, 0, -2};
             const int s = a.pose == Pose::walk ? stride[a.frame & 3] : 0;
@@ -452,7 +710,7 @@ void draw_actor(Frame &f, const ActorDraw &a, uint32_t t) {
         // Far arm behind the body.
         const int fsx = p.px(1);
         arm(f, fsx, sh_y, p.px(1 + far.ex), sh_y + far.ey, p.px(1 + far.hx), sh_y + far.hy, sleeve, true);
-        if (sofa) p.sprite(HS_SOFA_HAIR_SIDE, -12 + a.braid_lag, head_y + 13);
+        if (sofa) p.sprite(HS_SOFA_HAIR_SIDE, -12 + a.braid_lag - sway, head_y + 13 + sway);
         p.sprite(a.pyjamas ? look.pj_side : look.torso_side, -7, torso_y);
         p.sprite(look.head_side, -10, head_y);
         face_side(f, p, head_y, a, blink);
@@ -477,11 +735,11 @@ void draw_actor(Frame &f, const ActorDraw &a, uint32_t t) {
 
     ArmPose l, r;
     front_arms(a.pose, a.frame, l, r);
-    if (sofa) f.blit(HS_SOFA_HAIR_FRONT, x - 11 + a.braid_lag, head_y + 13);
+    if (sofa) f.blit(HS_SOFA_HAIR_FRONT, x - 11 + a.braid_lag, head_y + 13 + sway);
     f.blit(a.pyjamas ? look.pj_front : look.torso_front, x - 8, torso_y);
     const int hx = x - 11 + (a.pose == Pose::sit_lean ? (sofa ? 2 : -2) : 0);
     f.blit(look.head_front, hx, head_y);
-    face_front(f, hx, head_y, a, blink);
+    face_front(f, hx, head_y, a, blink, t);
     arm(f, x - 6, sh_y, x - 6 + l.ex, sh_y + l.ey, x - 6 + l.hx, sh_y + l.hy, sleeve);
     arm(f, x + 5, sh_y, x + 5 + r.ex, sh_y + r.ey, x + 5 + r.hx, sh_y + r.hy, sleeve);
     if (a.item != Item::none) {

@@ -463,15 +463,13 @@ void apply_overrides(uint32_t now) {
             h.emote_age = now - o.started;
             continue;
         }
-        if (o.pose == Pose::hand_out && !h.busy && h.draw.pose != Pose::sit && h.draw.pose != Pose::sit_read &&
-            h.draw.pose != Pose::sit_type && h.draw.pose != Pose::sit_lean) {
+        const bool seated = pose_seated(h.draw.pose) && h.draw.pose != Pose::sit_side && h.draw.pose != Pose::sit_eat;
+        if (o.pose == Pose::hand_out && !h.busy && !seated) {
             h.draw.pose = Pose::hand_out;
             h.draw.face = Face::front;
             h.draw.item = Item::none;
         }
         if (o.pose == Pose::wave && !h.busy) {
-            const bool seated = h.draw.pose == Pose::sit || h.draw.pose == Pose::sit_read ||
-                                h.draw.pose == Pose::sit_type || h.draw.pose == Pose::sit_lean;
             if (!seated) {
                 h.draw.pose = Pose::wave;
                 h.draw.face = Face::front;
@@ -731,7 +729,7 @@ void start_command(int which, int hero, bool remote) {
 void open_ring(int hero, uint32_t now) {
     if (!ring) return;
     ring_hero = hero;
-    lv_label_set_text(ring_title, hero ? "Что сделать Игорю?" : "Что сделать Софе?");
+    lv_label_set_text(ring_title, hero ? "Что сделать\nИгорю?" : "Что сделать\nСофе?");
     lv_obj_set_hidden(ring, false);
     lv_obj_move_foreground(ring);
     (void)now;
@@ -747,30 +745,31 @@ void build_ring(lv_obj_t *screen) {
     lv_obj_set_scrollable(ring, false);
     lv_obj_add_event_cb(ring, [](lv_event_t *) { close_ring(); }, LV_EVENT_CLICKED, nullptr);
     ring_title = text(ring, &bibi_font_20, cream);
+    lv_obj_set_style_text_align(ring_title, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(ring_title, LV_ALIGN_CENTER, 0, 0);
     for (int i = 0; i < ring_commands; ++i) {
-        const float angle = (-90 + 60 * i) * 0.0174533f;
+        // Eight places around the hero, every 45 degrees from the top.
+        const int16_t deg = static_cast<int16_t>(-90 + 360 / ring_commands * i);
         lv_obj_t *b = lv_button_create(ring);
         lv_obj_remove_style_all(b);
-        lv_obj_set_size(b, 128, 52);
-        lv_obj_align(b, LV_ALIGN_CENTER, static_cast<int>(lv_trigo_cos(static_cast<int16_t>(-90 + 60 * i)) * 150 / 32767),
-                     static_cast<int>(lv_trigo_sin(static_cast<int16_t>(-90 + 60 * i)) * 150 / 32767));
-        (void)angle;
-        lv_obj_set_style_radius(b, 26, 0);
+        lv_obj_set_size(b, 114, 46);
+        lv_obj_align(b, LV_ALIGN_CENTER, static_cast<int>(lv_trigo_cos(deg) * 168 / 32767),
+                     static_cast<int>(lv_trigo_sin(deg) * 168 / 32767));
+        lv_obj_set_style_radius(b, 23, 0);
         lv_obj_set_style_bg_color(b, lv_color_hex(0x251D19), 0);
         lv_obj_set_style_bg_color(b, lv_color_hex(0x3B2219), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(b, lv_color_hex(0xFF8A5B), 0);
         lv_obj_set_style_border_width(b, 2, 0);
         lv_obj_t *l = text(b, &bibi_font_16, cream);
-        lv_label_set_text(l, command_title(i));
+        lv_label_set_text(l, command_title(ring_order[i]));
         lv_obj_center(l);
         lv_obj_add_event_cb(b, [](lv_event_t *e) {
             const int which = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
             close_ring();
             start_command(which, ring_hero, false);
             lv_event_stop_bubbling(e);
-        }, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+        }, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(ring_order[i])));
         ring_buttons[i] = b;
     }
     lv_obj_set_hidden(ring, true);

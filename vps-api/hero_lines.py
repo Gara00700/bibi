@@ -20,7 +20,8 @@ MOST_PER_DAY = 300          # lines per couple a day; then the keychain's own
 MOST_CHARS = 48             # fits the speech bubble
 
 # Firmware commands (home_life.h: Command) and what the hero does.
-COMMANDS = ["целует", "обнимает", "приносит чай", "наводит порядок дома", "танцует для", "смешит"]
+COMMANDS = {0: "целует", 1: "обнимает", 2: "приносит чай", 3: "наводит порядок дома", 4: "танцует для",
+            5: "смешит", 8: "щекочет", 9: "показывает сердечко из ладоней для"}
 NAMES = ["Софа", "Игорь"]
 
 # Glyphs the keychain's font has: Latin, Cyrillic, digits, punctuation, — … °.
@@ -106,7 +107,7 @@ def day_pack(db, couple_id, day, ask_api=None):
     if not os.environ.get("DEEPSEEK_API_KEY") and ask_api is None:
         return []
     wanted = []
-    for command, action in enumerate(COMMANDS):
+    for command, action in COMMANDS.items():
         for hero in (0, 1):
             other = "" if command == 3 else f" {NAMES[1 - hero]}"
             wanted.append(f'"{command}-{hero}": {NAMES[hero]} {action}{other}')
@@ -122,7 +123,7 @@ def day_pack(db, couple_id, day, ask_api=None):
     except Exception:  # noqa: BLE001 - no pack today; the keychain keeps its own lines
         return []
     pack = []
-    for command in range(len(COMMANDS)):
+    for command in COMMANDS:
         for hero in (0, 1):
             for text in (data.get(f"{command}-{hero}") or [])[:PACK_SLOTS]:
                 line = clean(str(text))

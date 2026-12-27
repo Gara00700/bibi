@@ -17,6 +17,7 @@ enum class Spot : uint8_t {
     h_door_l, h_door_r, h_front, h_bed_l, h_bed_r, h_bed_edge, h_sofa_l, h_sofa_r, h_desk, h_desk_side,
     h_rug, h_window, h_side_table, h_rug_l, h_rug_r, h_lamp,
     b_door, b_sink, b_toilet, b_wait, b_shower, b_mid, b_sink_r,
+    h_sofa_front,   // standing in front of the sofa
     out,
     count
 };
@@ -102,9 +103,17 @@ Room spot_room(Spot spot);
 enum class Command : uint8_t {
     kiss, hug, tea, tidy, dance, joke,   // the ring of your own hero
     walk, tea_call,                      // after a yes to «Гулять?» / «Чай и созвон»: both, 15 minutes
+    tickle, heart,                       // also in the ring (added with build 24)
     count
 };
-constexpr int ring_commands = 6;
+// The ring around your own hero: which command sits in each of its places.
+constexpr int ring_commands = 8;
+constexpr uint8_t ring_order[ring_commands] = {0, 1, 2, 3, 4, 5, 8, 9};
+inline bool command_in_ring(int command) {
+    for (uint8_t c : ring_order)
+        if (c == command) return true;
+    return false;
+}
 struct Interrupt {
     int8_t command = -1;      // Command, or -1 for none
     uint8_t actor = 0;        // 0 Sofa, 1 Igor

@@ -48,6 +48,7 @@ const SpotInfo spots[] = {
     {bath, 120, 92, Face::front, "b_shower"},
     {bath, 70, 112, Face::front, "b_mid"},
     {bath, 46, 100, Face::left, "b_sink_r"},
+    {hall, 86, 100, Face::left, "h_sofa_front"},
     {outside, 131, 95, Face::front, "out"},
 };
 static_assert(sizeof(spots) / sizeof(spots[0]) == static_cast<int>(Spot::count), "spots");
@@ -432,6 +433,169 @@ const Step forgot_keys[] = {
 };
 const char *const keys_lines[] = {"Ключи забыли!"};
 
+// 13. Morning exercise: stretches and jumps on the rug, one runs out of
+// breath and sits down, the other laughs, a high five.
+const Step exercise[] = {
+    S_GO(0, h_rug_l), S_GO(1, h_rug_r),
+    S_SYNC,
+    S_FACE(0, front), S_FACE(1, front), S_DO(0, stretch, 0, 1600), S_DO(1, stretch, 0, 1600),
+    S_SYNC,
+    S_DO(0, jump, 12, 2160), S_DO(1, jump, 12, 2160),
+    S_SYNC,
+    S_DO(0, clap, 22, 1320), S_DO(1, clap, 22, 1320),
+    S_SYNC,
+    S_EXPR(1, dizzy, wobble), S_EMO(1, sweat, 1800), S_DO(1, sit_floor, 0, 1800),
+    S_EXPR(0, happy, open), S_DO(0, laugh, 18, 1800),
+    S_SYNC,
+    S_EXPR(1, open, smile), S_DO(1, stand, 0, 300), S_GO(0, h_rug), S_FACE(0, right), S_FACE(1, left),
+    S_EXPR(0, happy, open),
+    S_EXPR(1, happy, open), S_SAY(0, 0, 1500), S_DO(0, high_five, 0, 1300), S_DO(1, high_five, 0, 1300),
+    S_EMO(0, spark, 1300),
+    S_SYNC,
+    S_EXPR(0, open, smile), S_EXPR(1, open, smile), S_DO(0, stand, 0, 400), S_DO(1, stand, 0, 400),
+};
+const char *const exercise_lines[] = {"Ещё круг?"};
+
+// 14. Boo!: role 0 works at the desk, role 1 sneaks up and scares them; a
+// jump, a sulk, then both laugh.
+const Step boo[] = {
+    S_GO(0, h_desk), S_PROP(0, P_LAPTOP, 1), S_DO(0, sit_type, 14, 4200),
+    S_WAIT(1, 700), S_EXPR(1, wink, cat), S_GO(1, h_desk_side), S_FACE(1, left), S_DO(1, tickle, 40, 900),
+    S_SYNC,
+    S_EXPR(1, happy, grin), S_SAY(1, 0, 1200), S_DO(1, cheer, 0, 1200),
+    S_EXPR(0, wide, o), S_EMO(0, bang, 900), S_HOP(0, 450), S_DO(0, sit, 0, 750),
+    S_SYNC,
+    S_EXPR(0, angry, pout), S_DO(0, sit, 0, 1500), S_EXPR(1, open, smile), S_DO(1, scratch, 30, 1500),
+    S_SYNC,
+    S_EXPR(0, happy, grin), S_EMO(0, hearts, 1800), S_HOP(0, 360), S_HOP(0, 360), S_DO(0, sit, 0, 1080),
+    S_DO(1, laugh, 18, 1800),
+    S_SYNC,
+    S_EXPR(0, open, smile), S_EXPR(1, open, smile), S_DO(0, sit_type, 14, 600), S_DO(1, stand, 0, 600),
+};
+const char *const boo_lines[] = {"Бу!"};
+
+// 15. A pillow fight by the bed before sleep; the blanket ends up a mess.
+const Step pillow_fight[] = {
+    S_GO(0, h_bed_edge), S_GO(1, h_desk_side),
+    S_SYNC,
+    S_FACE(0, right), S_FACE(1, left), S_HOLD(0, pillow), S_HOLD(1, pillow), S_EXPR(0, wink, grin), S_SAY(0, 0, 1300),
+    S_DO(0, pillow_swing, 0, 1300), S_EXPR(1, wide, o), S_DO(1, stand, 0, 1300),
+    S_SYNC,
+    S_DO(0, pillow_swing, 22, 2400), S_EMO(1, bang, 700), S_EXPR(1, happy, grin), S_DO(1, pillow_swing, 26, 2400),
+    S_EMO(0, spark, 2400),
+    S_SYNC,
+    S_HOLD(1, none), S_EXPR(1, dizzy, open), S_EMO(1, spark, 1000), S_DO(1, stand, 0, 1100), S_EXPR(0, happy, open),
+    S_DO(0, cheer, 24, 1100),
+    S_SYNC,
+    S_HOLD(0, none), S_EXPR(0, happy, open), S_EXPR(1, happy, open), S_DO(0, laugh, 18, 2000), S_DO(1, laugh, 20, 2000),
+    S_EMO(0, hearts, 2000), S_PROP(0, P_BLANKET, 3),
+    S_SYNC,
+    S_EXPR(0, open, smile), S_EXPR(1, open, smile), S_DO(0, stand, 0, 500), S_DO(1, stand, 0, 500),
+};
+const char *const pillow_lines[] = {"Защищайся!"};
+
+// 16. Tickles: role 0 reads on the sofa, role 1 creeps up and tickles them
+// until they laugh to tears, then sits down close.
+const Step tickle[] = {
+    S_GO(0, h_sofa_l), S_HOLD(0, book), S_DO(0, sit_read, 0, 3600),
+    S_WAIT(1, 700), S_EXPR(1, wink, cat), S_GO(1, h_sofa_front), S_FACE(1, left), S_DO(1, stand, 0, 400),
+    S_SYNC,
+    S_SAY(1, 0, 1300), S_DO(1, tickle, 12, 2600),
+    S_HOLD(0, none), S_EXPR(0, happy, grin), S_HOP(0, 380), S_HOP(0, 380), S_HOP(0, 380), S_DO(0, sit, 0, 1460),
+    S_SYNC,
+    S_SAY(0, 1, 1500), S_EXPR(0, teary, grin), S_HOP(0, 340), S_HOP(0, 340), S_HOP(0, 340), S_HOP(0, 340),
+    S_DO(1, tickle, 12, 1360),
+    S_SYNC,
+    S_EXPR(1, happy, open), S_DO(1, laugh, 18, 1600), S_EXPR(0, happy, open), S_EMO(0, hearts, 1600),
+    S_DO(0, sit, 0, 1600),
+    S_SYNC,
+    S_EXPR(1, open, smile), S_GO(1, h_sofa_r),
+    S_SYNC,
+    S_EXPR(0, happy, smile), S_EXPR(1, happy, smile), S_DO(0, sit_lean, 0, 2400), S_DO(1, sit_lean, 0, 2400),
+    S_EMO(1, heart, 1600),
+};
+const char *const tickle_lines[] = {"Щекотка!", "Пощады!"};
+
+// 17. Dancing in the kitchen: role 0 cooks to music, role 1 joins, they dance,
+// jump and hug, and the cooking goes on.
+const Step kitchen_dance[] = {
+    S_GO(0, k_stove), S_FACE(0, right), S_HOLD(0, pan), S_EMO(0, note, 3000), S_DO(0, reach, 26, 3000),
+    S_WAIT(1, 900), S_GO(1, k_counter), S_FACE(1, left), S_EXPR(1, happy, cat), S_DO(1, clap, 25, 1500),
+    S_SYNC,
+    S_HOLD(0, none), S_FACE(0, left), S_EXPR(0, happy, open), S_SAY(0, 0, 1400), S_DO(0, dance, 25, 3000),
+    S_EMO(0, note, 3000), S_EXPR(1, happy, open), S_DO(1, dance, 27, 3000), S_EMO(1, note, 3000),
+    S_SYNC,
+    S_FACE(0, front), S_FACE(1, front), S_DO(0, jump, 12, 1440), S_DO(1, jump, 12, 1440),
+    S_SYNC,
+    S_FACE(0, left), S_FACE(1, right), S_DO(0, hug, 0, 1800), S_DO(1, hug, 0, 1800), S_EMO(0, hearts, 1800),
+    S_SYNC,
+    S_EXPR(0, open, smile), S_EXPR(1, open, smile), S_FACE(0, right), S_HOLD(0, pan), S_DO(0, reach, 26, 800),
+    S_DO(1, stand, 0, 800),
+};
+const char *const kitchen_dance_lines[] = {"Потанцуем?"};
+
+// 18. Asleep on the sofa: both nod off, lean together; one wakes up, looks at
+// the other with heart eyes and falls asleep again.
+const Step sofa_nap[] = {
+    S_GO(0, h_sofa_l), S_GO(1, h_sofa_r),
+    S_SYNC,
+    S_DO(0, sit, 0, 1500), S_DO(1, sit, 0, 1500),
+    S_SYNC,
+    S_DO(0, sit_doze, 70, 3500), S_EMO(0, zzz, 3500), S_EXPR(1, closed, yawn), S_DO(1, sit, 0, 1200),
+    S_EXPR(1, closed, flat), S_DO(1, sit_doze, 80, 2300),
+    S_SYNC,
+    S_EXPR(0, closed, flat), S_EXPR(1, closed, flat), S_DO(0, sit_lean, 0, 4000), S_DO(1, sit_lean, 0, 4000),
+    S_EMO(0, zzz, 4000), S_EMO(1, zzz, 4000),
+    S_SYNC,
+    S_EXPR(1, open, smile), S_DO(1, sit_lean, 0, 1200), S_EXPR(1, heart, cat), S_EMO(1, heart, 2000), S_SAY(1, 0, 1800),
+    S_DO(1, sit_lean, 0, 2000), S_DO(0, sit_lean, 0, 3200),
+    S_SYNC,
+    S_EXPR(1, closed, smile), S_DO(0, sit_lean, 0, 3000), S_DO(1, sit_lean, 0, 3000), S_EMO(0, zzz, 3000),
+};
+const char *const sofa_nap_lines[] = {"Сопит так мило…"};
+
+// 19. Coffee in bed: role 1 makes a cup and brings it to the sleepy role 0.
+const Step coffee_bed[] = {
+    S_BED(0), S_EXPR(0, closed, flat), S_EMO(0, zzz, 6500), S_DO(0, lie, 0, 6500),
+    S_GO(1, k_stove), S_FACE(1, right), S_EMO(1, steam, 2000), S_DO(1, reach, 25, 2000), {1, HOLD, mug_of_0, 0, 0},
+    S_GO(1, h_bed_edge), S_FACE(1, front),
+    S_SYNC,
+    S_SAY(1, 0, 1600), S_DO(1, hold, 0, 1600), S_EXPR(0, open, smile), S_DO(0, lie, 0, 800), S_EXPR(0, heart, cat),
+    S_EMO(0, heart, 1500), S_DO(0, lie, 0, 800),
+    S_SYNC,
+    S_GO(0, h_desk_side), S_FACE(0, left), S_EXPR(0, happy, smile), S_DO(0, stand, 0, 300),
+    S_SYNC,
+    S_FACE(1, right), S_DO(1, hand_out, 0, 900), S_HOLD(1, none), {0, HOLD, mug_of_0, 0, 0}, S_EXPR(0, happy, open),
+    S_DO(0, hold, 0, 900),
+    S_SYNC,
+    S_EMO(0, hearts, 2000), S_SAY(0, 1, 1600), S_DO(0, hold, 0, 2000), S_EXPR(1, happy, smile),
+    S_DO(1, heart_hands, 0, 2000),
+    S_SYNC,
+    S_EXPR(0, closed, smile), S_EMO(0, steam, 2000), S_DO(0, hold, 0, 2000), S_EXPR(1, open, smile),
+    S_DO(1, stand, 0, 2000),
+};
+const char *const coffee_bed_lines[] = {"Доброе утро, соня!", "Обожаю тебя!"};
+
+// 20. A little quarrel: hands on hips, arms folded, backs turned; an air kiss
+// melts it, tears, a hug.
+const Step quarrel[] = {
+    S_GO(0, h_rug_l), S_GO(1, h_rug_r),
+    S_SYNC,
+    S_EXPR(0, angry, pout), S_EXPR(1, angry, pout), S_EMO(0, bang, 900), S_DO(0, hips, 0, 1500), S_DO(1, hips, 0, 1500),
+    S_SYNC,
+    S_FACE(0, left), S_FACE(1, right), S_DO(0, cross_arms, 0, 2400), S_DO(1, cross_arms, 0, 2400),
+    S_SYNC,
+    S_EXPR(1, sad, wobble), S_FACE(1, front), S_DO(1, stand, 0, 800), S_FACE(1, left), S_EXPR(1, wink, kiss),
+    S_DO(1, blow_kiss, 40, 1600), S_EMO(1, heart, 1600),
+    S_DO(0, cross_arms, 0, 1600), S_FACE(0, right), S_EXPR(0, teary, wobble), S_DO(0, stand, 0, 800),
+    S_SYNC,
+    S_EXPR(0, happy, open), S_EXPR(1, happy, open), S_SAY(0, 0, 1400), S_DO(0, hug, 0, 2400), S_DO(1, hug, 0, 2400),
+    S_EMO(0, hearts, 2400), S_EMO(1, hearts, 2400),
+    S_SYNC,
+    S_EXPR(0, open, smile), S_EXPR(1, open, smile), S_DO(0, stand, 0, 500), S_DO(1, stand, 0, 500),
+};
+const char *const quarrel_lines[] = {"Мир?"};
+
 struct Story {
     Room room;
     const char *name;
@@ -451,10 +615,18 @@ const Story stories[] = {
     STORY(kitchen, "night_fridge", night_fridge, night_fridge_lines, "крадётся к холодильнику", "застукала"),
     STORY(kitchen, "last_slice", last_slice, last_slice_lines, "делит пиццу", "делит пиццу"),
     STORY(kitchen, "foam", foam_story, foam_lines, "моет посуду", "пускает пену"),
-    STORY(hall, "movie", movie, movie_lines, "смотрит кино", "уснул на плече"),
+    STORY(hall, "movie", movie, movie_lines, "смотрит кино", "спит на плече"),
     STORY(bath, "brushes", brushes, brushes_lines, "чистит зубы", "дразнится в зеркале"),
     STORY(bath, "shower_song", shower_song, shower_lines, "поёт в душе", "подпевает"),
-    STORY(hall, "forgot_keys", forgot_keys, keys_lines, "забыл ключи", "ждёт у двери"),
+    STORY(hall, "forgot_keys", forgot_keys, keys_lines, "ищет ключи", "ждёт у двери"),
+    STORY(hall, "exercise", exercise, exercise_lines, "делает зарядку", "делает зарядку"),
+    STORY(hall, "boo", boo, boo_lines, "работает", "крадётся"),
+    STORY(hall, "pillow_fight", pillow_fight, pillow_lines, "дерётся подушками", "дерётся подушками"),
+    STORY(hall, "tickle", tickle, tickle_lines, "хохочет", "щекочет"),
+    STORY(kitchen, "kitchen_dance", kitchen_dance, kitchen_dance_lines, "танцует на кухне", "танцует на кухне"),
+    STORY(hall, "sofa_nap", sofa_nap, sofa_nap_lines, "дремлет на диване", "дремлет на диване"),
+    STORY(hall, "coffee_bed", coffee_bed, coffee_bed_lines, "просыпается", "несёт кофе в постель"),
+    STORY(hall, "quarrel", quarrel, quarrel_lines, "дуется", "мирится"),
 };
 
 // --------------------------------------------------------------------------
@@ -512,6 +684,27 @@ const Step cmd_joke[] = {
     S_SYNC,
     S_EXPR(0, open, smile), S_DO(0, stand, 0, 400), S_EXPR(1, open, smile), S_KEEP(1, 400),
 };
+const Step cmd_tickle[] = {
+    S_GOP(0), S_FACEP(0), S_FACEP(1),
+    S_SYNC,
+    S_EXPR(0, wink, cat), S_SAY(0, 0, 1800), S_DO(0, tickle, 12, 2520),
+    S_KEEP(1, 400), S_EXPR(1, happy, grin), S_HOP(1, 350), S_HOP(1, 350), S_EXPR(1, teary, grin), S_HOP(1, 350),
+    S_HOP(1, 350), S_HOP(1, 350), S_KEEP(1, 370),
+    S_SYNC,
+    S_EXPR(0, happy, open), S_DO(0, laugh, 18, 1600), S_EXPR(1, happy, open), S_SAY(1, 1, 1600), S_EMO(1, hearts, 1600),
+    S_KEEP(1, 1600),
+    S_SYNC,
+    S_EXPR(0, open, smile), S_DO(0, stand, 0, 400), S_EXPR(1, open, smile), S_KEEP(1, 400),
+};
+const Step cmd_heart[] = {
+    S_GOP(0), S_FACEP(0), S_FACEP(1),
+    S_SYNC,
+    S_FACE(0, front), S_SAY(0, 0, 2000), S_DO(0, heart_hands, 0, 2000), S_EMO(0, heart, 2000),
+    S_FACEP(0), S_DO(0, blow_kiss, 40, 1600),
+    S_KEEP(1, 900), S_EXPR(1, heart, cat), S_EMO(1, hearts, 2200), S_KEEP(1, 2700),
+    S_SYNC,
+    S_EXPR(0, open, smile), S_DO(0, stand, 0, 400), S_EXPR(1, happy, smile), S_KEEP(1, 400),
+};
 
 // Fifteen one-minute steps (a step lasts at most 65 s).
 #define MINUTES_15(step) step, step, step, step, step, step, step, step, step, step, step, step, step, step, step
@@ -561,24 +754,34 @@ const CommandInfo commands[command_count] = {
     CMD(cmd_tea_call, true, "Чай и созвон", "пьёт чай с", "пьёт чай с", "Игорем", "Софой",
         {{"Рассказывай, как день?", "Чай остыл, а мы болтаем", "Я соскучилась"},
          {"Рассказывай, как день?", "Чай остыл, а мы болтаем", "Я соскучился"}}),
+    CMD(cmd_tickle, true, "Пощекотать", "щекочет", "щекочет", "Игоря", "Софу",
+        {{"Щекотка!", "Попался!", "Ути-пути"}, {"Щекотка!", "Попалась!", "Ути-пути"}}),
+    CMD(cmd_heart, true, "Сердечко", "показала сердечко", "показал сердечко", "Игорю", "Софе",
+        {{"Ты моё сердце", "Люблю-люблю", "Это тебе"}, {"Ты моё сердце", "Люблю-люблю", "Это тебе"}}),
 };
 const char *const laugh_lines[] = {"Ха-ха!", "Ну ты даёшь", "Хи-хи"};
 
 enum StoryId { st_breakfast, st_work_tea, st_busy_bath, st_blanket, st_welcome, st_night_fridge, st_last_slice,
-               st_foam, st_movie, st_brushes, st_shower_song, st_forgot_keys, st_count };
+               st_foam, st_movie, st_brushes, st_shower_song, st_forgot_keys, st_exercise, st_boo, st_pillow_fight,
+               st_tickle, st_kitchen_dance, st_sofa_nap, st_coffee_bed, st_quarrel, st_count };
 
 // --------------------------------------------------------------------------
 // Activities: long stretches with small moves chosen per 6 seconds.
 enum Act : uint8_t {
     a_sleep, a_work, a_read, a_away, a_tea, a_tidy, a_phone, a_cook, a_sofa, a_brush, a_shower, a_dress, a_plants,
+    a_exercise, a_nap, a_call, a_dance, a_floor,
     a_count
 };
 const char *const act_doing[a_count] = {"спит", "работает", "читает", "не дома", "пьёт чай у окна", "моет посуду",
                                         "листает телефон", "готовит", "отдыхает на диване", "чистит зубы",
-                                        "поёт в душе", "собирается", "поливает цветок"};
+                                        "поёт в душе", "собирается", "поливает цветок", "делает зарядку",
+                                        "дремлет на диване", "болтает по телефону", "танцует под музыку",
+                                        "сидит на ковре"};
 const char *const act_doing_igor[a_count] = {"спит", "работает", "читает", "не дома", "пьёт чай у окна", "моет посуду",
                                              "листает телефон", "готовит", "отдыхает на диване", "чистит зубы",
-                                             "поёт в душе", "собирается", "поливает цветок"};
+                                             "поёт в душе", "собирается", "поливает цветок", "делает зарядку",
+                                             "дремлет на диване", "болтает по телефону", "танцует под музыку",
+                                             "сидит на ковре"};
 
 Spot act_spot(Act act, int who, int partner_act) {
     switch (act) {
@@ -595,6 +798,12 @@ Spot act_spot(Act act, int who, int partner_act) {
         case a_shower: return Spot::b_shower;
         case a_dress: return Spot::h_window;
         case a_plants: return Spot::h_lamp;
+        case a_exercise:
+        case a_dance: return who == 0 ? Spot::h_rug_l : Spot::h_rug_r;
+        case a_nap: return partner_act == a_nap || partner_act == a_sofa ? (who == 0 ? Spot::h_sofa_l : Spot::h_sofa_r)
+                                                                          : Spot::h_sofa_l;
+        case a_call: return Spot::h_lamp;
+        case a_floor: return who == 0 ? Spot::h_rug_l : Spot::h_rug_r;
         default: return Spot::h_rug;
     }
 }
@@ -628,6 +837,7 @@ struct Planner {
     uint32_t h;
     int n_rand = 0;
     uint32_t rnd(uint32_t m) { return m ? hash3(h, static_cast<uint32_t>(++n_rand), 77) % m : 0; }
+    bool fresh(int story) const { return !p.used_stories[story]; }
     void add(int start, int end, int story, bool swap, Act s, Act i) {
         if (end <= start || p.count >= max_slots) return;
         if (p.count && p.slots[p.count - 1].end != start) start = p.slots[p.count - 1].end;
@@ -643,7 +853,9 @@ struct Planner {
     }
 };
 
-const Act fillers_home[] = {a_read, a_tea, a_phone, a_tidy, a_plants, a_read, a_sofa};
+const Act fillers_home[] = {a_read, a_tea, a_phone, a_tidy, a_plants, a_read, a_sofa, a_call, a_floor, a_dance, a_nap};
+// Daytime stories for days at home (one of them now and then).
+const int8_t day_stories[] = {st_tickle, st_quarrel, st_boo, st_kitchen_dance, st_sofa_nap, st_exercise};
 
 void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
     p = Plan();
@@ -673,9 +885,15 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
         pl.add(0, wake + 300, -1, false, a_sleep, a_sleep);
     }
     // Getting up: one brushes teeth, the other makes coffee; then breakfast.
+    // Some mornings (mostly weekends) the coffee comes to bed.
     const bool first_bath = pl.rnd(2);
     int t = p.slots[p.count - 1].end;
-    pl.add(t, t + 900, -1, false, first_bath ? a_brush : a_tea, first_bath ? a_tea : a_brush);
+    if (pl.rnd(weekend ? 2 : 6) == 0) {
+        const bool sleeper_igor = pl.rnd(2);
+        pl.add(t, t + 900, st_coffee_bed, sleeper_igor, sleeper_igor ? a_tea : a_brush, sleeper_igor ? a_brush : a_tea);
+    } else {
+        pl.add(t, t + 900, -1, false, first_bath ? a_brush : a_tea, first_bath ? a_tea : a_brush);
+    }
     t += 900;
     const bool breakfast_day = pl.rnd(5) != 0;
     const bool cook_is_igor = pl.rnd(3) != 0;
@@ -701,6 +919,15 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
         pl.add(t, t + 900, -1, false, a_shower, a_dress);
         t += 900;
     }
+    // Exercise: together on some mornings, alone on others.
+    if (pl.rnd(weekend ? 2 : 5) == 0) {
+        pl.add(t, t + 900, st_exercise, pl.rnd(2), a_tea, a_read);
+        t += 900;
+    } else if (pl.rnd(4) == 0) {
+        const bool igor = pl.rnd(2);
+        pl.add(t, t + 900, -1, false, igor ? a_tea : a_exercise, igor ? a_exercise : a_tea);
+        t += 900;
+    }
 
     // The day.
     const int evening = (18 * 60 + static_cast<int>(pl.rnd(50))) * 60;
@@ -720,12 +947,12 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
             while (cursor < evening) {
                 const int next = cursor + 1800 + static_cast<int>(pl.rnd(1800));
                 const int stop = next > evening ? evening : next;
-                if (tea_at >= cursor && tea_at < stop && !p.used_stories[st_work_tea]) {
+                if (tea_at >= cursor && tea_at < stop && !p.used_stories[st_work_tea] && !p.used_stories[st_boo]) {
                     pl.add(cursor, tea_at, -1, false, acts[0], acts[1]);
                     Act after[2];
                     after[worker] = a_work;
                     after[other] = a_read;
-                    pl.add(tea_at, stop, st_work_tea, worker == 1, after[0], after[1]);
+                    pl.add(tea_at, stop, pl.rnd(2) ? st_boo : st_work_tea, worker == 1, after[0], after[1]);
                 } else if (cursor < lunch && stop > lunch) {
                     pl.add(cursor, lunch, -1, false, acts[0], acts[1]);
                     pl.add(lunch, lunch + 2400, -1, false, worker == 0 ? a_tea : a_cook, worker == 0 ? a_cook : a_tea);
@@ -771,11 +998,24 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
                 continue;
             }
             Act s, i;
+            int story = -1;
+            if (pl.rnd(3) == 0) {
+                const int pick = day_stories[pl.rnd(sizeof(day_stories))];
+                if (pl.fresh(pick)) story = pick;
+            }
             if (pl.rnd(3) == 0) {
                 s = i = a_sofa;
             } else {
+                const auto both_ok = [](Act a) { return a == a_read || a == a_sofa || a == a_dance || a == a_floor || a == a_nap; };
                 do s = fillers_home[pl.rnd(sizeof(fillers_home))]; while (s == last[0]);
-                do i = fillers_home[pl.rnd(sizeof(fillers_home))]; while (i == last[1] || (i == s && s != a_read && s != a_sofa));
+                do i = fillers_home[pl.rnd(sizeof(fillers_home))]; while (i == last[1] || (i == s && !both_ok(s)));
+            }
+            if (story >= 0) {
+                last[0] = s;
+                last[1] = i;
+                pl.add(cursor, stop, story, pl.rnd(2), s, i);
+                cursor = stop;
+                continue;
             }
             last[0] = s;
             last[1] = i;
@@ -787,7 +1027,8 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
 
     // Evening: dinner, the sofa together, the bathroom, bed.
     const bool cook_igor = pl.rnd(2);
-    pl.add(t, t + 2700, -1, false, cook_igor ? a_read : a_cook, cook_igor ? a_cook : a_read);
+    pl.add(t, t + 2700, pl.rnd(4) == 0 && pl.fresh(st_kitchen_dance) ? st_kitchen_dance : -1, cook_igor,
+           cook_igor ? a_read : a_cook, cook_igor ? a_cook : a_read);
     t += 2700;
     // Dinner: sometimes a fight for the last slice, sometimes foam at the sink.
     const int dinner = static_cast<int>(pl.rnd(3));
@@ -797,19 +1038,27 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
     } else if (dinner == 1) {
         pl.add(t, t + 1200, st_foam, pl.rnd(2), a_sofa, a_sofa);
         t += 1200;
+    } else if (pl.rnd(3) == 0 && pl.fresh(st_quarrel)) {
+        pl.add(t, t + 1200, st_quarrel, pl.rnd(2), a_sofa, a_sofa);
+        t += 1200;
     }
     // The sofa together; some evenings a film.
-    if (pl.rnd(2)) {
+    const int sofa_evening = static_cast<int>(pl.rnd(5));
+    if (sofa_evening <= 1) {
         pl.add(t, bed - 2400, st_movie, pl.rnd(2), a_sofa, a_sofa);
+    } else if (sofa_evening == 2 && pl.fresh(st_tickle)) {
+        pl.add(t, bed - 2400, st_tickle, pl.rnd(2), a_sofa, a_sofa);
+    } else if (sofa_evening == 3 && pl.fresh(st_sofa_nap)) {
+        pl.add(t, bed - 2400, st_sofa_nap, pl.rnd(2), a_nap, a_nap);
     } else {
-        pl.add(t, bed - 2400, -1, false, a_sofa, a_sofa);
+        pl.add(t, bed - 2400, -1, false, a_sofa, pl.rnd(3) == 0 ? a_call : a_sofa);
     }
     if (!p.used_stories[st_busy_bath]) {
         pl.add(bed - 2400, bed - 1200, st_busy_bath, pl.rnd(2), a_brush, a_phone);
     } else {
         pl.add(bed - 2400, bed - 1200, st_brushes, pl.rnd(2), a_phone, a_phone);
     }
-    pl.add(bed - 1200, bed, -1, false, a_phone, a_brush);
+    pl.add(bed - 1200, bed, pl.rnd(3) == 0 ? st_pillow_fight : -1, pl.rnd(2), a_phone, a_brush);
     pl.add(bed, day_end, -1, false, a_sleep, a_sleep);
     if (p.count) p.slots[p.count - 1].end = day_end;
 
@@ -1000,8 +1249,8 @@ void eval_steps(const Script &st, bool swap, const Pos start[2], const bool pj[2
             case FACEP: {
                 const Pos other = role_start[1 - step.who];
                 if (step.op == FACEP) {
-                    if (s.d.pose != Pose::lie && s.d.pose != Pose::sit && s.d.pose != Pose::sit_read &&
-                        s.d.pose != Pose::sit_type && s.d.pose != Pose::sit_lean)
+                    if (s.d.pose != Pose::lie &&
+                        !(pose_seated(s.d.pose) && s.d.pose != Pose::sit_side && s.d.pose != Pose::sit_eat))
                         s.d.face = other.x > s.pos.x ? Face::right : Face::left;
                     break;
                 }
@@ -1158,13 +1407,24 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
     const uint32_t slot = ms / 6000;
     const uint32_t in = ms % 6000;
     const uint32_t r = hash3(slot_hash, slot, static_cast<uint32_t>(who) + 11) % 100;
+    // Getting up from a seat for a moment: the feet go down to the floor.
+    auto stand_up = [&](Pose pose) {
+        d.pose = pose;
+        d.y += 6;
+        d.face = Face::front;
+    };
+    const bool early = in < 2600;   // gestures fill the first part of a window
     switch (act) {
         case a_sleep:
             d.pose = Pose::lie;
             d.eyes = Eyes::closed;
             d.mouth = r < 10 ? Mouth::o : Mouth::flat;
             if (r > 80) d.face = who == 0 ? Face::right : Face::left;  // turned to the other
-            if ((ms / 1000 + who * 4) % 9 < 3) {
+            if (r >= 70 && r < 76 && in < 3000) {
+                d.mouth = Mouth::cat;                 // a sweet dream about the other
+                h.emote = Emote::heart;
+                h.emote_age = in;
+            } else if ((ms / 1000 + who * 4) % 9 < 3) {
                 h.emote = Emote::zzz;
                 h.emote_age = (ms + who * 4000) % 9000;
             }
@@ -1173,19 +1433,35 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
             props.laptop_on = true;
             d.pose = Pose::sit_type;
             d.frame = static_cast<int>(abs_ms / 140);
-            if (r < 15) {
+            if (r < 10) {
                 d.pose = Pose::sit;
                 d.eyes = Eyes::side_right;
                 d.mouth = Mouth::flat;
-            } else if (r < 25) {
-                d.pose = Pose::stretch;
-                d.pose = Pose::sit;
-                d.eyes = Eyes::happy;
+            } else if (r < 18 && early) {
+                stand_up(Pose::stretch);
+                d.eyes = Eyes::closed;
                 d.mouth = Mouth::o;
-            } else if (r < 35) {
+            } else if (r < 26) {
                 d.pose = Pose::sit;
                 d.item = who == 0 ? Item::mug_s : Item::mug_i;
                 d.eyes = Eyes::closed;
+            } else if (r < 33) {
+                stand_up(Pose::phone_call);       // a work call
+                d.item = Item::phone;
+                d.frame = static_cast<int>(abs_ms / 400);
+            } else if (r < 38) {
+                d.pose = Pose::sit_doze;          // after lunch
+                d.frame = static_cast<int>(abs_ms / 700);
+            } else if (r < 42 && early) {
+                stand_up(Pose::yawn);
+            } else if (r < 46 && early) {
+                stand_up(Pose::facepalm);         // a bug in the code
+                h.emote = Emote::sweat;
+                h.emote_age = in;
+            } else if (r < 50) {
+                d.pose = Pose::sit;
+                d.eyes = Eyes::star;              // it works!
+                d.mouth = Mouth::open;
             }
             break;
         case a_read:
@@ -1193,7 +1469,22 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
             d.item = Item::book;
             d.eyes = r < 30 ? Eyes::side_left : Eyes::open;
             d.frame = in < 400 && r % 3 == 0 ? 1 : 0;
-            if (r > 88) {
+            if (r >= 70 && r < 78) {
+                d.pose = Pose::sit_doze;          // fell asleep over the book
+                d.item = Item::none;
+                d.frame = static_cast<int>(abs_ms / 800);
+                props.book_sofa = true;
+                if (in > 1500) {
+                    h.emote = Emote::zzz;
+                    h.emote_age = in - 1500;
+                }
+            } else if (r >= 78 && r < 84) {
+                d.eyes = Eyes::star;              // the exciting part
+                d.mouth = Mouth::o;
+            } else if (r >= 84 && r < 88) {
+                d.eyes = Eyes::teary;             // the sad part
+                d.mouth = Mouth::wobble;
+            } else if (r > 88) {
                 d.eyes = Eyes::happy;
                 d.mouth = Mouth::open;
             }
@@ -1206,6 +1497,20 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
             if (in < 2200 && r % 2) {
                 h.emote = Emote::steam;
                 h.emote_age = in;
+            }
+            if (r >= 60 && r < 68 && early) {
+                d.pose = Pose::yawn;
+                d.item = Item::none;
+                d.face = Face::front;
+            } else if (r >= 68 && r < 76) {
+                d.face = Face::front;
+                d.eyes = Eyes::closed;           // a slow sip
+                d.mouth = Mouth::cat;
+            } else if (r >= 76 && r < 82 && early) {
+                d.pose = Pose::think;
+                d.item = Item::none;
+                d.face = Face::front;
+                d.frame = static_cast<int>(abs_ms / 700);
             }
             break;
         case a_tidy:
@@ -1220,6 +1525,17 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
                 d.mouth = Mouth::open;
                 h.emote = Emote::note;
                 h.emote_age = in;
+            } else if (r >= 70 && early) {
+                d.face = Face::front;
+                d.pose = Pose::dance;            // a song on the radio
+                d.frame = static_cast<int>(abs_ms / 260);
+                h.emote = Emote::note;
+                h.emote_age = in;
+            } else if (r >= 64 && early) {
+                d.face = Face::front;
+                d.pose = Pose::facepalm;         // dropped a spoon
+                h.emote = Emote::bang;
+                h.emote_age = in;
             }
             break;
         case a_phone:
@@ -1229,6 +1545,21 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
             if (r > 75) {
                 d.eyes = Eyes::happy;
                 d.mouth = Mouth::open;
+            } else if (r >= 60) {
+                d.eyes = Eyes::heart;            // photos of the two of them
+                d.mouth = Mouth::cat;
+                if (in < 2500) {
+                    h.emote = Emote::heart;
+                    h.emote_age = in;
+                }
+            } else if (r >= 52) {
+                d.eyes = Eyes::happy;            // a funny video
+                d.mouth = static_cast<int>(abs_ms / 300) % 2 ? Mouth::grin : Mouth::open;
+                d.lift = static_cast<int>(abs_ms / 300) % 2;
+            } else if (r >= 46) {
+                d.pose = Pose::sit_doze;
+                d.item = Item::none;
+                d.frame = static_cast<int>(abs_ms / 800);
             }
             break;
         case a_cook:
@@ -1246,6 +1577,21 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
                 d.item = Item::none;
                 d.eyes = Eyes::happy;
                 props.pan_on_stove = true;
+            } else if (r >= 75) {
+                d.face = Face::front;            // a taste: delicious
+                d.pose = Pose::stand;
+                d.item = Item::none;
+                d.eyes = Eyes::star;
+                d.mouth = Mouth::tongue;
+                props.pan_on_stove = true;
+            } else if (r >= 68 && early) {
+                d.pose = Pose::dance;
+                d.item = Item::none;
+                d.face = Face::front;
+                d.frame = static_cast<int>(abs_ms / 260);
+                h.emote = Emote::note;
+                h.emote_age = in;
+                props.pan_on_stove = true;
             }
             break;
         case a_sofa:
@@ -1255,6 +1601,19 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
             if (partner_act == a_sofa && r > 92) {
                 h.emote = Emote::heart;
                 h.emote_age = in;
+            } else if (r >= 45 && r < 53) {
+                d.pose = Pose::sit_doze;
+                d.frame = static_cast<int>(abs_ms / 800);
+                if (in > 1200) {
+                    h.emote = Emote::zzz;
+                    h.emote_age = in - 1200;
+                }
+            } else if (r >= 53 && r < 58 && partner_act == a_sofa) {
+                d.eyes = Eyes::heart;            // looks at the other
+                d.mouth = Mouth::cat;
+            } else if (r >= 58 && r < 63) {
+                d.eyes = Eyes::closed;
+                d.mouth = Mouth::yawn;
             }
             props.laptop_on = props.laptop_on || (partner_act == a_sofa);
             break;
@@ -1263,6 +1622,7 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
             d.frame = static_cast<int>(abs_ms / 160);
             d.item = Item::brush;
             if (r > 60) d.face = Face::back;
+            else if (r > 45) d.mouth = Mouth::tongue;
             break;
         case a_shower:
             props.curtain_closed = true;
@@ -1273,8 +1633,28 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
             }
             break;
         case a_dress:
-            d.pose = r < 50 ? Pose::stretch : Pose::stand;
-            d.face = r < 50 ? Face::front : Face::back;
+            if (r < 30) {
+                d.pose = Pose::stretch;
+                d.face = Face::front;
+            } else if (r < 50) {
+                d.face = Face::back;
+            } else if (r < 65) {
+                // A twirl in front of the window: front, side, back, side.
+                static const Face twirl[4] = {Face::front, Face::right, Face::back, Face::left};
+                d.face = twirl[(abs_ms / 260) % 4];
+                d.eyes = Eyes::happy;
+            } else if (r < 80) {
+                d.pose = Pose::think;
+                d.face = Face::front;
+                d.frame = static_cast<int>(abs_ms / 700);
+            } else if (r < 90) {
+                d.pose = Pose::hips;
+                d.face = Face::front;
+                d.eyes = Eyes::star;
+                d.mouth = Mouth::grin;
+            } else {
+                d.face = Face::back;
+            }
             break;
         case a_plants:
             d.pose = Pose::reach;
@@ -1282,6 +1662,117 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
             if (in < 1500) {
                 h.emote = Emote::drop;
                 h.emote_age = in;
+            }
+            if (r > 85 && early) {
+                d.pose = Pose::clap;             // a new leaf
+                d.face = Face::front;
+                d.frame = static_cast<int>(abs_ms / 220);
+                h.emote = Emote::spark;
+                h.emote_age = in;
+            }
+            break;
+        case a_exercise: {
+            d.face = Face::front;
+            const int kind = static_cast<int>(slot % 4 + r) % 5;
+            if (kind == 0) {
+                d.pose = Pose::jump;
+                d.frame = static_cast<int>(abs_ms / 120);
+            } else if (kind == 1) {
+                d.pose = (abs_ms / 700) % 2 ? Pose::stretch : Pose::stand;
+            } else if (kind == 2) {
+                d.pose = Pose::clap;
+                d.frame = static_cast<int>(abs_ms / 220);
+            } else if (kind == 3) {
+                d.pose = Pose::cheer;            // arm circles
+                d.frame = static_cast<int>(abs_ms / 300);
+            } else {
+                d.pose = Pose::sit_floor;        // a rest
+                d.mouth = Mouth::o;
+                h.emote = Emote::sweat;
+                h.emote_age = in;
+            }
+            break;
+        }
+        case a_nap:
+            d.pose = partner_act == a_nap ? Pose::sit_lean : Pose::sit_doze;
+            d.eyes = Eyes::closed;
+            d.mouth = r % 3 ? Mouth::flat : Mouth::o;
+            d.frame = static_cast<int>(abs_ms / 900);
+            if ((ms / 1000 + who * 3) % 8 < 3) {
+                h.emote = Emote::zzz;
+                h.emote_age = (ms + who * 3000) % 8000;
+            }
+            if (r > 90 && in < 1500) {
+                d.pose = Pose::sit;                // wakes for a second and smiles
+                d.eyes = Eyes::happy;
+                d.mouth = Mouth::smile;
+            }
+            break;
+        case a_call: {
+            // Pacing on the rug with the phone: a walk, a stop, a walk back.
+            d.item = Item::phone;
+            // Between the lamp and the side table, out of the way of the rug and the sofa.
+            const int x0 = 104, x1 = 134;
+            const uint32_t k = (abs_ms + static_cast<uint32_t>(who) * 4500) % 9000;
+            if (k < 3000) {
+                d.pose = Pose::walk;
+                d.face = Face::right;
+                d.x = x0 + static_cast<int>((x1 - x0) * static_cast<int>(k) / 3000);
+                d.frame = static_cast<int>(abs_ms / 150);
+            } else if (k < 4500) {
+                d.pose = Pose::phone_call;
+                d.face = Face::front;
+                d.x = x1;
+                d.frame = static_cast<int>(abs_ms / 400);
+            } else if (k < 7500) {
+                d.pose = Pose::walk;
+                d.face = Face::left;
+                d.x = x1 - static_cast<int>((x1 - x0) * static_cast<int>(k - 4500) / 3000);
+                d.frame = static_cast<int>(abs_ms / 150);
+            } else {
+                d.pose = r > 70 ? Pose::laugh : Pose::phone_call;
+                d.face = Face::front;
+                d.x = x0;
+                d.frame = static_cast<int>(abs_ms / 300);
+                if (d.pose == Pose::laugh) d.item = Item::none;
+            }
+            d.y = 104;
+            break;
+        }
+        case a_dance: {
+            static const Face sides[3] = {Face::front, Face::right, Face::left};
+            d.face = sides[slot % 3];
+            d.pose = Pose::dance;
+            d.frame = static_cast<int>(abs_ms / 250);
+            d.eyes = Eyes::happy;
+            d.mouth = Mouth::open;
+            if (r < 20) {
+                d.pose = Pose::clap;
+                d.frame = static_cast<int>(abs_ms / 220);
+            } else if (r < 32) {
+                d.pose = Pose::jump;
+                d.frame = static_cast<int>(abs_ms / 120);
+            } else if (r > 90) {
+                d.pose = Pose::bow;
+                d.face = Face::front;
+            }
+            if ((ms / 700) % 3 != 0) {
+                h.emote = Emote::note;
+                h.emote_age = ms % 2100;
+            }
+            break;
+        }
+        case a_floor:
+            d.pose = Pose::sit_floor;
+            d.face = Face::front;
+            if (r < 40) {
+                d.item = Item::phone;
+                d.eyes = Eyes::closed;
+            } else if (r < 60) {
+                d.eyes = (abs_ms / 1500) % 2 ? Eyes::side_left : Eyes::side_right;
+            } else if (r > 88) {
+                d.eyes = Eyes::happy;
+                d.mouth = Mouth::open;
             }
             break;
         case a_away:

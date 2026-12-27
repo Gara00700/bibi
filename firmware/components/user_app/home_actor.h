@@ -35,10 +35,30 @@ enum class Pose : uint8_t {
     sit_eat,    // on a chair at the table, a hand going to the mouth
     sit_type,   // sitting at the desk, typing
     sit_read,   // sitting, holding a book or a phone
+    // Added for livelier days (keep the order: scripts store these numbers).
+    yawn,         // a hand over the mouth; eyes shut unless set
+    think,        // a hand at the chin
+    facepalm,     // a hand over the eyes
+    clap,         // frame claps
+    heart_hands,  // both hands over the head in a heart
+    scratch,      // scratches the back of the head (embarrassed)
+    blow_kiss,    // hand to the lips, then out (frame)
+    phone_call,   // phone at the ear
+    cross_arms,   // arms folded: a sulk
+    laugh,        // hands on the belly, shaking (frame)
+    jump,         // arms up, hops (frame)
+    point,        // points forward
+    sit_floor,    // cross-legged on the rug
+    sit_doze,     // sitting, the head nodding off (frame)
+    tickle,       // wiggling fingers forward (frame)
+    pillow_swing, // swings the held pillow (frame)
+    high_five,    // a raised palm
+    bow,          // a little bow
 };
 
-enum class Eyes : uint8_t { open, blink, happy, closed, wide, side_left, side_right, sad, wink };
-enum class Mouth : uint8_t { smile, open, flat, o, grin, pout, tongue };
+enum class Eyes : uint8_t { open, blink, happy, closed, wide, side_left, side_right, sad, wink,
+                            heart, angry, star, dizzy, teary };
+enum class Mouth : uint8_t { smile, open, flat, o, grin, pout, tongue, cat, wobble, kiss, yawn };
 
 enum class Item : uint8_t { none, plate, pancake, pan, mug_s, mug_i, book, bag, brush, pillow, key, toast, pizza, phone };
 
@@ -58,6 +78,9 @@ struct ActorDraw {
     bool shadow = true;
     uint8_t hat = 0;    // 1: a pancake on the head, 2: a foam moustache
 };
+
+// Seated poses (on a seat or the floor): no legs standing, a lower head.
+bool pose_seated(Pose pose);
 
 // Draws a hero. `t` is milliseconds for idle breathing and blinking.
 void draw_actor(Frame &f, const ActorDraw &a, uint32_t t);

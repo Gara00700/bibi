@@ -147,7 +147,7 @@ def main():
         decorate(folder, 12, name, label=False)
         shutil.rmtree(folder, ignore_errors=True)
     elif mode == "command":
-        names = ["kiss", "hug", "tea", "tidy", "dance", "joke"]
+        names = ["kiss", "hug", "tea", "tidy", "dance", "joke", "walk", "tea_call", "tickle", "heart"]
         cmd = names.index(sys.argv[2])
         actor = int(sys.argv[3]) if len(sys.argv) > 3 else 1
         when = sys.argv[4] if len(sys.argv) > 4 else "2026-12-29 20:30"

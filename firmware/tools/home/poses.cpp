@@ -51,6 +51,50 @@ int main(int argc, char **argv) {
             save(f, lut, path);
         }
     }
+    // The livelier poses: front and side, three pages each.
+    const Pose more[] = {Pose::yawn, Pose::think, Pose::facepalm, Pose::clap, Pose::heart_hands, Pose::scratch,
+                         Pose::blow_kiss, Pose::phone_call, Pose::cross_arms, Pose::laugh, Pose::jump, Pose::point,
+                         Pose::sit_floor, Pose::sit_doze, Pose::tickle, Pose::pillow_swing, Pose::high_five, Pose::bow};
+    for (int fi = 0; fi < 2; ++fi) {
+        for (int page = 0; page < 3; ++page) {
+            f.copy(home_room_hall);
+            for (int i = 0; i < 6; ++i) {
+                ActorDraw a;
+                a.who = i % 2 ? Who::igor : Who::sofa;
+                a.pose = more[page * 6 + i];
+                a.face = fi ? Face::right : Face::front;
+                a.x = 18 + i * 24;
+                a.y = 132;
+                a.frame = 1;
+                if (a.pose == Pose::phone_call) a.item = Item::phone;
+                if (a.pose == Pose::pillow_swing) a.item = Item::pillow;
+                if (a.pose == Pose::sit_doze) a.y = 126;
+                draw_actor(f, a, 100);
+            }
+            std::snprintf(path, sizeof(path), "%s/poses_more_%d.ppm", dir, fi * 3 + page);
+            save(f, lut, path);
+        }
+    }
+    // Faces: the new eyes and mouths.
+    {
+        const Eyes eyes[] = {Eyes::heart, Eyes::angry, Eyes::star, Eyes::dizzy, Eyes::teary, Eyes::wink};
+        const Mouth mouths[] = {Mouth::cat, Mouth::pout, Mouth::grin, Mouth::wobble, Mouth::wobble, Mouth::kiss};
+        for (int fi = 0; fi < 2; ++fi) {
+            f.copy(home_room_hall);
+            for (int i = 0; i < 6; ++i) {
+                ActorDraw a;
+                a.who = i % 2 ? Who::igor : Who::sofa;
+                a.face = fi ? Face::right : Face::front;
+                a.x = 18 + i * 24;
+                a.y = 132;
+                a.eyes = eyes[i];
+                a.mouth = mouths[i];
+                draw_actor(f, a, 300);
+            }
+            std::snprintf(path, sizeof(path), "%s/faces_more_%d.ppm", dir, fi);
+            save(f, lut, path);
+        }
+    }
     // Lying in bed and the night light.
     f.copy(home_room_hall);
     ActorDraw s;
