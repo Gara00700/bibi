@@ -18,7 +18,24 @@ constexpr unsigned duties[] = {0, 128, 192, 255};
 constexpr char tag[] = "BIBI_HAPTIC";
 std::atomic_int strength{0};
 esp_timer_handle_t pulse_timer;
+esp_timer_handle_t pattern_timer;
 SemaphoreHandle_t pulse_lock;
+unsigned short pattern[8];
+int pattern_count, pattern_step;
+
+void pattern_next(void *) {
+    xSemaphoreTake(pulse_lock, portMAX_DELAY);
+    if (pattern_step >= pattern_count || !strength) {
+        ledc_set_duty_and_update(mode, channel, 0, 0);
+        pattern_count = 0;
+    } else {
+        const bool on = (pattern_step & 1) == 0;
+        ledc_set_duty_and_update(mode, channel, on ? duties[strength] : 0, 0);
+        esp_timer_start_once(pattern_timer, pattern[pattern_step] * 1000ULL);
+        ++pattern_step;
+    }
+    xSemaphoreGive(pulse_lock);
+}
 
 void stop_motor(void *) {
     xSemaphoreTake(pulse_lock, portMAX_DELAY);
@@ -63,6 +80,10 @@ void haptics_init() {
         pulse_timer = nullptr;
         ESP_LOGW(tag, "Motor timeout initialization failed");
     }
+    esp_timer_create_args_t rhythm = {};
+    rhythm.callback = pattern_next;
+    rhythm.name = "bibi_rhythm";
+    if (esp_timer_create(&rhythm, &pattern_timer) != ESP_OK) pattern_timer = nullptr;
 }
 
 bool haptics_available() { return pulse_timer != nullptr; }
@@ -99,4 +120,17 @@ void haptics_pulse() {
             ledc_set_duty_and_update(mode, channel, 0, 0);
     }
     xSemaphoreGive(pulse_lock);
+}
+
+void haptics_pattern(const unsigned short *steps, int count) {
+    if (!haptics_available() || !pattern_timer || count <= 0 || !strength) return;
+    if (count > 8) count = 8;
+    xSemaphoreTake(pulse_lock, portMAX_DELAY);
+    esp_timer_stop(pattern_timer);
+    esp_timer_stop(pulse_timer);
+    for (int i = 0; i < count; ++i) pattern[i] = steps[i];
+    pattern_count = count;
+    pattern_step = 0;
+    xSemaphoreGive(pulse_lock);
+    pattern_next(nullptr);
 }

@@ -6,6 +6,9 @@
 #include <cstdint>
 #include "lvgl.h"
 
+// Moments the keychain can be felt for: a sound and a rhythm of vibration.
+enum class Feel : unsigned char { kiss, hug, laugh, tune, surprise, knock, light, sparkle, hello, heartbeat, tap };
+
 struct HomeHooks {
     // Local wall time in the couple's zone; false until the clock is known
     // (the flat then lives on an approximate time).
@@ -18,6 +21,7 @@ struct HomeHooks {
     int (*me)() = nullptr;                   // whose keychain: 0 Sofa, 1 Igor
     // A command given here (home_life.h: Command, hero 0/1): send it to the partner.
     void (*command)(int command, int hero) = nullptr;
+    void (*feel)(Feel feel) = nullptr;       // a sound and vibration for a moment on screen
 };
 
 void home_view_init(lv_obj_t *screen, const HomeHooks &hooks);

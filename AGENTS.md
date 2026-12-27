@@ -27,7 +27,7 @@
 | Квартира Софы и Игоря (главный экран) | рисунки — `firmware/tools/home/make_home_art.py` → `home_art.c/.h` (не правь вручную), кадр и свет — `home_gfx.cpp`, герои из частей — `home_actor.cpp`, распорядок, истории и следы — `home_life.cpp` (тесты `firmware/tools/home/run_tests.py`), комната — `home_scene.cpp`, экран, касания и замеры — `home_view.cpp`, связка — `screen_tick` и `bibi_touch` в `user_app.cpp` |
 | Команды героям («Поцеловать», «Чай», «Убрать»…) | сценки и наложение на распорядок — `commands`, `apply_command` в `home_life.cpp`, кольцо кнопок — `build_ring`/`start_command` в `home_view.cpp`, «Я в Биби» и пересылка — `me()`, `bibi_couple_event` (`cmd`) в `user_app.cpp`, сервер — `command` в `vps-api/together.py`, реплика DeepSeek — `vps-api/hero_lines.py` (ключ `DEEPSEEK_API_KEY` в `/etc/bibi-api.env`; без ключа брелок говорит свои фразы) |
 | Подарочный пролог «Ты там?» | раскадровка — `home_prologue.cpp`, глава и USB-команды — `home_gift.cpp` (NVS `bibi_home`), порядок проверки — `docs/home/README.md` |
-| Звук | динамика на брелоке нет: звуки не добавляй, обратная связь — экран и вибрация (`haptics.cpp`) |
+| Звук и вибрация | динамик через кодек ES8311 (I2S GPIO 38/39/41/42, усилитель GPIO 46) — `sound.cpp` (короткие мелодии, громкость «Звук» в настройках), вибромотор — `haptics.cpp` (`haptics_pattern`, вывод `CONFIG_BIBI_HAPTIC_GPIO`), какие моменты звучат — `feel_world` в `home_view.cpp` и `feel()` в `user_app.cpp` |
 | Сервер и тесты | `vps-api/` |
 
 ## Что учитывать

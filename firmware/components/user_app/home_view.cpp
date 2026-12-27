@@ -102,6 +102,45 @@ const Interrupt *active_command() {
     return &command;
 }
 
+// Moments to feel: emotes that just appeared, a command's line, the prologue.
+Emote felt_emote[2];
+uint32_t last_feel;
+bool command_felt;
+
+void feel(Feel f) {
+    const uint32_t now = lv_tick_get();
+    if (now - last_feel < 650 || !hooks.feel) return;
+    last_feel = now;
+    hooks.feel(f);
+}
+
+void feel_world(uint32_t now) {
+    (void)now;
+    // A command: the sound comes with the hero's line.
+    const Interrupt *cmd = active_command();
+    if (!cmd) command_felt = false;
+    if (cmd && !command_felt && world.bubble.who == cmd->actor && world.bubble.text && world.bubble.text[0]) {
+        command_felt = true;
+        static const Feel by_command[] = {Feel::kiss, Feel::hug, Feel::hello, Feel::sparkle, Feel::tune, Feel::laugh};
+        feel(by_command[cmd->command]);
+    }
+    for (int who = 0; who < 2; ++who) {
+        const Hero &h = world.hero[who];
+        const Emote e = h.room == room ? h.emote : Emote::none;
+        if (e != felt_emote[who] && e != Emote::none) {
+            switch (e) {
+                case Emote::heart:
+                case Emote::hearts: feel(cmd && cmd->command == 0 ? Feel::kiss : Feel::hug); break;
+                case Emote::bang: feel(Feel::surprise); break;
+                case Emote::note: if (!cmd) feel(Feel::tune); break;
+                case Emote::spark: feel(Feel::sparkle); break;
+                default: break;
+            }
+        }
+        felt_emote[who] = e;
+    }
+}
+
 // Touch.
 uint32_t pressed_at;
 bool pressing;
@@ -477,6 +516,7 @@ void flat_tick(uint32_t now) {
     }
     update_chip(now);
     lv_obj_set_hidden(status, static_cast<int32_t>(status_until - now) <= 0);
+    feel_world(now);
 }
 
 void go_room(Room r, uint32_t now) {
@@ -538,6 +578,16 @@ void prologue_tick(uint32_t now) {
     if (!preview && chapter != saved_chapter) {
         saved_chapter = chapter;
         gift_set_state(static_cast<GiftState>(static_cast<uint8_t>(GiftState::greeting) + chapter - 1));
+    }
+    // Knocks on the glass, the light switch, the hello.
+    {
+        static uint32_t last_t;
+        auto crossed = [&](uint32_t mark) { return last_t < mark && pro_t >= mark; };
+        if (crossed(2400) || crossed(2950)) feel(Feel::knock);
+        if (crossed(prologue::t_hello + 100)) feel(Feel::hello);
+        if (crossed(prologue::t_light)) feel(Feel::light);
+        if (crossed(prologue::t_note)) feel(Feel::hug);
+        last_t = pro_t;
     }
     PrologueView v;
     prologue_render(*cur, pro_t, pro_auto, pro_key, now, v);

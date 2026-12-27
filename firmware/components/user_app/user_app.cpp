@@ -21,6 +21,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "haptics.h"
+#include "sound.h"
 #include "home_gift.h"
 #include "home_life.h"
 #include "home_view.h"
@@ -392,6 +393,28 @@ static void screen_tick(lv_timer_t *) {
 static void open_together();
 static void wake_now(uint32_t now);
 
+// A moment on screen: a sound and a rhythm of the motor.
+static void feel(Feel f) {
+    struct Way { Sound sound; unsigned short rhythm[6]; int steps; };
+    static const Way ways[] = {
+        {Sound::kiss, {40, 70, 40}, 3},            // kiss
+        {Sound::hug, {380}, 1},                     // hug: one long soft buzz
+        {Sound::laugh, {40, 60, 40, 60, 40}, 5},    // laugh
+        {Sound::tune, {60, 120, 60}, 3},            // tune
+        {Sound::surprise, {90}, 1},                 // surprise
+        {Sound::knock, {50, 110, 50}, 3},           // knock
+        {Sound::light, {30}, 1},                    // light
+        {Sound::sparkle, {30, 60, 30}, 3},          // sparkle
+        {Sound::hello, {60, 80, 60}, 3},            // hello
+        {Sound::heartbeat, {70, 120, 90}, 3},       // heartbeat
+        {Sound::tap, {25}, 1},                      // tap
+    };
+    const Way &way = ways[static_cast<int>(f)];
+    if (manual_sleep) return;
+    sound_play(way.sound);
+    haptics_pattern(way.rhythm, way.steps);
+}
+
 static void bibi_touch(lv_event_t *event) {
     if (update_open) {
         if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
@@ -473,7 +496,7 @@ static void call_attention(const char *text) {
         wake_brightness = 0;
         home_view_wake();
     }
-    haptics_pulse();
+    feel(Feel::hello);
     say(text);
 }
 
@@ -525,7 +548,7 @@ static void play_next_tap(lv_timer_t *) {
         lv_timer_pause(tap_timer);
         return;
     }
-    haptics_pulse();
+    feel(Feel::heartbeat);
     together_heart_beat();
     ++tap_next;
     if (tap_next < tap_total) {
@@ -707,6 +730,7 @@ void user_app_init(void) {
     init_storage();
     forget_old_pet();
     haptics_init();
+    sound_init();
     photo_sync_init();
     gpio_config_t power_cfg = {};
     power_cfg.pin_bit_mask = 1ULL << SYS_POWER_IO_PIN;
@@ -1025,6 +1049,8 @@ static void refresh_settings_values() {
     char network[64];
     bibi_wifi_describe(network, sizeof(network));
     lv_label_set_text(ui::wifi_value, network);
+    static const char *const loudness[] = {"Выкл", "Тихо", "Средне", "Громко"};
+    lv_label_set_text(ui::sound_value, loudness[sound_level()]);
     lv_label_set_text(ui::me_value, me() ? "Игорь" : "Софа");
     lv_label_set_text(ui::near_value, !near_enabled() ? "Выкл, бережёт батарею" :
                                       near_partner_here() ? "Половинка рядом" : "Ищем половинку");
@@ -1102,6 +1128,11 @@ void ui::action(ui::Action id) {
             update_asked = true;
             bibi_ota_check_now();
             lv_label_set_text(ui::update_value, "Проверяем…");
+            break;
+        case ui::Action::sound_level:
+            sound_set_level((sound_level() + 1) % 4);
+            refresh_settings_values();
+            sound_play(Sound::hello);
             break;
         case ui::Action::me_toggle: {
             me_hero = static_cast<int8_t>(1 - me());
@@ -1403,6 +1434,7 @@ void user_ui_init(void) {
     uint8_t me_saved = 0;
     if (load_blob("me", &me_saved, sizeof(me_saved))) me_hero = static_cast<int8_t>(me_saved ? 1 : 0);
     hooks.me = [] { return me(); };
+    hooks.feel = feel;
     hooks.command = [](int which, int hero) {
         if (!couple_link_request(CoupleRequest::command, static_cast<uint32_t>(which * 2 + hero)))
             ESP_LOGW("BIBI", "A request is waiting; the command stays on this keychain");

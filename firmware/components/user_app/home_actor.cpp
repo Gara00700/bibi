@@ -162,11 +162,11 @@ void side_arms(Pose pose, int frame, ArmPose &near, ArmPose &far) {
             far = {2, 4, 6, alt ? 5 : 4};
             break;
         case Pose::hug:
-            near = {4, 1, 8, 1};
-            far = {4, 0, 7, -1};
+            near = {4, 3, 8, 1};   // a bent arm around the other
+            far = {3, 2, 7, -2};
             break;
         case Pose::wave:
-            near = {3, -2, alt ? 6 : 4, alt ? -6 : -8};
+            near = {5, 0, alt ? 9 : 8, alt ? -4 : -6};  // forward, clear of the face
             break;
         case Pose::brush:
             near = {3, 2, 4, -2 + (alt ? 1 : 0)};
