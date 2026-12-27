@@ -133,11 +133,15 @@ function setScreen(name) {
 }
 $$('[data-tab]').forEach(button => button.addEventListener('click', () => setScreen(button.dataset.tab)));
 
+const refreshPending = new Map();
 function refresh(name = $('.screen.active')?.dataset.screen) {
-  if (name === 'home' || name === 'dates') { loadTogether(); loadMoments(); }
-  if (name === 'album') loadMoments();
-  if (name === 'devices') loadDevices();
-  if (name === 'together') loadMoods();
+  if (!name || refreshPending.has(name)) return;
+  const jobs = name === 'home' || name === 'dates' ? [loadTogether(), loadMoments()]
+    : name === 'album' ? [loadMoments()]
+    : name === 'devices' ? [loadDevices()]
+    : name === 'together' ? [loadMoods()] : [];
+  const pending = Promise.allSettled(jobs).finally(() => refreshPending.delete(name));
+  refreshPending.set(name, pending);
 }
 
 function openSheet(sheet) { sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); }
@@ -1010,5 +1014,5 @@ request('session').then(useSession).catch(() => showStep('welcome'));
 // Keep the open screen fresh while the page is visible.
 setInterval(() => {
   if (!app.inert && !document.hidden) refresh();
-}, 8000);
+}, 3500);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !app.inert) refresh(); });

@@ -968,10 +968,10 @@ static void sync_task(void *) {
         }
         if (bibi_wifi_ready()) {
             const TickType_t now = xTaskGetTickCount();
-            // Each poll is a TLS handshake. Poll every 5 s while someone may be
-            // looking at BIBI and every 15 s while the screen sleeps; touching
+            // Each poll is a TLS handshake. Poll every 2.5 s while someone may be
+            // looking at BIBI and every 10 s while the screen sleeps; touching
             // BIBI brings the next poll forward at once.
-            const TickType_t interval = pdMS_TO_TICKS(bibi_ui_resting() ? 15000 : 5000);
+            const TickType_t interval = pdMS_TO_TICKS(bibi_ui_resting() ? 10000 : 2500);
             if (now - last_poll >= interval) {
                 last_poll = now;
                 auto ack = [](const char *action, uint64_t id) {

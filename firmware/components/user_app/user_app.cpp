@@ -882,6 +882,8 @@ static void refresh_wifi_setup() {
 
 static void open_wifi_setup() {
     wifi_startup_wait = false;
+    screen_asleep = false;
+    waking_up = false;
     guided_setup = photo_pairing_locked();
     if (pairing_open) {
         pairing_open = false;
@@ -1111,21 +1113,7 @@ void bibi_photo_visibility_changed(bool open) {
     set_brightness(255);
 }
 
-static void photo_button_tick(lv_timer_t *) {
-    static bool sampled = false;
-    static bool stable = false;
-    static uint32_t changed_at = 0;
-    const uint32_t now = lv_tick_get();
-    const bool pressed = gpio_get_level(GPIO_NUM_0) == 0;
-    if (pressed != sampled) {
-        sampled = pressed;
-        changed_at = now;
-    } else if (stable != sampled && now - changed_at >= 40) {
-        stable = sampled;
-        if (stable && !manual_sleep && !wifi_setup_open && !wifi_startup_wait && !pairing_open &&
-            !update_open && !photo_pairing_locked()) photo_sync_toggle();
-    }
-}
+
 
 
 static void refresh_settings_values() {
@@ -1525,6 +1513,9 @@ static void start_setup_steps() {
             show_activation_screen();
             return;
         }
+        screen_asleep = false;
+        waking_up = false;
+        set_brightness(255);
         wifi_startup_wait = true;
         wifi_startup_time = lv_tick_get();
         ui::set_steps(ui::wifi_steps, 2, 3);
@@ -1637,7 +1628,6 @@ void user_ui_init(void) {
     lv_obj_set_gesture_bubble(touch_area, false);
     lv_obj_add_event_cb(touch_area, bibi_touch, LV_EVENT_ALL, nullptr);
 
-    lv_timer_create(photo_button_tick, 20, nullptr);
     ui::build_panels(screen, BIBI_WEB_URL);
     power_fx_init(screen);
     update_fx_init(ui::update_panel);
