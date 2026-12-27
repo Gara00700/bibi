@@ -958,6 +958,7 @@ bool home_view_touch(lv_event_t *event) {
         Rect b;
         if (!hero_bounds(world, who, room, b)) continue;
         if (wx >= b.x0 - 3 && wx <= b.x1 + 3 && wy >= b.y0 - 3 && wy <= b.y1 + 3) {
+            feel(Feel::tap);
             // Your own hero takes commands; the other one waves.
             const int me = hooks.me ? hooks.me() : 1;
             if (who == me && world.hero[who].draw.pose != Pose::lie && !active_command()) {

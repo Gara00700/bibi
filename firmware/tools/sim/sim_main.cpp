@@ -184,14 +184,18 @@ int main(int argc, char **argv) {
             home_view_set_visible(false);
         }},
         {"settings", [] {
-            lv_label_set_text(ui::vibration_value, "Средне");
+            lv_label_set_text(ui::volume_value, "Громко");
+            lv_label_set_text(ui::vibration_value, "В сценках");
+            lv_label_set_text(ui::me_value, "Игорь");
             lv_label_set_text(ui::near_value, "Половинка рядом");
             lv_label_set_text(ui::wifi_value, "Телефон: iPhone Ани");
-            lv_label_set_text(ui::update_value, "Сборка 18, проверить");
+            lv_label_set_text(ui::update_value, "Сборка 22, проверить");
             lv_obj_set_hidden(ui::settings_panel, false);
             lv_obj_update_layout(ui::settings_panel);
-            ui::scroll_settings_to(2, false);
+            ui::scroll_settings_to(1, false);
             panel_scene("settings", ui::settings_panel, 10);
+            ui::scroll_settings_to(3, false);
+            panel_scene("settings-motor", ui::settings_panel, 10);
         }},
         {"pairing", [] {
             ui::set_steps(ui::pairing_steps, 2, 2);

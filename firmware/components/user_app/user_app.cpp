@@ -21,7 +21,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "haptics.h"
-#include "sound.h"
+#include "speaker.h"
 #include "home_gift.h"
 #include "home_life.h"
 #include "home_view.h"
@@ -395,24 +395,24 @@ static void wake_now(uint32_t now);
 
 // A moment on screen: a sound and a rhythm of the motor.
 static void feel(Feel f) {
-    struct Way { Sound sound; unsigned short rhythm[6]; int steps; };
+    struct Way { Cue sound; unsigned short rhythm[6]; int steps; };
     static const Way ways[] = {
-        {Sound::kiss, {40, 70, 40}, 3},            // kiss
-        {Sound::hug, {380}, 1},                     // hug: one long soft buzz
-        {Sound::laugh, {40, 60, 40, 60, 40}, 5},    // laugh
-        {Sound::tune, {60, 120, 60}, 3},            // tune
-        {Sound::surprise, {90}, 1},                 // surprise
-        {Sound::knock, {50, 110, 50}, 3},           // knock
-        {Sound::light, {30}, 1},                    // light
-        {Sound::sparkle, {30, 60, 30}, 3},          // sparkle
-        {Sound::hello, {60, 80, 60}, 3},            // hello
-        {Sound::heartbeat, {70, 120, 90}, 3},       // heartbeat
-        {Sound::tap, {25}, 1},                      // tap
+        {Cue::kiss, {40, 70, 40}, 3},            // kiss
+        {Cue::hug, {380}, 1},                     // hug: one long soft buzz
+        {Cue::laugh, {40, 60, 40, 60, 40}, 5},    // laugh
+        {Cue::tune, {60, 120, 60}, 3},            // tune
+        {Cue::surprise, {90}, 1},                 // surprise
+        {Cue::knock, {50, 110, 50}, 3},           // knock
+        {Cue::light, {30}, 1},                    // light
+        {Cue::sparkle, {30, 60, 30}, 3},          // sparkle
+        {Cue::hello, {60, 80, 60}, 3},            // hello
+        {Cue::heartbeat, {70, 120, 90}, 3},       // heartbeat
+        {Cue::tap, {0}, 0},                       // tap: a sound only
     };
     const Way &way = ways[static_cast<int>(f)];
     if (manual_sleep) return;
-    sound_play(way.sound);
-    haptics_pattern(way.rhythm, way.steps);
+    speaker_play(way.sound);
+    if (way.steps) haptics_pattern(way.rhythm, way.steps);
 }
 
 static void bibi_touch(lv_event_t *event) {
@@ -516,9 +516,9 @@ static void heartbeat(bool on) {
     if (!heartbeat_timer) {
         // Two quick pulses a second, like a heartbeat.
         heartbeat_timer = lv_timer_create([](lv_timer_t *) {
-            haptics_pulse();
-            lv_timer_t *second = lv_timer_create([](lv_timer_t *) { haptics_pulse(); }, 180, nullptr);
-            lv_timer_set_repeat_count(second, 1);
+            // Lub-dub on the motor, once a second while both hold.
+            static const unsigned short beat[] = {130, 120, 130};
+            haptics_pattern(beat, 3);
         }, 1000, nullptr);
     }
     if (on) {
@@ -733,7 +733,7 @@ void user_app_init(void) {
     init_storage();
     forget_old_pet();
     haptics_init();
-    sound_init();
+    speaker_init();  // after NVS, on the I2C bus made above; before the first events
     photo_sync_init();
     gpio_config_t power_cfg = {};
     power_cfg.pin_bit_mask = 1ULL << SYS_POWER_IO_PIN;
@@ -1047,14 +1047,14 @@ static void photo_button_tick(lv_timer_t *) {
 
 
 static void refresh_settings_values() {
-    static const char *const levels[] = {"Выкл", "Слабо", "Средне", "Сильно"};
-    lv_label_set_text(ui::vibration_value, haptics_available() ? levels[haptics_level()] : "Нет вибромотора");
+    static const char *const motor[] = {"Выкл", "В сценках", "Тест 2/3"};
+    static const char *const volumes[] = {"Выкл", "Тихо", "Средне", "Громко"};
+    lv_label_set_text(ui::volume_value, volumes[speaker_level()]);
+    lv_label_set_text(ui::vibration_value, haptics_available() ? motor[haptics_level()] : "Выход отключён");
+    lv_label_set_text(ui::me_value, me() ? "Игорь" : "Софа");
     char network[64];
     bibi_wifi_describe(network, sizeof(network));
     lv_label_set_text(ui::wifi_value, network);
-    static const char *const loudness[] = {"Выкл", "Тихо", "Средне", "Громко"};
-    lv_label_set_text(ui::sound_value, loudness[sound_level()]);
-    lv_label_set_text(ui::me_value, me() ? "Игорь" : "Софа");
     lv_label_set_text(ui::near_value, !near_enabled() ? "Выкл, бережёт батарею" :
                                       near_partner_here() ? "Половинка рядом" : "Ищем половинку");
     if (!update_asked) lv_label_set_text_fmt(ui::update_value, "Сборка %d, проверить", BIBI_FIRMWARE_BUILD);
@@ -1081,10 +1081,25 @@ void ui::action(ui::Action id) {
     last_activity = lv_tick_get();
     switch (id) {
         case ui::Action::vibration:
+            // Выкл -> В сценках -> Тест 2/3 -> Выкл (the pin drops to LOW at once).
             if (!haptics_available()) break;
-            haptics_set_level((haptics_level() + 1) % 4);
+            if (!haptics_set_level((haptics_level() + 1) % 3)) {
+                lv_label_set_text(ui::vibration_value, "Ошибка записи");
+                break;
+            }
             refresh_settings_values();
-            haptics_pulse();
+            break;
+        case ui::Action::volume:
+            if (!speaker_set_level((speaker_level() + 1) % 4)) {
+                lv_label_set_text(ui::volume_value, "Ошибка записи");
+                break;
+            }
+            refresh_settings_values();
+            speaker_play(Cue::test);  // silent at level 0
+            break;
+        case ui::Action::speaker_test:
+            if (!speaker_level()) lv_label_set_text(ui::volume_value, "Звук выключен");
+            else speaker_play(Cue::test);
             break;
         case ui::Action::wifi_setup:
             open_wifi_setup();
@@ -1131,11 +1146,6 @@ void ui::action(ui::Action id) {
             update_asked = true;
             bibi_ota_check_now();
             lv_label_set_text(ui::update_value, "Проверяем…");
-            break;
-        case ui::Action::sound_level:
-            sound_set_level((sound_level() + 1) % 4);
-            refresh_settings_values();
-            sound_play(Sound::hello);
             break;
         case ui::Action::me_toggle: {
             me_hero = static_cast<int8_t>(1 - me());

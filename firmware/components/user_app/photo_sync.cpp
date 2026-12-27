@@ -5,6 +5,7 @@
 #include "bibi_server.h"
 #include "bibi_wifi.h"
 #include "haptics.h"
+#include "speaker.h"
 #include "photo_reactions.h"
 #include "couple_link.h"
 
@@ -648,6 +649,7 @@ static void submit_reaction(PhotoReaction kind) {
     if (++reaction_sequence == 0) ++reaction_sequence;
     const ReactionJob job{current_photo->version, reaction_sequence, kind};
     if (reactions && xQueueSend(reactions, &job, 0) == pdPASS) {
+        speaker_play(Cue::reaction);
         pending_reaction = job.id;
         photo_reactions_pending();
     } else {
@@ -1073,6 +1075,7 @@ static void sync_task(void *) {
                             show_photo(spare, true);
                             to_deliver = version;
                             if (purpose == Download::event) seen = summary.event;
+                            speaker_play(Cue::photo);
                             haptics_pulse();
                         } else if (purpose == Download::manual && photo_sync_is_open() &&
                                    !photo_folding && requested_photo == version) {

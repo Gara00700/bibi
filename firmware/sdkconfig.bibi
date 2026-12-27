@@ -970,8 +970,7 @@ CONFIG_PARTITION_TABLE_MD5=y
 #
 # BIBI hardware accessories
 #
-# default:
-CONFIG_BIBI_HAPTIC_GPIO=-1
+CONFIG_BIBI_HAPTIC_GPIO=1
 # end of BIBI hardware accessories
 
 #
@@ -4397,7 +4396,6 @@ CONFIG_WL_SECTOR_SIZE=4096
 #
 # Audio Codec Device Configuration
 #
-# default:
 CONFIG_CODEC_ES8311_SUPPORT=y
 # default:
 CONFIG_CODEC_ES7210_SUPPORT=y
