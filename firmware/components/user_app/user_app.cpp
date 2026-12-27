@@ -236,6 +236,11 @@ static bool settings_open;
 static bool reset_open;
 static char shown_pairing_code[9];
 static bool pairing_open;
+// D24168 permits local use only. Network features still require real activation.
+static bool local_home;
+static bool activation_required() {
+    return photo_pairing_locked() && (!local_home || photo_pairing_reset_pending());
+}
 static bool pairing_unlocking;
 static uint32_t pairing_wait_started;
 static bool pairing_wait_notified;
@@ -432,7 +437,7 @@ static void bibi_touch(lv_event_t *event) {
         home_view_touch(event);
         return;
     }
-    if (pairing_open || wifi_setup_open || wifi_startup_wait || photo_pairing_locked()) return;
+    if (pairing_open || wifi_setup_open || wifi_startup_wait || activation_required()) return;
     const auto code = lv_event_get_code(event);
     if (code == LV_EVENT_GESTURE_DOWN) {
         // Swipe down opens «Вместе»: heart, drawing, mood, «скучаю».
@@ -793,6 +798,7 @@ void user_app_init(void) {
     haptics_init();
     speaker_init();  // after NVS, on the I2C bus made above; before the first events
     photo_sync_init();
+    local_home = std::strcmp(bibi_device_code(), "BIBI-D24168") == 0;
     gpio_config_t power_cfg = {};
     power_cfg.pin_bit_mask = 1ULL << SYS_POWER_IO_PIN;
     power_cfg.mode = GPIO_MODE_OUTPUT;
@@ -823,7 +829,7 @@ static void show_activation_screen();
 static void refresh_settings_values();
 
 static void close_pairing_screen() {
-    if (!pairing_open || photo_pairing_locked() || pairing_unlocking) return;
+    if (!pairing_open || activation_required() || pairing_unlocking) return;
     pairing_open = false;
     lv_obj_set_hidden(pairing_panel, true);
     start_awake_cycle(lv_tick_get());
@@ -878,7 +884,7 @@ static void open_wifi_setup() {
     lv_obj_set_hidden(settings_panel, true);
     lv_obj_set_hidden(wifi_setup_panel, false);
     lv_obj_move_foreground(wifi_setup_panel);
-    lv_label_set_text(wifi_setup_footer, photo_pairing_locked() || !bibi_wifi_has_profiles() ?
+    lv_label_set_text(wifi_setup_footer, activation_required() || (!local_home && !bibi_wifi_has_profiles()) ?
                       "Биби продолжит сам" : "PWR — отмена");
     refresh_wifi_setup();
     set_brightness(255);
@@ -970,8 +976,8 @@ static void settings_tick(lv_timer_t *) {
         }
         if (state == BibiWifiSetup::connected && !bibi_wifi_setup_active()) {
             close_wifi_setup();
-            if (photo_pairing_locked()) show_activation_screen();
-        } else if (toggle && !photo_pairing_locked() && bibi_wifi_has_profiles()) {
+            if (activation_required()) show_activation_screen();
+        } else if (toggle && !activation_required() && (local_home || bibi_wifi_has_profiles())) {
             close_wifi_setup();
         }
         return;
@@ -991,7 +997,7 @@ static void settings_tick(lv_timer_t *) {
         if (toggle) close_reset_screen();
         return;
     }
-    if (photo_pairing_locked()) {
+    if (activation_required()) {
         if (toggle) {
             open_wifi_setup();
         } else if (pairing_open && !shown_pairing_code[0] && !pairing_wait_notified &&
@@ -1129,7 +1135,7 @@ static void show_activation_screen() {
                       "Отвязываем Биби…" : "Подключаемся к серверу…");
     lv_obj_set_hidden(pairing_qr_card, true);
     lv_label_set_text(pairing_code_label, "");
-    lv_label_set_text(pairing_hint, "PWR — настроить Wi-Fi");
+    lv_label_set_text(pairing_hint, activation_required() ? "PWR — настроить Wi-Fi" : "PWR — назад");
     lv_obj_set_hidden(pairing_panel, false);
     lv_obj_move_foreground(pairing_panel);
     set_brightness(255);
@@ -1164,6 +1170,12 @@ void ui::action(ui::Action id) {
             break;
         case ui::Action::my_bibi:
             settings_open = false;
+            if (local_home && photo_pairing_locked()) {
+                lv_obj_set_hidden(settings_panel, true);
+                if (!bibi_wifi_has_profiles()) open_wifi_setup();
+                else show_activation_screen();
+                break;
+            }
             pairing_open = true;
             ui::set_steps(ui::pairing_steps, 0, 0);
             lv_label_set_text(pairing_title, "Мой Биби");
@@ -1404,6 +1416,7 @@ void bibi_pairing_lost() {
 
 bool bibi_pairing_code_changed(const char *code) {
     if (home_view_prologue_active()) return false;
+    if (local_home && !pairing_open) return false;
     if (!pairing_qr || wifi_startup_wait || wifi_setup_open) return false;
     if (std::strcmp(shown_pairing_code, code) == 0) return true;
     std::memcpy(shown_pairing_code, code, sizeof(shown_pairing_code));
@@ -1473,6 +1486,10 @@ static void after_prologue(bool) {
 
 // Wi-Fi first (only if nothing is saved), then the QR for the account.
 static void start_setup_steps() {
+    if (local_home && !activation_required()) {
+        ESP_LOGI("BIBI", "Local apartment ready, paired=%d", !photo_pairing_locked());
+        return;
+    }
     if (!bibi_wifi_has_profiles()) {
         open_wifi_setup();
     } else if (photo_pairing_locked()) {
