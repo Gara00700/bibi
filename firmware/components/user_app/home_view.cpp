@@ -72,6 +72,10 @@ bool bubble_done;
 Room fade_to = hall;
 uint32_t fade_started;
 bool fading;
+Frame *slide_old;
+uint16_t slide_lut[256];
+int slide_direction;
+constexpr uint32_t slide_ms = 420;
 
 struct Override {
     int who = -1;
@@ -491,22 +495,7 @@ void flat_tick(uint32_t now) {
     const uint32_t t0 = micros();
     life_at(clock, config, world, active_command());
     apply_overrides(now);
-    // Room change: a quick dip to dark and back.
     Light light = world.light[room];
-    if (fading) {
-        const uint32_t k = now - fade_started;
-        if (k < 110) {
-            light.master = 1000 - static_cast<int>(k * 1000 / 110);
-        } else {
-            if (room != fade_to) {
-                room = fade_to;
-                light = world.light[room];
-            }
-            const uint32_t k2 = k - 110;
-            light.master = k2 >= 150 ? 1000 : static_cast<int>(k2 * 1000 / 150);
-            if (k2 >= 150) fading = false;
-        }
-    }
     set_light(light);
     render_room(*cur, world, room, static_cast<uint32_t>(clock.seconds % 100000) * 1000u + clock.ms);
     // A surprise box from the partner waits on the rug.
@@ -515,7 +504,37 @@ void flat_tick(uint32_t now) {
     perf.render_us_sum += spent;
     ++perf.renders;
     if (spent > perf.render_us_max) perf.render_us_max = spent;
-    push(now);
+    if (fading && slide_old) {
+        const uint32_t elapsed = now - fade_started;
+        if (elapsed < slide_ms) {
+            // Fixed-point smoothstep, with zero velocity at both ends.
+            const int t = static_cast<int>(elapsed * 1000 / slide_ms);
+            const int eased = t * t / 1000 * (3000 - 2 * t) / 1000;
+            const int offset = (W * eased + 500) / 1000;
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    const int sx = x + slide_direction * offset;
+                    const bool old = sx >= 0 && sx < W;
+                    const int source_x = old ? sx : sx - slide_direction * W;
+                    const uint8_t index = old ? slide_old->px[y * W + source_x] : cur->px[y * W + source_x];
+                    const uint16_t color = old ? slide_lut[index] : lut[index];
+                    for (int dy = 0; dy < scale; ++dy) {
+                        uint16_t *dst = pixels + (y * scale + dy) * side + x * scale;
+                        for (int dx = 0; dx < scale; ++dx) dst[dx] = color;
+                    }
+                }
+            }
+            lv_obj_invalidate(canvas);
+            perf.frame_pending = true;
+        } else {
+            fading = false;
+            full_redraw = true;
+            push(now);
+        }
+    } else {
+        fading = false;
+        push(now);
+    }
 
     // The line someone says, if they are in this room.
     if (local_line && static_cast<int32_t>(local_line_until - now) > 0) {
@@ -535,13 +554,20 @@ void flat_tick(uint32_t now) {
 }
 
 void go_room(Room r, uint32_t now) {
-    if (r == room && !fading) {
+    if (fading || r == room) {
         show_chip(now);
         return;
     }
-    fade_to = r;
-    fade_started = now;
-    fading = true;
+    slide_direction = static_cast<int>(r) > static_cast<int>(room) ? 1 : -1;
+    if (slide_old && prev) {
+        std::memcpy(slide_old, prev, sizeof(Frame));
+        std::memcpy(slide_lut, lut, sizeof(lut));
+        fade_started = now;
+        fading = true;
+    } else {
+        full_redraw = true;
+    }
+    room = fade_to = r;
     manual_room = true;
     perf.swipe_at = now;
     show_chip(now);
@@ -1014,6 +1040,7 @@ void home_view_init(lv_obj_t *screen, const HomeHooks &h) {
     pixels = static_cast<uint16_t *>(big_alloc(side * side * 2));
     cur = static_cast<Frame *>(big_alloc(sizeof(Frame)));
     prev = static_cast<Frame *>(big_alloc(sizeof(Frame)));
+    slide_old = static_cast<Frame *>(big_alloc(sizeof(Frame)));
     if (!pixels || !cur || !prev) return;
     std::memset(pixels, 0, side * side * 2);
     cur->clear(0);
