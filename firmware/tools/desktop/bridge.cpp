@@ -216,9 +216,16 @@ extern "C" void set_apartment_photo(const uint16_t *photo) {
 
 extern "C" void set_apartment_note(int note) { apartment_note = note; }
 
+static BedVisit bed_visit;
+
+extern "C" int bed_visit_start(uint32_t now) { return bed_visit.start(world, now); }
+extern "C" int bed_visit_phase(uint32_t now) { return bed_visit.phase(now); }
+extern "C" void bed_visit_tap(uint32_t now) { bed_visit.tap(now); }
+
 extern "C" int apartment_item_hit(int x, int y) {
     if (wall_photo_hit(displayed_room, x, y)) return 1;
-    return fridge_note_hit(displayed_room, x, y) ? 2 : 0;
+    if (fridge_note_hit(displayed_room, x, y)) return 2;
+    return bed_hit(displayed_room, x, y) ? 3 : 0;
 }
 
 extern "C" int render_bibi(int64_t seconds, int ms, int room, unsigned char *rgb, char *info, int cap, int64_t now_ms) {
@@ -247,6 +254,7 @@ extern "C" int render_bibi(int64_t seconds, int ms, int room, unsigned char *rgb
         hero.draw.frame = static_cast<int>((seconds % 1000 * 1000 + ms) / 140);
         if (hero.draw.pose == Pose::phone_call) hero.draw.item = Item::phone;
     }
+    const auto bed_phase = test_pose >= 0 ? BedVisit::idle : bed_visit.render(world, static_cast<uint32_t>(now_ms));
     int selected = test_pose >= 0 ? 1 : room;
     if (test_pose < 0 && (room == -1 || room == -2)) {
         const int location = world.hero[room == -1 ? 0 : 1].room;
@@ -294,8 +302,8 @@ extern "C" int render_bibi(int64_t seconds, int ms, int room, unsigned char *rgb
         rgb[3*i+1] = (c >> 3) & 0xFC;
         rgb[3*i+2] = (c << 3) & 0xF8;
     }
-    std::snprintf(info, cap, "frame=%zu world=%zu story=%d sofa_room=%d igor_room=%d room=%d light=%d speaker=%d line=%d shared_shower=%d shower_phase=%d",
+    std::snprintf(info, cap, "frame=%zu world=%zu story=%d sofa_room=%d igor_room=%d room=%d light=%d speaker=%d line=%d shared_shower=%d shower_phase=%d bed_phase=%d bed_taps=%u",
                   sizeof(frame), sizeof(world), world.story, world.hero[0].room, world.hero[1].room,
-                  r, lamp.setting, speaker, line, shared_shower, shower_phase);
+                  r, lamp.setting, speaker, line, shared_shower, shower_phase, bed_phase, static_cast<unsigned>(world.props.bed_taps));
     return W;
 }

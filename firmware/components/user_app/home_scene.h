@@ -11,6 +11,7 @@ const char *room_title(Room room);
 
 // t: milliseconds, for blinking, breathing and emote motion.
 constexpr int frame_photo_w = 12, frame_photo_h = 14;
+bool bed_hit(Room room, int x, int y);
 bool wall_photo_hit(Room room, int x, int y);
 bool fridge_note_hit(Room room, int x, int y);
 void draw_wall_photo(Frame &frame, const uint8_t *photo);

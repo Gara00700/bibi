@@ -63,6 +63,10 @@ dll.bathroom_sink_hit.argtypes = [C.c_int, C.c_int]
 dll.bathroom_preview_start.argtypes = [C.c_int64]
 dll.bathroom_preview_start.restype = C.c_int64
 dll.apartment_item_hit.argtypes = [C.c_int, C.c_int]
+dll.bed_visit_start.argtypes = [C.c_uint32]
+dll.bed_visit_phase.argtypes = [C.c_uint32]
+dll.bed_visit_tap.argtypes = [C.c_uint32]
+dll.bed_visit_tap.restype = None
 dll.set_apartment_photo.argtypes = [C.POINTER(C.c_uint16)]
 dll.set_apartment_photo.restype = None
 dll.set_apartment_note.argtypes = [C.c_int]
@@ -152,10 +156,35 @@ def frame_point(event):
     top = (canvas.winfo_height() - image.height()) // 2
     return (event.x - left) // 3, (event.y - top) // 3
 
+last_bed_tap = None
+
+def click_bed():
+    global last_bed_tap
+    now = time.monotonic_ns() // 1_000_000
+    if dll.bed_visit_phase(now):
+        dll.bed_visit_tap(now)
+        wake_activity()
+    elif last_bed_tap is not None and now - last_bed_tap <= 430:
+        last_bed_tap = None
+        if messagebox.askyesno("Биби", "Пошалить вместе?", parent=root):
+            if dll.bed_visit_start(time.monotonic_ns() // 1_000_000):
+                change_room(1)
+                log.info("Bed scene started")
+            else:
+                messagebox.showinfo("Биби", "Нужно, чтобы оба были дома", parent=root)
+    else:
+        last_bed_tap = now
+
 def click_room(event):
+    global last_bed_tap
     if sleeping.get() or screen_blank or not hasattr(canvas, "image"):
         return
     point = frame_point(event)
+    item = dll.apartment_item_hit(*point)
+    if item == 3:
+        click_bed()
+        return
+    last_bed_tap = None
     setting = dll.click_wall_switch(*point, time.monotonic_ns() // 1_000_000)
     if setting:
         wake_activity()
@@ -165,7 +194,6 @@ def click_room(event):
     elif dll.bathroom_shower_hit(*point):
         show_shower_choices(event)
     else:
-        item = dll.apartment_item_hit(*point)
         if item == 1: open_photo_frame()
         if item == 2: open_fridge_note()
 
@@ -352,7 +380,7 @@ root.after(450, poll_apartment)
 actions = ttk.Frame(root)
 actions.pack()
 buf = C.create_string_buffer(155 * 155 * 3)
-info = C.create_string_buffer(200)
+info = C.create_string_buffer(256)
 sim = time.time()
 last = time.monotonic()
 def wall_time():
@@ -517,7 +545,10 @@ def tick():
                                  "   ·   Игорь — " + locations.get(fields.get("igor_room"), "?"))
         line = {"1": "Эй, кто выключил свет?", "2": "Включи скорее, ничего не видно!"}.get(fields.get("line"))
         speaker = {"0": "Софа", "1": "Игорь"}.get(fields.get("speaker"))
-        reply = f"{speaker} — {line}" if speaker and line else ""
+        if fields.get("room") == "1" and fields.get("bed_phase") == "5":
+            reply = "Софа и Игорь — Я всё!"
+        else:
+            reply = f"{speaker} — {line}" if speaker and line else ""
         who = actor.get()
         location = fields.get(("sofa_room", "igor_room")[who])
         if location != previous_locations.get(who):

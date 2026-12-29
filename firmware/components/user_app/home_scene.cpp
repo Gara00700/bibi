@@ -44,6 +44,32 @@ void emote(Frame &f, Emote e, int x, int top, uint32_t age) {
     }
 }
 
+void bed_badge(Frame &f, int x, int y, int value) {
+    constexpr uint16_t glyphs[] = {
+        0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF,
+        0x7249, 0x7BEF, 0x7BCF, 0x0AA8, 0x05D0,
+    };
+    int symbols[5];
+    int n = 0;
+    if (value == 0) {
+        symbols[n++] = 11;  // +
+        symbols[n++] = 8;
+        symbols[n++] = 1;
+    } else {
+        while (value) {
+            symbols[n++] = value % 10;
+            value /= 10;
+        }
+        symbols[n++] = 10;  // x
+    }
+    f.rect(x - 2, y - 2, x + n * 4, y + 6, HC_INK);
+    for (int i = 0; i < n; ++i)
+        for (int dy = 0; dy < 5; ++dy)
+            for (int dx = 0; dx < 3; ++dx)
+                if (glyphs[symbols[n - 1 - i]] & (1u << (14 - dy * 3 - dx)))
+                    f.put(x + i * 4 + dx, y + dy, HC_CREAM);
+}
+
 void draw_hero(Frame &f, const World &w, int who, uint32_t t) {
     const Hero &h = w.hero[who];
     draw_actor(f, h.draw, t);
@@ -129,6 +155,10 @@ void draw_shower(Frame &f, const World &world, uint32_t t) {
 }
 
 }  // namespace
+
+bool bed_hit(Room room, int x, int y) {
+    return room == hall && x >= 9 && x <= 62 && y >= 51 && y <= 105;
+}
 
 bool wall_photo_hit(Room room, int x, int y) {
     return room == hall && x >= 28 && x <= 47 && y >= 22 && y <= 43;
@@ -309,7 +339,14 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
             else if (p.blanket == 3) blanket = HS_BLANKET_MESSY;
             // A breathing rise of the blanket while someone sleeps.
             const int breathe = someone_in_bed && (t % 2800) < 1200 ? 1 : 0;
-            f.blit(blanket, 9, 71 - breathe + (someone_in_bed ? 0 : 1));
+            const int bed_age = p.bed_hearts_ms;
+            if (bed_age >= 0) {
+                const int lift = 4 + (bed_age / 180 % 4 == 1 ? 2 : 0);
+                f.blit(HS_BLANKET, 9, 72);
+                f.blit(HS_BLANKET, 9, 72 - lift);
+            } else {
+                f.blit(blanket, 9, 71 - breathe + (someone_in_bed ? 0 : 1));
+            }
         } else if (id == HS_OCC_DESK) {
             f.blit(id, HOME_OCC_DESK_X, HOME_OCC_DESK_Y);
             f.blit(HS_LAPTOP_OFF, 20, 104);
@@ -340,6 +377,15 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
     }
     if (p.flying && room == kitchen) f.blit(HS_PANCAKE, p.fly_x - 3, p.fly_y - 1);
 
+    if (room == hall && p.bed_hearts_ms >= 0) {
+        for (int i = 0; i < 5; ++i) {
+            const int age = (p.bed_hearts_ms + i * 270) % 1350;
+            const int x = 17 + i * 9 + (age / 130 % 3);
+            f.blit(i % 2 ? HS_HEART_S : HS_HEART, x, 66 - age / 55);
+        }
+        bed_badge(f, 31, 43, 0);
+        if (p.bed_taps) bed_badge(f, 65, 79, p.bed_taps);
+    }
     // Emotes above the heroes (also for one hidden behind a door).
     for (int who = 0; who < 2; ++who) {
         const Hero &h = w.hero[who];

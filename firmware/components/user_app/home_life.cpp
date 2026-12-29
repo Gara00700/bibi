@@ -2263,6 +2263,90 @@ uint32_t sample_walk(const Hero &from, const Hero &to, uint32_t elapsed, Hero &o
     return total;
 }
 
+bool BedVisit::start(const World &world, uint32_t now) {
+    if (phase(now) != idle || world.hero[0].room == outside || world.hero[1].room == outside)
+        return false;
+    *this = {};
+    started = now;
+    started_once = true;
+    for (int who = 0; who < 2; ++who) {
+        origin[who] = world.hero[who];
+        Hero &at = bedside[who];
+        at.room = hall;
+        at.busy = true;
+        at.draw.who = static_cast<Who>(who);
+        at.draw.x = info(who ? Spot::h_bed_r : Spot::h_bed_l).x;
+        at.draw.y = bed_front + 4;
+        at.draw.eyes = Eyes::happy;
+        at.draw.mouth = Mouth::smile;
+        Hero scratch;
+        const uint32_t inbound = (sample_walk(origin[who], at, 0, scratch) + 1) / 2;
+        const uint32_t outbound = (sample_walk(at, origin[who], 0, scratch) + 1) / 2;
+        if (inbound > approach_ms) approach_ms = inbound;
+        if (outbound > leave_ms) leave_ms = outbound;
+    }
+    return true;
+}
+
+BedVisit::Phase BedVisit::phase(uint32_t now) const {
+    if (!started_once) return idle;
+    uint32_t elapsed = now - started;
+    if (elapsed < approach_ms) return approach;
+    elapsed -= approach_ms;
+    if (elapsed < transition_ms) return settle;
+    elapsed -= transition_ms;
+    if (elapsed < covered_ms) return covered;
+    elapsed -= covered_ms;
+    if (elapsed < transition_ms) return emerge;
+    elapsed -= transition_ms;
+    if (elapsed < reply_ms) return reply;
+    return elapsed - reply_ms < leave_ms ? leave : idle;
+}
+
+void BedVisit::tap(uint32_t now) {
+    if (phase(now) == covered && taps < 9999) ++taps;
+}
+
+BedVisit::Phase BedVisit::render(World &world, uint32_t now) const {
+    const auto current = phase(now);
+    if (current == idle) return idle;
+    const uint32_t elapsed = now - started;
+    const uint32_t cover_at = approach_ms + transition_ms;
+    const uint32_t emerge_at = cover_at + covered_ms;
+    const uint32_t leave_at = emerge_at + transition_ms + reply_ms;
+    world.focus = hall;
+    world.bubble = {};
+    if (current == covered) {
+        world.props.bed_hearts_ms = static_cast<int32_t>(elapsed - cover_at);
+        world.props.bed_taps = taps;
+    }
+    for (int who = 0; who < 2; ++who) {
+        Hero &hero = world.hero[who];
+        if (current == approach) {
+            sample_walk(origin[who], bedside[who], elapsed * 2, hero);
+        } else if (current == leave) {
+            sample_walk(bedside[who], origin[who], (elapsed - leave_at) * 2, hero);
+        } else {
+            hero = bedside[who];
+            if (current == covered) {
+                hero.visible = false;
+            } else if (current == settle || current == emerge) {
+                // Move through the foot of the bed, behind its blanket layer.
+                const int step = current == settle ? static_cast<int>(elapsed - approach_ms)
+                                                   : static_cast<int>(transition_ms - (elapsed - emerge_at));
+                hero.draw.y -= 38 * step / static_cast<int>(transition_ms);
+                hero.visible = hero.draw.y >= 82;
+                hero.draw.face = current == settle ? Face::back : Face::front;
+            } else {
+                hero.emote = Emote::heart;
+                hero.emote_age = elapsed - (emerge_at + transition_ms);
+            }
+        }
+        hero.busy = true;
+    }
+    return current;
+}
+
 void evening_wall_photo(World &world, const Clock &clock) {
     // A small moment every other evening while the hall is quiet.
     if (world.story >= 0 || clock.day_of_year % 2 != 0) return;

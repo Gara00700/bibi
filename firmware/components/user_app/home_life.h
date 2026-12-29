@@ -37,6 +37,8 @@ struct Props {
     bool mugs_side = true;     // the two mugs from the first evening
     bool laptop_on = false;
     uint8_t blanket = 0;       // 0 made, 1 pulled to Sofa, 2 pulled to Igor, 3 messy
+    int32_t bed_hearts_ms = -1;
+    uint16_t bed_taps = 0;
     bool bed_made = true;
     bool toilet_closed = false;
     bool curtain_closed = false;
@@ -145,6 +147,23 @@ void life_at(const Clock &clock, const Config &config, World &out, const Interru
 
 // Sample the same walking route used by the daily schedule.
 uint32_t sample_walk(const Hero &from, const Hero &to, uint32_t elapsed, Hero &out);
+
+// A short local scene. It overlays the ordinary routine using the same room routes.
+struct BedVisit {
+    enum Phase { idle, approach, settle, covered, emerge, reply, leave };
+    static constexpr uint32_t transition_ms = 480;
+    static constexpr uint32_t covered_ms = 6500;
+    static constexpr uint32_t reply_ms = 2400;
+    Hero origin[2], bedside[2];
+    uint32_t started = 0, approach_ms = 0, leave_ms = 0;
+    uint16_t taps = 0;
+    bool started_once = false;
+
+    bool start(const World &world, uint32_t now);
+    Phase phase(uint32_t now) const;
+    void tap(uint32_t now);
+    Phase render(World &world, uint32_t now) const;
+};
 
 void evening_wall_photo(World &world, const Clock &clock);
 // Debug and tests: the stories of a day as text, and the story names.

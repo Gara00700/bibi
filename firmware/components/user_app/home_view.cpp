@@ -156,6 +156,10 @@ uint32_t pressed_at;
 bool pressing;
 bool moved;
 uint32_t last_tap;
+uint32_t last_bed_tap;
+bool bed_tap_pending;
+BedVisit bed_visit;
+lv_obj_t *bed_prompt;
 int press_x, press_y;
 
 // Prologue.
@@ -499,6 +503,7 @@ void flat_tick(uint32_t now) {
     life_at(clock, config, world, command);
     if (!command && hooks.wall_photo && hooks.wall_photo()) evening_wall_photo(world, clock);
     apply_overrides(now);
+    const auto bed_phase = bed_visit.render(world, now);
 
     static char noticed_note[97];
     static bool noticed_heart;
@@ -562,7 +567,12 @@ void flat_tick(uint32_t now) {
     }
 
     // The line someone says, if they are in this room.
-    if (local_line && static_cast<int32_t>(local_line_until - now) > 0) {
+    if (bed_phase == BedVisit::reply && room == hall) {
+        show_bubble("Оба: «Я всё!»", 38, 79, now - bed_visit.started -
+                    bed_visit.approach_ms - BedVisit::covered_ms - 2 * BedVisit::transition_ms);
+    } else if (bed_phase != BedVisit::idle) {
+        show_bubble(nullptr, 0, 0, 0);
+    } else if (local_line && static_cast<int32_t>(local_line_until - now) > 0) {
         const Hero &h = world.hero[local_line_who];
         show_bubble(local_line, h.draw.x, actor_top(h.draw), 0);
     } else if (world.bubble.who >= 0 && world.bubble.text && world.bubble.text[0] &&
@@ -854,6 +864,23 @@ lv_obj_t *dim_panel(lv_obj_t *screen) {
     lv_obj_set_scrollable(p, false);
     lv_obj_set_hidden(p, true);
     return p;
+}
+
+void build_bed_prompt(lv_obj_t *screen) {
+    bed_prompt = dim_panel(screen);
+    lv_obj_t *title = text(bed_prompt, &bibi_font_20, cream);
+    lv_label_set_text(title, "Пошалить вместе?");
+    lv_obj_align(title, LV_ALIGN_CENTER, 0, -60);
+    auto answer = [](lv_event_t *event) {
+        lv_obj_set_hidden(bed_prompt, true);
+        if (lv_event_get_user_data(event)) {
+            const uint32_t now = lv_tick_get();
+            if (!bed_visit.start(world, now)) say_status("Нужно, чтобы оба были дома", now);
+        }
+        lv_event_stop_bubbling(event);
+    };
+    pill(bed_prompt, "Пошалить", 0, 12, 220, answer, 1);
+    pill(bed_prompt, "Позже", 0, 76, 220, answer, 0);
 }
 
 void build_invites(lv_obj_t *screen) {
@@ -1150,6 +1177,7 @@ void home_view_init(lv_obj_t *screen, const HomeHooks &h) {
 
     build_ring(screen);
     build_invites(screen);
+    build_bed_prompt(screen);
     build_shop(screen);
     lv_display_add_event_cb(lv_display_get_default(), on_refr_ready, LV_EVENT_REFR_READY, nullptr);
     timer = lv_timer_create(tick, 33, nullptr);
@@ -1163,6 +1191,8 @@ void home_view_set_visible(bool v) {
     if (!v && mode == Mode::flat) {
         hide_overlay();
         close_ring();
+        lv_obj_set_hidden(bed_prompt, true);
+        bed_tap_pending = false;
         if (invite_ring) lv_obj_set_hidden(invite_ring, true);
         close_shop();
         if (question && question_kind) {
@@ -1252,6 +1282,24 @@ bool home_view_touch(lv_event_t *event) {
             }
         }
     }
+    if (bed_hit(room, wx, wy)) {
+        last_tap = 0;
+        if (bed_visit.phase(now) != BedVisit::idle) {
+            bed_visit.tap(now);
+            return true;
+        }
+        if (bed_tap_pending && now - last_bed_tap <= 430) {
+            bed_tap_pending = false;
+            close_ring();
+            lv_obj_set_hidden(bed_prompt, false);
+            lv_obj_move_foreground(bed_prompt);
+        } else {
+            bed_tap_pending = true;
+            last_bed_tap = now;
+        }
+        return true;
+    }
+    bed_tap_pending = false;
     if (wall_photo_hit(room, wx, wy) && hooks.open_wall_photo) {
         last_tap = 0;
         if (!hooks.open_wall_photo()) say_status("В рамке пока нет фото", now);
