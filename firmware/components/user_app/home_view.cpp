@@ -489,15 +489,40 @@ void apply_overrides(uint32_t now) {
     }
 }
 
+void say_status(const char *text, uint32_t now);
+
 void flat_tick(uint32_t now) {
     Clock clock;
     get_clock(clock);
     const uint32_t t0 = micros();
-    life_at(clock, config, world, active_command());
+    const Interrupt *command = active_command();
+    life_at(clock, config, world, command);
+    if (!command && hooks.wall_photo && hooks.wall_photo()) evening_wall_photo(world, clock);
     apply_overrides(now);
+
+    static char noticed_note[97];
+    static bool noticed_heart;
+    const int me = hooks.me ? hooks.me() : 0;
+    if (room == kitchen && me >= 0 && me <= 1 && world.hero[me].room == kitchen &&
+        world.hero[me].visible && hooks.fridge_note) {
+        bool heart = false;
+        const char *message = hooks.fridge_note(heart);
+        if (message && (std::strcmp(noticed_note, message) != 0 || heart != noticed_heart)) {
+            std::snprintf(noticed_note, sizeof(noticed_note), "%s", message);
+            noticed_heart = heart;
+            if (*message || heart) say_status("На холодильнике новая записка", now);
+        }
+    }
     Light light = world.light[room];
     set_light(light);
     render_room(*cur, world, room, static_cast<uint32_t>(clock.seconds % 100000) * 1000u + clock.ms);
+    if (room == hall && hooks.wall_photo) {
+        if (const auto *photo = hooks.wall_photo()) draw_wall_photo(*cur, photo);
+    } else if (room == kitchen && hooks.fridge_note) {
+        bool heart = false;
+        const char *message = hooks.fridge_note(heart);
+        if (heart || (message && *message)) draw_fridge_note(*cur, heart);
+    }
     // A surprise box from the partner waits on the rug.
     if (room == hall && hooks.box_waiting) cur->blit(HS_GIFT_BOX, 96, 117 - ((now / 600) % 2 ? 1 : 0));
     const uint32_t spent = micros() - t0;
@@ -1079,9 +1104,13 @@ void home_view_init(lv_obj_t *screen, const HomeHooks &h) {
     }
     status = box(screen, 0x140F14, 16);
     lv_obj_set_style_bg_opa(status, LV_OPA_80, 0);
-    lv_obj_set_size(status, 260, 34);
-    lv_obj_set_pos(status, 233 - 130, 384);
+    lv_obj_set_size(status, 248, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_ver(status, 8, 0);
+    lv_obj_align(status, LV_ALIGN_BOTTOM_MID, 0, -54);
     status_label = text(status, &bibi_font_16, cream);
+    lv_obj_set_width(status_label, 228);
+    lv_label_set_long_mode(status_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(status_label);
 
     note_text = text(screen, &bibi_font_20, 0x542834);
@@ -1222,6 +1251,18 @@ bool home_view_touch(lv_event_t *event) {
                 return true;
             }
         }
+    }
+    if (wall_photo_hit(room, wx, wy) && hooks.open_wall_photo) {
+        last_tap = 0;
+        if (!hooks.open_wall_photo()) say_status("В рамке пока нет фото", now);
+        return true;
+    }
+    if (fridge_note_hit(room, wx, wy) && hooks.fridge_note) {
+        last_tap = 0;
+        bool heart = false;
+        const char *message = hooks.fridge_note(heart);
+        say_status(message && *message ? message : heart ? "Сердечко от половинки" : "Записок пока нет", now);
+        return true;
     }
     // Double tap: a heart above both, and «думаю о тебе» to the partner.
     if (now - last_tap < 430) {

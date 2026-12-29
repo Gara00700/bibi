@@ -1537,6 +1537,9 @@ void user_ui_init(void) {
 
     HomeHooks hooks;
     hooks.local_time = home_local_time;
+    hooks.open_wall_photo = photo_sync_open_wall;
+    hooks.wall_photo = photo_sync_wall_thumb;
+    hooks.fridge_note = photo_sync_fridge_note;
     hooks.heart = [] { send_wave(false); };
     hooks.prologue_done = after_prologue;
     hooks.needs_wifi = [] { return !bibi_wifi_has_profiles(); };

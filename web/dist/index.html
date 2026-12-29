@@ -37,6 +37,16 @@
           <button class="tile" id="missYou"><span aria-hidden="true">👋</span>Скучаю</button>
         </div>
 
+        <article class="card">
+          <h2>Записка на холодильнике</h2>
+          <p id="receivedFridgeNote" hidden></p>
+          <form id="fridgeNoteForm" class="stack">
+            <label>Для половинки<input id="fridgeMessage" maxlength="96" placeholder="Например, чай на кухне"></label>
+            <label class="fridge-heart-option"><input id="fridgeHeart" type="checkbox"> Добавить сердечко ♥</label>
+            <button type="submit" class="secondary">Оставить записку</button>
+          </form>
+        </article>
+
         <button class="card latest" id="latestCard" hidden>
           <canvas id="latestThumb" width="116" height="116" aria-hidden="true"></canvas>
           <span><b id="latestTitle"></b><small id="latestMeta"></small></span>

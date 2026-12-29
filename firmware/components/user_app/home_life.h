@@ -20,6 +20,7 @@ enum class Spot : uint8_t {
     h_sofa_front,   // standing in front of the sofa
     h_tree,         // by the New Year tree
     out,
+    b_brush_l, b_brush_r,
     count
 };
 
@@ -142,6 +143,10 @@ uint32_t command_length(const Clock &start, const Config &config, const Interrup
 // cached inside and rebuilt when the date or the config changes.
 void life_at(const Clock &clock, const Config &config, World &out, const Interrupt *command = nullptr);
 
+// Sample the same walking route used by the daily schedule.
+uint32_t sample_walk(const Hero &from, const Hero &to, uint32_t elapsed, Hero &out);
+
+void evening_wall_photo(World &world, const Clock &clock);
 // Debug and tests: the stories of a day as text, and the story names.
 int life_stories_count();
 // Stories that only happen on their date (New Year, February 14, March 8).

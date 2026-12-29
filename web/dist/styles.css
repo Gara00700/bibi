@@ -267,3 +267,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
   #sinceForm { flex-direction: column; }
   #sinceDate { flex: none; }
 }
+
+.fridge-heart-option { display: flex; align-items: center; gap: 8px; }
+.fridge-heart-option input { width: 1.15em; min-height: 0; accent-color: var(--accent); }
+#receivedFridgeNote { overflow-wrap: anywhere; }

@@ -246,6 +246,15 @@ class Handler(BaseHTTPRequestHandler):
                            delivered=details["delivered"] if details else None)
         self.json_response(200, payload)
 
+    @staticmethod
+    def fridge_note(db, couple_id, recipient):
+        return db.execute(
+            "SELECT message, heart FROM fridge_notes "
+            "WHERE couple_id=? AND recipient=? AND sender IN "
+            "(SELECT user_id FROM couple_members WHERE couple_id=?)",
+            (couple_id, recipient, couple_id),
+        ).fetchone()
+
     def web_get(self, path):
         user, info = self.web_user()
         if not info or not ACCOUNTS.devices_of(info["id"]):
@@ -253,6 +262,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "status":
             self.status(user, info)
+        elif path == "fridge-note":
+            with ACCOUNTS.connect() as db:
+                note = self.fridge_note(db, info["id"], user["id"])
+            self.json_response(200, {"note": dict(note) if note is not None else None})
         elif path == "partner":
             self.json_response(200, {"name": info["partner_name"]})
         elif path == "moments":
@@ -360,7 +373,7 @@ class Handler(BaseHTTPRequestHandler):
         DEVICE_SEEN[code] = (time.monotonic(),
                              int(build) if build.isascii() and build.isdecimal() and len(build) <= 9 else None)
         query = urlparse(self.path).query
-        display = int(query[8:]) if re.fullmatch(r"display=[1-5]", query) else 0
+        display = int(query[8:]) if re.fullmatch(r"display=[1-6]", query) else 0
         album = couple_album(couple_id)
         available = {str(version) for version in album}
         present = {str(version) for version in album_versions()}
@@ -382,6 +395,23 @@ class Handler(BaseHTTPRequestHandler):
             if display >= 5:
                 with ACCOUNTS.connect() as db:
                     lines.insert(0, link.status_line(db, couple_id, code))
+        if display >= 6:
+            with ACCOUNTS.connect() as db:
+                note = self.fridge_note(db, couple_id, holder)
+                versions = tuple(str(v) for v in album[-ALBUM_WINDOW:])
+                frame = "0"
+                if holder is not None and versions:
+                    placeholders = ",".join("?" for _ in versions)
+                    row = db.execute(
+                        f"SELECT version FROM moment_details WHERE couple_id=? AND sender!=? "
+                        f"AND version IN ({placeholders}) ORDER BY CAST(version AS INTEGER) DESC LIMIT 1",
+                        (couple_id, holder, *versions),
+                    ).fetchone()
+                    if row is not None:
+                        frame = row["version"]
+            message = note["message"].encode().hex() if note is not None else ""
+            heart = note["heart"] if note is not None else 0
+            lines.insert(0, f"APT {frame} {heart} {message or '-'}\n")
         self.text("".join(lines))
 
     def device_post(self, code, action):
@@ -602,7 +632,26 @@ class Handler(BaseHTTPRequestHandler):
             self.error(400, "invalid_fields")
             return
         with ALBUM_LOCK:
-            if path == "display":
+            if path == "fridge-note":
+                message = data.get("message", "")
+                heart = data.get("heart", False)
+                if (not isinstance(message, str) or type(heart) is not bool
+                    or any(not ch.isprintable() for ch in message)
+                    or len(message.encode("utf-8")) > 96 or not (message.strip() or heart)):
+                    self.error(400, "invalid_fridge_note")
+                    return
+                if info["partner"] is None:
+                    self.error(400, "no_partner")
+                    return
+                with ACCOUNTS.connect() as db:
+                    db.execute(
+                        "INSERT INTO fridge_notes (couple_id, recipient, sender, message, heart) VALUES (?, ?, ?, ?, ?) "
+                        "ON CONFLICT(couple_id, recipient) DO UPDATE SET sender=excluded.sender, "
+                        "message=excluded.message, heart=excluded.heart",
+                        (info["id"], info["partner"], user["id"], message.strip(), int(heart)),
+                    )
+                self.json_response(200, {"ok": True})
+            elif path == "display":
                 seconds = data.get("photoDisplaySeconds")
                 if type(seconds) is not int or seconds not in (5, 10, 30, 60):
                     self.error(400, "invalid_duration")

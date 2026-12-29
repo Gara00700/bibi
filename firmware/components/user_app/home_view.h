@@ -16,6 +16,9 @@ struct HomeHooks {
     void (*heart)() = nullptr;              // double tap: «думаю о тебе» to the partner
     void (*prologue_done)(bool skipped) = nullptr;
     bool (*needs_wifi)() = nullptr;          // a new keychain: end the prologue with the key
+    bool (*open_wall_photo)() = nullptr;
+    const uint8_t *(*wall_photo)() = nullptr;
+    const char *(*fridge_note)(bool &heart) = nullptr;
     void (*pillow_seen)() = nullptr;         // remember the «Вообще-то наш» tap
     bool pillow_said = false;
     int (*me)() = nullptr;                   // whose keychain: 0 Sofa, 1 Igor

@@ -49,7 +49,133 @@ void draw_hero(Frame &f, const World &w, int who, uint32_t t) {
     draw_actor(f, h.draw, t);
 }
 
+void draw_shower(Frame &f, const World &world, uint32_t t) {
+    constexpr int left = 99, right = 142, top = 16, bottom = 85, seam = 121;
+    const bool running = world.props.curtain_closed;
+    const int phase = static_cast<int>(t / 150);
+    if (running) {
+        // Condensation lets the rear wall show through in patches.
+        for (int y = top + 2; y < bottom; y += 2)
+            for (int x = left + 2 + (y / 2 % 2) * 2; x < right - 1; x += 4)
+                f.rect(x, y, x + 1, y + 1, HC_TILE_L);
+
+        const auto behind_glass = [](const Hero &hero) {
+            return hero.room == bath && !hero.visible && hero.draw.x >= 105 && hero.draw.y >= 85;
+        };
+        const bool together = behind_glass(world.hero[0]) && behind_glass(world.hero[1]);
+        for (const Hero &hero : world.hero) {
+            if (!behind_glass(hero)) continue;
+            // The hair outline identifies the hero.
+            const bool sofa = hero.draw.who == Who::sofa;
+            const int x = together ? (sofa ? 113 : 129)
+                                   : 116 + ((phase / 3) % 2) * 2;
+            const int y = 42 + (!together && phase % 6 >= 3 ? 2 : 0);
+            const uint8_t shadow = HC_METAL;
+            f.rect(x - 4, y + 2, x + 4, y + 10, shadow);
+            f.rect(x - 6, y + 3, x + 5, y + 8, shadow);
+            if (sofa) {
+                f.rect(x - 5, y - 2, x + 4, y + 1, HC_GOLD_D);
+                f.rect(x - 7, y, x + 6, y + 3, HC_GOLD_D);
+                f.rect(x - 7, y + 4, x - 5, y + 10, HC_GOLD_D);
+                f.rect(x - 9, y + 9, x - 6, y + 14, HC_GOLD_D);
+                f.rect(x - 10, y + 13, x - 8, y + 17 + (!together ? phase % 2 : 0), HC_GOLD_D);
+            } else {
+                f.rect(x - 5, y - 2, x + 5, y + 3, HC_BROWN_D);
+                f.rect(x - 3, y - 4, x + 2, y - 2, HC_BROWN_D);
+                f.rect(x + 4, y - 3, x + 6, y, HC_BROWN_D);
+                f.rect(x - 7, y + 1, x - 5, y + 4, HC_BROWN_D);
+                f.rect(x + 4, y + 3, x + 6, y + 5, HC_BROWN_D);
+            }
+            f.rect(x - 8, y + 10, x + 7, y + 15, shadow);
+            f.rect(x - 6, y + 16, x + 5, y + 24, shadow);
+            const bool raised = phase % 8 < 4;
+            if (together) {
+                const int toward = sofa ? 1 : -1;
+                f.line(x + toward * 5, y + 13, x + toward * 10, y + 15, 1, shadow);
+                f.line(x - toward * 5, y + 12, x - toward * 8, y + 19, 1, shadow);
+            } else {
+                if (raised) f.line(x + 6, y + 13, x + 9, y + 3, 1, shadow);
+                else f.line(x + 6, y + 13, x + 8, y + 21, 1, shadow);
+                f.line(x - 6, y + 12, x - 9, y + (raised ? 19 : 6), 1, shadow);
+            }
+            for (int i = 0; i < 4; ++i)
+                f.rect(x - 6 + i * 3, y + 25, x - 5 + i * 3, y + 27 - (i % 2), HC_TILE_D);
+        }
+        if (together) {
+            f.blit(HS_HEART, 118, 30 - phase % 7);
+            f.blit(HS_HEART_S, 107, 34 - (phase + 2) % 8);
+            f.blit(HS_HEART_S, 130, 35 - (phase + 5) % 8);
+        }
+        f.blit(HS_STEAM, 109, 13 - phase % 6);
+        f.blit(HS_STEAM, 124, 11 - (phase + 3) % 6);
+        for (int i = 0; i < 5; ++i) {
+            const int x = 105 + i * 7;
+            const int y = 26 + (phase * 3 + i * 13) % 54;
+            f.rect(x, y, x, y + 2, HC_SKY3);
+            f.put(x + 1, 86 + (phase + i) % 4, HC_SKY2);
+        }
+    }
+
+    // Frame and reflections remain visible when the glass is clear.
+    f.rect(left, top, right, top + 1, HC_METAL_D);
+    f.rect(left, bottom - 1, right, bottom, HC_METAL_D);
+    f.rect(left, top, left + 1, bottom, HC_METAL_D);
+    f.rect(right - 1, top, right, bottom, HC_METAL_D);
+    f.rect(seam, top + 2, seam, bottom - 2, HC_METAL_D);
+    f.rect(seam + 3, 54, seam + 4, 60, HC_METAL_D);
+    f.line(103, 37, 115, 25, 0, HC_TILE_L);
+    f.line(103, 44, 110, 37, 0, HC_TILE_L);
+    f.line(127, 44, 137, 34, 0, HC_TILE_L);
+}
+
 }  // namespace
+
+bool wall_photo_hit(Room room, int x, int y) {
+    return room == hall && x >= 28 && x <= 47 && y >= 22 && y <= 43;
+}
+
+bool fridge_note_hit(Room room, int x, int y) {
+    return room == kitchen && x >= 15 && x <= 37 && y >= 31 && y <= 51;
+}
+
+void draw_wall_photo(Frame &f, const uint8_t *photo) {
+    for (int y = 0; y < frame_photo_h; ++y)
+        for (int x = 0; x < frame_photo_w; ++x)
+            f.put(32 + x, 26 + y, photo[y * frame_photo_w + x]);
+}
+
+void draw_fridge_note(Frame &f, bool heart) {
+    f.rect(23, 36, 34, 49, HC_INK);
+    f.rect(24, 37, 33, 48, HC_CREAM);
+    f.rect(27, 35, 29, 37, HC_PINK_D);
+    if (heart) f.blit(HS_HEART_S, 26, 40);
+    else {
+        f.rect(26, 40, 31, 40, HC_LAPTOP_D);
+        f.rect(26, 43, 31, 43, HC_LAPTOP_D);
+        f.rect(26, 46, 29, 46, HC_LAPTOP_D);
+    }
+}
+
+uint8_t photo_palette_index(uint16_t rgb565) {
+    const int r = (rgb565 >> 11) * 255 / 31;
+    const int g = ((rgb565 >> 5) & 63) * 255 / 63;
+    const int b = (rgb565 & 31) * 255 / 31;
+    int best_distance = 200000;
+    uint8_t best = HC_INK;
+    for (int i = 1; i < HOME_PALETTE_SIZE; ++i) {
+        if (home_palette_class[i] != normal) continue;
+        const uint32_t color = home_palette_rgb[i];
+        const int dr = r - static_cast<int>(color >> 16);
+        const int dg = g - static_cast<int>((color >> 8) & 255);
+        const int db = b - static_cast<int>(color & 255);
+        const int distance = dr * dr + dg * dg + db * db;
+        if (distance < best_distance) {
+            best_distance = distance;
+            best = static_cast<uint8_t>(i);
+        }
+    }
+    return best;
+}
 
 const uint8_t *room_pixels(Room room) {
     switch (room) {
@@ -136,7 +262,7 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
         // Igor's pillow stays on the sofa after the first evening.
         f.blit(HS_PILLOW_I, 97, 74);
     } else if (room == bath) {
-        if (!p.curtain_closed) f.blit(HS_CURTAIN_OPEN, 99, 16);
+        draw_shower(f, w, t);
     }
 
     // Heroes and the furniture in front of them, back to front.
@@ -186,7 +312,7 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
             f.blit(blanket, 9, 71 - breathe + (someone_in_bed ? 0 : 1));
         } else if (id == HS_OCC_DESK) {
             f.blit(id, HOME_OCC_DESK_X, HOME_OCC_DESK_Y);
-            f.blit(p.laptop_on ? HS_LAPTOP_OFF : HS_LAPTOP_OFF, 21, 106);
+            f.blit(HS_LAPTOP_OFF, 20, 104);
             if (p.mug_desk) f.blit(p.mug_desk_igor ? HS_MUG_I : HS_MUG_S, 35, 108);
         } else if (id == HS_OCC_SIDE_TABLE) {
             f.blit(id, HOME_OCC_SIDE_TABLE_X, HOME_OCC_SIDE_TABLE_Y);
@@ -210,7 +336,7 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
     // Props in front of the heroes.
     if (room == bath) {
         if (p.toilet_closed) f.blit(HS_TOILET_DOOR, 50, 30);
-        if (p.curtain_closed) f.blit(HS_CURTAIN_CLOSED, 99, 16);
+
     }
     if (p.flying && room == kitchen) f.blit(HS_PANCAKE, p.fly_x - 3, p.fly_y - 1);
 

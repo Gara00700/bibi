@@ -103,6 +103,14 @@ class Accounts:
                     user_id INTEGER PRIMARY KEY REFERENCES users(id),
                     couple_id INTEGER NOT NULL REFERENCES couples(id)
                 );
+                CREATE TABLE IF NOT EXISTS fridge_notes (
+                    couple_id INTEGER NOT NULL REFERENCES couples(id) ON DELETE CASCADE,
+                    recipient INTEGER NOT NULL REFERENCES users(id),
+                    sender INTEGER NOT NULL REFERENCES users(id),
+                    message TEXT NOT NULL,
+                    heart INTEGER NOT NULL,
+                    PRIMARY KEY (couple_id, recipient)
+                );
                 CREATE TABLE IF NOT EXISTS couple_invites (
                     couple_id INTEGER PRIMARY KEY REFERENCES couples(id),
                     digest TEXT NOT NULL,

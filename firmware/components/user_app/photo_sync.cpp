@@ -8,6 +8,7 @@
 #include "speaker.h"
 #include "photo_reactions.h"
 #include "couple_link.h"
+#include "home_scene.h"
 
 #include <cstring>
 #include <cstdlib>
@@ -39,7 +40,7 @@
 static const char *TAG = "BIBI_SYNC";
 // Album format 4 adds the TOGETHER line and reaction/anniversary notifications,
 // format 5 the PET line: notifications from the partner (couple_link.cpp).
-static constexpr char ALBUM_PATH[] = "album?display=5";
+static constexpr char ALBUM_PATH[] = "album?display=6";
 static int last_http_status;
 static std::atomic_bool pairing_locked{true};
 static std::atomic_bool reset_pending{false};
@@ -57,6 +58,36 @@ struct PhotoFrame {
 };
 static PhotoFrame buffers[3];
 static PhotoFrame *latest_photo = nullptr;
+static uint64_t wall_photo_version;
+static uint64_t wall_thumb_version;
+static uint8_t wall_thumb[home::frame_photo_w * home::frame_photo_h];
+static bool wall_open_requested;
+static bool fridge_has_heart;
+static char fridge_message[97];
+
+const uint8_t *photo_sync_wall_thumb() {
+    return wall_photo_version && wall_thumb_version == wall_photo_version ? wall_thumb : nullptr;
+}
+
+const char *photo_sync_fridge_note(bool &heart) {
+    heart = fridge_has_heart;
+    return fridge_message;
+}
+
+static void cache_wall_thumb(const PhotoFrame &frame) {
+    if (!wall_photo_version || frame.version != wall_photo_version || wall_thumb_version == frame.version)
+        return;
+    for (int y = 0; y < home::frame_photo_h; ++y)
+        for (int x = 0; x < home::frame_photo_w; ++x) {
+            const int sx = (2 * x + 1) * photo_full_side / (2 * home::frame_photo_w);
+            const int sy = (2 * y + 1) * photo_full_side / (2 * home::frame_photo_h);
+            const size_t offset = 2 * (sy * photo_full_side + sx);
+            const uint16_t color = frame.pixels[offset] | (frame.pixels[offset + 1] << 8);
+            wall_thumb[y * home::frame_photo_w + x] = home::photo_palette_index(color);
+        }
+    wall_thumb_version = frame.version;
+}
+
 static PhotoFrame *current_photo = nullptr;
 static uint64_t album[ALBUM_CAPACITY];
 static size_t album_count = 0;
@@ -435,19 +466,65 @@ struct CoupleSummary {
     unsigned long long photo = 0;
     uint64_t next = 0;
     char kind[12] = {};
+    uint64_t frame_version = 0;
+    bool note_heart = false;
+    char note[97] = {};
 };
 
 static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, CoupleSummary &summary,
                        CoupleStatus &pet) {
-    char list[ALBUM_CAPACITY * 21 + 260] = {};
+    char list[ALBUM_CAPACITY * 21 + 480] = {};
     size_t received;
     count = 0;
     char url[128];
-    bibi_device_url(url, sizeof(url), ALBUM_PATH);
-    if (!read_bytes(url, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received)) {
-        return false;
+    static TickType_t legacy_since = 0;
+    static bool legacy_server = false;
+    const TickType_t now = xTaskGetTickCount();
+    const bool try_apartment = !legacy_server || now - legacy_since >= pdMS_TO_TICKS(60000);
+    bibi_device_url(url, sizeof(url), try_apartment ? ALBUM_PATH : "album?display=5");
+    if (!read_bytes(url, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received)) return false;
+    if (try_apartment) {
+        legacy_server = std::strncmp(list, "APT ", 4) != 0;
+        if (legacy_server) {
+            legacy_since = now;
+            bibi_device_url(url, sizeof(url), "album?display=5");
+            if (!read_bytes(url, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received)) return false;
+        }
     }
+    list[received] = '\0';
     char *line = list;
+    if (std::strncmp(line, "APT ", 4) == 0) {
+        char *end = std::strchr(line, '\n');
+        if (!end) return false;
+        *end = '\0';
+        unsigned long long version = 0;
+        unsigned heart = 0;
+        char encoded[193] = {};
+        if (std::sscanf(line + 4, "%llu %u %192s", &version, &heart, encoded) == 3 && heart <= 1) {
+            size_t length = std::strlen(encoded);
+            bool valid = std::strcmp(encoded, "-") == 0;
+            if (!valid && length > 0 && length % 2 == 0) {
+                valid = true;
+                for (size_t i = 0; i < length; i += 2) {
+                    const char *digits = "0123456789abcdef";
+                    const char *hi = std::strchr(digits, encoded[i]);
+                    const char *lo = std::strchr(digits, encoded[i + 1]);
+                    if (!hi || !lo || (hi == digits && lo == digits)) {
+                        valid = false;
+                        break;
+                    }
+                    summary.note[i / 2] = static_cast<char>((hi - digits) * 16 + (lo - digits));
+                }
+            }
+            if (valid) {
+                summary.frame_version = version;
+                summary.note_heart = heart != 0;
+            } else {
+                summary.note[0] = '\0';
+            }
+        }
+        line = end + 1;
+    }
     pet = {};
     if (std::strncmp(line, "PET ", 4) == 0) {
         // A PET line this firmware cannot read must not stop the photos.
@@ -802,9 +879,24 @@ void photo_sync_toggle(void) {
     }
 }
 
+bool photo_sync_open_wall() {
+    if (photo_pairing_locked() || !wall_photo_version) return false;
+    for (auto &frame : buffers) {
+        if (frame.version == wall_photo_version && frame.pixels) {
+            show_photo(&frame);
+            return true;
+        }
+    }
+    wall_open_requested = true;
+    return true;
+}
+
 // Drops the album and closes the photo. Called with the LVGL lock held.
 static void forget_album() {
     latest_photo = nullptr;
+    wall_photo_version = wall_thumb_version = 0;
+    wall_open_requested = fridge_has_heart = false;
+    fridge_message[0] = '\0';
     current_photo = nullptr;
     album_count = 0;
     requested_photo = 0;
@@ -1001,6 +1093,13 @@ static void sync_task(void *) {
                     if (lvgl_lock(1000)) {
                         if (!photo_pairing_locked()) {
                             summary = update;
+                            if (wall_photo_version != update.frame_version) wall_open_requested = false;
+                            wall_photo_version = update.frame_version;
+                            fridge_has_heart = update.note_heart;
+                            std::memcpy(fridge_message, update.note, sizeof(fridge_message));
+                            for (const auto &frame : buffers)
+                                if (frame.pixels && frame.version == wall_photo_version)
+                                    cache_wall_thumb(frame);
                             bibi_couple_status(summary.surprises, summary.days, summary.together);
                             if (seconds) photo_display_seconds = seconds;
                             album_count = count;
@@ -1023,7 +1122,7 @@ static void sync_task(void *) {
 
             PhotoFrame *spare = nullptr;
             uint64_t version = 0;
-            enum class Download { cache, incoming, event, manual };
+            enum class Download { cache, incoming, event, manual, wall };
             Download purpose = Download::cache;
             if (lvgl_lock(1000)) {
                 const bool pending_event = summary.event && summary.event != seen;
@@ -1039,6 +1138,9 @@ static void sync_task(void *) {
                 } else if (may_show && summary.next) {
                     version = summary.next;
                     purpose = Download::incoming;
+                } else if (wall_photo_version && (wall_open_requested || wall_thumb_version != wall_photo_version)) {
+                    version = wall_photo_version;
+                    purpose = Download::wall;
                 } else if (album_count && (!latest_photo || album[album_count - 1] != latest_photo->version)) {
                     const uint64_t newest = album[album_count - 1];
                     if (newest != summary.next && (!pending_event || newest != summary.photo)) version = newest;
@@ -1069,6 +1171,11 @@ static void sync_task(void *) {
                 if (lvgl_lock(1000)) {
                     if (ok && !photo_pairing_locked()) {
                         spare->version = version;
+                        cache_wall_thumb(*spare);
+                        if (purpose == Download::wall && wall_open_requested && version == wall_photo_version) {
+                            wall_open_requested = false;
+                            if (bibi_photo_auto_ready()) show_photo(spare);
+                        }
                         if (album_count && album[album_count - 1] == version) latest_photo = spare;
                         if ((purpose == Download::event || purpose == Download::incoming) &&
                             bibi_photo_auto_ready()) {

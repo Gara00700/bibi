@@ -187,9 +187,19 @@ void front_arms(Pose pose, int frame, ArmPose &l, ArmPose &r) {
         case Pose::high_five:
             r = {4, -3, 6, -9};
             break;
+        case Pose::sit:
+        case Pose::sit_lean:
         case Pose::sit_doze:
-            l = {0, 4, 3, 7};
-            r = {0, 4, -3, 7};
+            // One hand rests on the knee, the other beside it. Keep the
+            // elbows under the shoulders instead of forming a mirrored V.
+            l = {0, 4, 2, 8};
+            r = {0, 5, 0, 8};
+            if (pose == Pose::sit_lean) {
+                l = {0, 5, 0, 8};
+                r = {0, 4, -2, 8};
+            } else if (pose == Pose::sit_doze) {
+                r = {0, 5, -2, 8};
+            }
             break;
         case Pose::sit_floor:
             l = {-2, 5, 1, 8};
@@ -237,7 +247,7 @@ void side_arms(Pose pose, int frame, ArmPose &near, ArmPose &far) {
             near = {5, 0, alt ? 9 : 8, alt ? -4 : -6};  // forward, clear of the face
             break;
         case Pose::brush:
-            near = {3, 2, 4, -2 + (alt ? 1 : 0)};
+            near = {4, 2, alt ? 9 : 8, alt ? -2 : -1};
             break;
         case Pose::point_up:
             near = {3, -3, 5, -7};

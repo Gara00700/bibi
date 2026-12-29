@@ -54,8 +54,7 @@ static void test_deterministic() {
     }
 }
 
-// Over two weeks every story happens, none twice in one day, never two
-// stories at once, and the heroes sleep at night.
+// Shared stories, daily hygiene and sleep over two weeks.
 static void test_stories_and_days() {
     Config cfg;
     World w;
@@ -63,21 +62,33 @@ static void test_stories_and_days() {
     for (int d = 0; d < 14; ++d) {
         int per_day[32] = {};
         int last = -1;
+        int brushing[2] = {};
+        bool showered[2] = {};
         for (int s = 0; s < 86400; s += 5) {
             life_at(at(day0(d) + s), cfg, w);
             if (w.story >= 0 && w.story != last) {
                 ++per_day[w.story];
                 ++seen[w.story];
+                if (std::strcmp(life_story_name(w.story), "brushes") == 0)
+                    ++brushing[s < 12 * 3600 ? 0 : 1];
             }
             last = w.story;
+            if (w.story < 0 && w.props.curtain_closed)
+                for (int who = 0; who < 2; ++who)
+                    if (w.hero[who].room == bath && !w.hero[who].visible) showered[who] = true;
             if (s == 3 * 3600) {
                 CHECK(w.hero[0].draw.pose == Pose::lie && w.hero[1].draw.pose == Pose::lie,
                       "day %d: both sleep at 03:00", d);
                 CHECK(w.light[hall].lamp == 0, "day %d: lamp off at night", d);
             }
         }
-        for (int st = 0; st < life_stories_count(); ++st)
-            CHECK(per_day[st] <= 1, "day %d: story %s %d times", d, life_story_name(st), per_day[st]);
+        CHECK(brushing[0] == 1 && brushing[1] == 1, "day %d: brush once each morning and evening", d);
+        CHECK(showered[0] && showered[1], "day %d: both use the shower", d);
+        for (int st = 0; st < life_stories_count(); ++st) {
+            const char *name = life_story_name(st);
+            if (std::strcmp(name, "brushes") != 0)
+                CHECK(per_day[st] <= 1, "day %d: story %s %d times", d, name, per_day[st]);
+        }
     }
     for (int st = 0; st < life_stories_count(); ++st)
         if (!life_story_dated(st) || std::strcmp(life_story_name(st), "new_year") == 0)

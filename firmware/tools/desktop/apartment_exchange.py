@@ -1,0 +1,49 @@
+"""Local inboxes used by the desktop preview of the couple's apartment."""
+import json
+from pathlib import Path
+import tempfile
+import time
+
+from PIL import Image, ImageOps
+
+
+class ApartmentExchange:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.mkdir(exist_ok=True, mode=0o700)
+
+    def photo(self, who):
+        path = self.path / f"photo-{who}.png"
+        return path if path.is_file() else None
+
+    def send_photo(self, sender, source):
+        with Image.open(source) as source_image:
+            photo = ImageOps.exif_transpose(source_image).convert("RGB")
+            photo.thumbnail((800, 800))
+            self._write(f"photo-{1 - sender}.png", lambda handle: photo.save(handle, format="PNG"))
+
+    def note(self, who):
+        path = self.path / f"note-{who}.json"
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+
+    def send_note(self, sender, message, heart):
+        message = " ".join(message.split())
+        if len(message.encode("utf-8")) > 96 or not (message or heart):
+            raise ValueError("Добавь сердечко или короткую записку до 96 байт (примерно 48 русских букв).")
+        note = {"message": message, "heart": bool(heart), "id": time.time_ns()}
+        self._write(f"note-{1 - sender}.json",
+                    lambda handle: handle.write(json.dumps(note, ensure_ascii=False).encode("utf-8")))
+
+    def _write(self, name, writer):
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=self.path, delete=False) as handle:
+                temporary = Path(handle.name)
+                writer(handle)
+            temporary.replace(self.path / name)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)

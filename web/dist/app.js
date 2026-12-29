@@ -136,7 +136,7 @@ $$('[data-tab]').forEach(button => button.addEventListener('click', () => setScr
 const refreshPending = new Map();
 function refresh(name = $('.screen.active')?.dataset.screen) {
   if (!name || refreshPending.has(name)) return;
-  const jobs = name === 'home' || name === 'dates' ? [loadTogether(), loadMoments()]
+  const jobs = name === 'home' || name === 'dates' ? [loadTogether(), loadMoments(), ...(name === 'home' ? [loadFridgeNote()] : [])]
     : name === 'album' ? [loadMoments()]
     : name === 'devices' ? [loadDevices()]
     : name === 'together' ? [loadMoods()] : [];
@@ -178,6 +178,40 @@ async function loadTogether() {
   }
   renderDates();
 }
+
+async function loadFridgeNote() {
+  const panel = $('#receivedFridgeNote');
+  try {
+    const { note } = await request('couple/fridge-note');
+    panel.hidden = !note;
+    panel.textContent = note ? [note.message, note.heart ? '♥' : ''].filter(Boolean).join(' ') : '';
+  } catch (_) {
+    panel.hidden = true;
+  }
+}
+
+$('#fridgeNoteForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const field = $('#fridgeMessage');
+  const heart = $('#fridgeHeart');
+  const message = field.value.trim();
+  if ((!message && !heart.checked) || new TextEncoder().encode(message).length > 96) {
+    toast('Добавь сердечко или напиши короткую записку');
+    return;
+  }
+  const button = event.currentTarget.querySelector('button');
+  button.disabled = true;
+  try {
+    await request('couple/fridge-note', { message, heart: heart.checked });
+    field.value = '';
+    heart.checked = false;
+    toast('Записка отправлена');
+  } catch (error) {
+    toast(error.message === 'no_partner' ? 'Сначала пригласи половинку' : 'Записка не отправилась');
+  } finally {
+    button.disabled = false;
+  }
+});
 
 $('#setTogether').addEventListener('click', () => { setScreen('dates'); $('#sinceDate').focus(); });
 $('#openPhoto').addEventListener('click', () => openPhoto());

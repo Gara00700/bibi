@@ -10,6 +10,12 @@ const uint8_t *room_pixels(Room room);
 const char *room_title(Room room);
 
 // t: milliseconds, for blinking, breathing and emote motion.
+constexpr int frame_photo_w = 12, frame_photo_h = 14;
+bool wall_photo_hit(Room room, int x, int y);
+bool fridge_note_hit(Room room, int x, int y);
+void draw_wall_photo(Frame &frame, const uint8_t *photo);
+void draw_fridge_note(Frame &frame, bool heart);
+uint8_t photo_palette_index(uint16_t rgb565);
 void render_room(Frame &f, const World &w, Room room, uint32_t t);
 
 // Screen bounds of a hero (world pixels), for taps. False if not in the room.
