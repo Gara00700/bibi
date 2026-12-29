@@ -1,5 +1,8 @@
 #include "home_scene.h"
 
+#include <cmath>
+#include "home_shake.h"
+
 namespace home {
 namespace {
 
@@ -155,6 +158,73 @@ void draw_shower(Frame &f, const World &world, uint32_t t) {
 }
 
 }  // namespace
+
+bool ShakeDetector::sample(uint32_t now, int16_t x, int16_t y, int16_t z) {
+    constexpr int32_t threshold = 13000;  // about 0.8 g after removing gravity
+    constexpr uint32_t shortest_half_swing = 65;
+    constexpr uint32_t longest_half_swing = 245;
+    constexpr uint32_t required_ms = 3000;
+    const int32_t samples[] = {x, y, z};
+    if (!initialized || now - last_sample > 100) {
+        for (int i = 0; i < 3; ++i) axes[i] = {samples[i], 0, 0, 0};
+        last_sample = now;
+        initialized = true;
+        return false;
+    }
+    last_sample = now;
+    for (int i = 0; i < 3; ++i) {
+        Axis &a = axes[i];
+        const int32_t motion = samples[i] - a.gravity;
+        a.gravity += motion / 8;
+        const int8_t direction = motion > threshold ? 1 : motion < -threshold ? -1 : 0;
+        const uint32_t since_peak = now - a.last_peak;
+        if (since_peak > longest_half_swing) a.direction = 0;
+        if (!direction || direction == a.direction) continue;
+        if (!a.direction || since_peak < shortest_half_swing) a.first_peak = now;
+        a.direction = direction;
+        a.last_peak = now;
+        if (now - a.first_peak >= required_ms) {
+            *this = {};
+            return true;
+        }
+    }
+    return false;
+}
+
+void spin_room(const Frame &source, Frame &destination, uint32_t elapsed) {
+    constexpr int fixed = 1024;
+    constexpr int center = W / 2;
+    const float t = static_cast<float>(elapsed) / ShakeScene::spin_ms;
+    const float angle = t * t * (3 - 2 * t) * 6.2831853f;
+    const int c = static_cast<int>(std::cos(angle) * fixed);
+    const int s = static_cast<int>(std::sin(angle) * fixed);
+    constexpr int origin = center * fixed + fixed / 2;
+    for (int y = 0; y < H; ++y) {
+        int sx = origin - center * c + (y - center) * s;
+        int sy = origin + center * s + (y - center) * c;
+        for (int x = 0; x < W; ++x, sx += c, sy -= s) {
+            const int ix = sx >> 10;
+            const int iy = sy >> 10;
+            destination.px[y * W + x] = static_cast<unsigned>(ix) < W &&
+                                        static_cast<unsigned>(iy) < H ? source.px[iy * W + ix] : HC_INK;
+        }
+    }
+}
+
+void react_to_shake(World &world, uint32_t elapsed) {
+    world.bubble = {};
+    for (Hero &hero : world.hero) {
+        if (!hero.visible || hero.room == outside || hero.draw.pose == Pose::lie) continue;
+        hero.draw.eyes = Eyes::sad;
+        hero.draw.mouth = Mouth::open;
+        hero.emote = Emote::bang;
+        hero.emote_age = elapsed % ShakeScene::line_ms;
+    }
+}
+
+const char *shake_line(int who) {
+    return who == 0 ? "Игорь, держи диван!" : "Я за люстру держусь!";
+}
 
 bool bed_hit(Room room, int x, int y) {
     return room == hall && x >= 9 && x <= 62 && y >= 51 && y <= 105;

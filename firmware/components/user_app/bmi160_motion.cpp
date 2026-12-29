@@ -1,0 +1,118 @@
+#include "bmi160_motion.h"
+
+#include <atomic>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "home_shake.h"
+
+namespace {
+constexpr char tag[] = "BMI160";
+constexpr int timeout_ms = 12;
+constexpr uint8_t command_reg = 0x7E;
+constexpr uint8_t acc_suspend = 0x10;
+constexpr uint8_t acc_normal = 0x11;
+constexpr uint8_t acc_data = 0x12;
+
+i2c_master_bus_handle_t bus;
+TaskHandle_t worker;
+std::atomic_bool enabled{false};
+std::atomic_bool shake{false};
+
+bool write_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t value) {
+    const uint8_t data[] = {reg, value};
+    return i2c_master_transmit(device, data, sizeof(data), timeout_ms) == ESP_OK;
+}
+
+i2c_master_dev_handle_t find_sensor() {
+    constexpr uint8_t addresses[] = {0x68, 0x69};
+    for (uint8_t address : addresses) {
+        if (i2c_master_probe(bus, address, timeout_ms) != ESP_OK) continue;
+        i2c_device_config_t config = {};
+        config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+        config.device_address = address;
+        config.scl_speed_hz = 100000;
+        i2c_master_dev_handle_t device = nullptr;
+        if (i2c_master_bus_add_device(bus, &config, &device) != ESP_OK) continue;
+        const uint8_t reg = 0x00;
+        uint8_t id = 0;
+        if (i2c_master_transmit_receive(device, &reg, 1, &id, 1, timeout_ms) == ESP_OK && id == 0xD1) {
+            ESP_LOGI(tag, "Motion sensor at 0x%02X", address);
+            return device;
+        }
+        i2c_master_bus_rm_device(device);
+    }
+    return nullptr;
+}
+
+int16_t axis(const uint8_t *p) {
+    return static_cast<int16_t>(p[0] | (p[1] << 8));
+}
+
+void poll(void *) {
+    i2c_master_dev_handle_t device = nullptr;
+    bool reported_missing = false;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (!enabled.load()) continue;
+        if (!device) device = find_sensor();
+        if (!device) {
+            if (!reported_missing) ESP_LOGI(tag, "Motion sensor unavailable");
+            reported_missing = true;
+            continue;
+        }
+        reported_missing = false;
+        if (!write_reg(device, command_reg, acc_normal)) {
+            i2c_master_bus_rm_device(device);
+            device = nullptr;
+            continue;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+        // 100 Hz sensor, normal filtering and +/-2 g.
+        if (!write_reg(device, 0x40, 0x28) || !write_reg(device, 0x41, 0x03)) {
+            write_reg(device, command_reg, acc_suspend);
+            i2c_master_bus_rm_device(device);
+            device = nullptr;
+            continue;
+        }
+        home::ShakeDetector detector;
+        int failed = 0;
+        while (enabled.load()) {
+            uint8_t data[6];
+            if (i2c_master_transmit_receive(device, &acc_data, 1, data, sizeof(data), timeout_ms) == ESP_OK) {
+                failed = 0;
+                if (detector.sample(esp_timer_get_time() / 1000, axis(data), axis(data + 2), axis(data + 4))) {
+                    if (enabled.load()) shake.store(true);
+                    break;
+                }
+            } else if (++failed == 3) {
+                break;
+            }
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
+        }
+        if (!write_reg(device, command_reg, acc_suspend) || failed == 3) {
+            ESP_LOGW(tag, "Motion sensor stopped responding");
+            i2c_master_bus_rm_device(device);
+            device = nullptr;
+        }
+    }
+}
+} // namespace
+
+void bmi160_motion_init(i2c_master_bus_handle_t handle) {
+    bus = handle;
+    if (xTaskCreatePinnedToCore(poll, "bibi_motion", 3072, nullptr, 2, &worker, 0) != pdPASS)
+        ESP_LOGW(tag, "Could not start motion task");
+}
+
+void bmi160_motion_enable(bool active) {
+    if (!worker || enabled.exchange(active) == active) return;
+    if (!active) shake.store(false);
+    xTaskNotifyGive(worker);
+}
+
+bool bmi160_motion_take_shake() {
+    return shake.exchange(false);
+}

@@ -4,6 +4,7 @@ import argparse
 import ctypes as C
 import datetime as dt
 import logging
+import math
 import faulthandler
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -67,6 +68,11 @@ dll.bed_visit_start.argtypes = [C.c_uint32]
 dll.bed_visit_phase.argtypes = [C.c_uint32]
 dll.bed_visit_tap.argtypes = [C.c_uint32]
 dll.bed_visit_tap.restype = None
+dll.reset_shake_samples.argtypes = []
+dll.reset_shake_samples.restype = None
+dll.push_motion_sample.argtypes = [C.c_uint32, C.c_int16, C.c_int16, C.c_int16]
+dll.shake_reaction.argtypes = [C.c_int]
+dll.shake_reaction.restype = C.c_char_p
 dll.set_apartment_photo.argtypes = [C.POINTER(C.c_uint16)]
 dll.set_apartment_photo.restype = None
 dll.set_apartment_note.argtypes = [C.c_int]
@@ -474,6 +480,30 @@ def show_shower_choices(event):
 ttk.Button(bar, text="Оба дома", command=start_at_home).pack(side="left")
 start_at_home()
 
+def preview_shake():
+    started = time.monotonic_ns() // 1_000_000
+    dll.reset_shake_samples()
+    shake_button.state(["disabled"])
+
+    def sample():
+        now = time.monotonic_ns() // 1_000_000
+        elapsed = now - started
+        x = round(22500 * math.sin(2 * math.pi * elapsed / 240))
+        if dll.push_motion_sample(now, x, 0, 16384):
+            log.info("Sustained shake triggered in the preview")
+            wake_activity()
+            root.after(5200, lambda: shake_button.state(["!disabled"]))
+        elif elapsed >= 3500 or sleeping.get():
+            dll.reset_shake_samples()
+            shake_button.state(["!disabled"])
+        else:
+            root.after(20, sample)
+
+    sample()
+
+shake_button = ttk.Button(root, text="Трясти Биби · 3 сек", command=preview_shake)
+shake_button.pack(pady=4)
+
 def command(n):
     wake_activity()
     wall = wall_time()
@@ -545,7 +575,12 @@ def tick():
                                  "   ·   Игорь — " + locations.get(fields.get("igor_room"), "?"))
         line = {"1": "Эй, кто выключил свет?", "2": "Включи скорее, ничего не видно!"}.get(fields.get("line"))
         speaker = {"0": "Софа", "1": "Игорь"}.get(fields.get("speaker"))
-        if fields.get("room") == "1" and fields.get("bed_phase") == "5":
+        shake_speaker = int(fields.get("shake_speaker", "-1"))
+        if shake_speaker in (0, 1):
+            reply = f"{hero_names[shake_speaker]} — {dll.shake_reaction(shake_speaker).decode()}"
+        elif fields.get("spin") == "1":
+            reply = ""
+        elif fields.get("room") == "1" and fields.get("bed_phase") == "5":
             reply = "Софа и Игорь — Я всё!"
         else:
             reply = f"{speaker} — {line}" if speaker and line else ""

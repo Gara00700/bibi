@@ -9,6 +9,7 @@
 #include <sys/time.h>
 
 #include "bibi_ota.h"
+#include "bmi160_motion.h"
 #include "bibi_server.h"
 #include "bibi_wifi.h"
 #include "couple_link.h"
@@ -376,8 +377,15 @@ static void screen_tick(lv_timer_t *) {
     }
     home_view_set_visible(!screen_asleep && !covered());
     ui_resting = screen_asleep && !covered();
-    if (covered()) return;
     const uint32_t now = lv_tick_get();
+    const bool listen = !screen_asleep && !covered() && !power_fx_showing() && home_view_can_shake(now);
+    bmi160_motion_enable(listen);
+    if (bmi160_motion_take_shake() && listen) {
+        ESP_LOGI("BMI160", "Sustained shake triggered the apartment scene");
+        last_activity = now;
+        home_view_shake(now);
+    }
+    if (covered()) return;
     if (screen_asleep) return;
     const uint32_t idle_ms = tracking_touch ? 0 : now - last_activity;
     if (idle_ms >= idle_timeout_ms) {
@@ -1590,6 +1598,7 @@ void user_ui_init(void) {
         return sent;
     };
     home_view_init(screen, hooks);
+    bmi160_motion_init(i2c_dev.Get_I2cBusHandle());
     // What the flat wore last time, until the server tells.
     int8_t worn[home::shop_slots];
     for (auto &w : worn) w = -1;

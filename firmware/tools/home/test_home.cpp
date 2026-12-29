@@ -1,6 +1,7 @@
 // Host tests for the flat: the daily plan, stories, positions, light, the
 // prologue timeline and the drawing code. Run with tools/home/run_tests.py.
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include "home_life.h"
 #include "home_prologue.h"
 #include "home_scene.h"
+#include "home_shake.h"
 
 using namespace home;
 
@@ -302,7 +304,51 @@ static void test_commands() {
     CHECK(std::strcmp(text, "Игорь поцеловал Софу") == 0, "notice: %s", text);
 }
 
+static void test_shake() {
+    // A few samples for impacts, regular movement, and a fast hand shake.
+    auto signal = [](uint32_t ms, int period, int amplitude) {
+        return static_cast<int16_t>(std::lround(amplitude * std::sin(6.2831853 * ms / period)));
+    };
+    auto first_trigger = [&](int period, int amplitude, uint32_t duration, bool interrupted) {
+        ShakeDetector detector;
+        for (uint32_t t = 0; t <= duration; t += 20) {
+            const bool quiet = interrupted && t >= 1650 && t < 2100;
+            const int16_t x = quiet ? 0 : signal(t, period, amplitude);
+            if (detector.sample(t, x, 0, 16384)) return t;
+        }
+        return duration + 1;
+    };
+    CHECK(first_trigger(240, 22500, 2940, false) > 2940, "short shake must not trigger");
+    const auto triggered = first_trigger(240, 22500, 3450, false);
+    CHECK(triggered >= 3000 && triggered <= 3450, "fast sustained shake: %u ms", triggered);
+    CHECK(first_trigger(720, 22500, 6000, false) > 6000, "slow movement must not trigger");
+    CHECK(first_trigger(240, 9000, 6000, false) > 6000, "light vibration must not trigger");
+    CHECK(first_trigger(240, 22500, 4200, true) > 4200, "pause must break the 3-second streak");
+
+    ShakeDetector bumped;
+    for (uint32_t t = 0; t < 4000; t += 20) {
+        const int16_t x = t == 180 ? 30000 : t == 200 ? -30000 : 0;
+        CHECK(!bumped.sample(t, x, 0, 16384), "a single bump must not trigger");
+    }
+
+    ShakeDetector vertical;
+    uint32_t vertical_trigger = 0;
+    for (uint32_t t = 0; t <= 3450; t += 20) {
+        if (vertical.sample(t, 16384, 0, signal(t, 240, 22500))) vertical_trigger = t;
+    }
+    CHECK(vertical_trigger >= 3000, "shake detection works on another axis");
+
+    Frame original, rotated;
+    original.clear(HC_CREAM);
+    original.put(25, 41, HC_PINK);
+    spin_room(original, rotated, 0);
+    CHECK(std::memcmp(original.px, rotated.px, sizeof(original.px)) == 0, "spin begins without displacement");
+    spin_room(original, rotated, ShakeScene::spin_ms / 2);
+    CHECK(rotated.at(W - 1 - 25, H - 1 - 41) == HC_PINK, "half turn rotates the whole room");
+}
+
 int main() {
+    test_shake();
     test_commands();
     test_clock();
     test_deterministic();

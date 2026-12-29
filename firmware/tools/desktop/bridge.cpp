@@ -1,10 +1,13 @@
 #include "home_scene.h"
+#include "home_shake.h"
 #include "home_life.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 using namespace home;
-static Frame frame;
+static Frame frame, rotated_frame;
+static ShakeDetector shake_detector;
+static ShakeScene shake_scene;
 static World world;
 static Config config;
 static Interrupt action;
@@ -222,6 +225,16 @@ extern "C" int bed_visit_start(uint32_t now) { return bed_visit.start(world, now
 extern "C" int bed_visit_phase(uint32_t now) { return bed_visit.phase(now); }
 extern "C" void bed_visit_tap(uint32_t now) { bed_visit.tap(now); }
 
+extern "C" void reset_shake_samples() { shake_detector = {}; }
+extern "C" int push_motion_sample(uint32_t now, int16_t x, int16_t y, int16_t z) {
+    if (test_pose >= 0 || bed_visit.phase(now) != BedVisit::idle || shake_scene.age(now) >= 0)
+        return 0;
+    if (!shake_detector.sample(now, x, y, z)) return 0;
+    shake_scene.start(now);
+    return 1;
+}
+extern "C" const char *shake_reaction(int who) { return shake_line(who); }
+
 extern "C" int apartment_item_hit(int x, int y) {
     if (wall_photo_hit(displayed_room, x, y)) return 1;
     if (fridge_note_hit(displayed_room, x, y)) return 2;
@@ -260,6 +273,11 @@ extern "C" int render_bibi(int64_t seconds, int ms, int room, unsigned char *rgb
         const int location = world.hero[room == -1 ? 0 : 1].room;
         selected = location < room_count ? location : 1;
     }
+    const int shake_age = shake_scene.age(static_cast<uint32_t>(now_ms));
+    const bool spinning = shake_age >= 0 && shake_age < static_cast<int>(ShakeScene::spin_ms);
+    const int shake_speaker = shake_age < static_cast<int>(ShakeScene::spin_ms) ? -1 :
+                              shake_age < static_cast<int>(ShakeScene::spin_ms + ShakeScene::line_ms) ? 0 : 1;
+    if (shake_age >= 0) react_to_shake(world, shake_age);
     Room r = static_cast<Room>(selected < 0 || selected >= room_count ? 1 : selected);
     displayed_room = r;
     const RoomSwitch &lamp = room_switches[r];
@@ -296,14 +314,16 @@ extern "C" int render_bibi(int64_t seconds, int ms, int room, unsigned char *rgb
     if (r == hall && apartment_has_photo) draw_wall_photo(frame, apartment_photo);
     if (r == kitchen && apartment_note) draw_fridge_note(frame, apartment_note == 2);
     draw_wall_switch(frame, r, lamp.setting < 0);
+    if (spinning) spin_room(frame, rotated_frame, shake_age);
+    const Frame &output = spinning ? rotated_frame : frame;
     for (int i = 0; i < W * H; ++i) {
-        uint16_t c = lut[frame.px[i]];
+        uint16_t c = lut[output.px[i]];
         rgb[3*i] = (c >> 8) & 0xF8;
         rgb[3*i+1] = (c >> 3) & 0xFC;
         rgb[3*i+2] = (c << 3) & 0xF8;
     }
-    std::snprintf(info, cap, "frame=%zu world=%zu story=%d sofa_room=%d igor_room=%d room=%d light=%d speaker=%d line=%d shared_shower=%d shower_phase=%d bed_phase=%d bed_taps=%u",
+    std::snprintf(info, cap, "frame=%zu world=%zu story=%d sofa_room=%d igor_room=%d room=%d light=%d speaker=%d line=%d shared_shower=%d shower_phase=%d bed_phase=%d bed_taps=%u spin=%d shake_speaker=%d",
                   sizeof(frame), sizeof(world), world.story, world.hero[0].room, world.hero[1].room,
-                  r, lamp.setting, speaker, line, shared_shower, shower_phase, bed_phase, static_cast<unsigned>(world.props.bed_taps));
+                  r, lamp.setting, speaker, line, shared_shower, shower_phase, bed_phase, static_cast<unsigned>(world.props.bed_taps), spinning, shake_speaker);
     return W;
 }

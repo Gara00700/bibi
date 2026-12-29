@@ -9,6 +9,7 @@
 #include "home_prologue.h"
 #include "home_scene.h"
 #include "home_shop.h"
+#include "home_shake.h"
 
 #ifdef BIBI_SIMULATOR
 #include "home_gift.h"
@@ -159,6 +160,7 @@ uint32_t last_tap;
 uint32_t last_bed_tap;
 bool bed_tap_pending;
 BedVisit bed_visit;
+ShakeScene apartment_shake;
 lv_obj_t *bed_prompt;
 int press_x, press_y;
 
@@ -504,6 +506,9 @@ void flat_tick(uint32_t now) {
     if (!command && hooks.wall_photo && hooks.wall_photo()) evening_wall_photo(world, clock);
     apply_overrides(now);
     const auto bed_phase = bed_visit.render(world, now);
+    const int shake_age = apartment_shake.age(now);
+    const bool spinning = shake_age >= 0 && shake_age < static_cast<int>(ShakeScene::spin_ms);
+    if (shake_age >= 0) react_to_shake(world, shake_age);
 
     static char noticed_note[97];
     static bool noticed_heart;
@@ -530,6 +535,12 @@ void flat_tick(uint32_t now) {
     }
     // A surprise box from the partner waits on the rug.
     if (room == hall && hooks.box_waiting) cur->blit(HS_GIFT_BOX, 96, 117 - ((now / 600) % 2 ? 1 : 0));
+    if (spinning && slide_old) {
+        spin_room(*cur, *slide_old, shake_age);
+        Frame *unrotated = cur;
+        cur = slide_old;
+        slide_old = unrotated;
+    }
     const uint32_t spent = micros() - t0;
     perf.render_us_sum += spent;
     ++perf.renders;
@@ -567,7 +578,16 @@ void flat_tick(uint32_t now) {
     }
 
     // The line someone says, if they are in this room.
-    if (bed_phase == BedVisit::reply && room == hall) {
+    if (spinning) {
+        show_bubble(nullptr, 0, 0, 0);
+    } else if (shake_age >= 0) {
+        const auto talk_age = static_cast<uint32_t>(shake_age) - ShakeScene::spin_ms;
+        const int who = talk_age < ShakeScene::line_ms ? 0 : 1;
+        const Hero &h = world.hero[who];
+        const bool present = h.visible && h.room == room;
+        show_bubble(shake_line(who), present ? h.draw.x : W / 2,
+                    present ? actor_top(h.draw) : 85, talk_age % ShakeScene::line_ms);
+    } else if (bed_phase == BedVisit::reply && room == hall) {
         show_bubble("Оба: «Я всё!»", 38, 79, now - bed_visit.started -
                     bed_visit.approach_ms - BedVisit::covered_ms - 2 * BedVisit::transition_ms);
     } else if (bed_phase != BedVisit::idle) {
@@ -1193,6 +1213,7 @@ void home_view_set_visible(bool v) {
         close_ring();
         lv_obj_set_hidden(bed_prompt, true);
         bed_tap_pending = false;
+        apartment_shake.playing = false;
         if (invite_ring) lv_obj_set_hidden(invite_ring, true);
         close_shop();
         if (question && question_kind) {
@@ -1204,6 +1225,18 @@ void home_view_set_visible(bool v) {
 }
 
 bool home_view_visible() { return visible; }
+
+bool home_view_can_shake(uint32_t now) {
+    return visible && mode == Mode::flat && !fading && !home_view_shop_open() &&
+           !home_view_commands_open() && lv_obj_is_hidden(bed_prompt) &&
+           bed_visit.phase(now) == BedVisit::idle && apartment_shake.age(now) < 0;
+}
+
+void home_view_shake(uint32_t now) {
+    apartment_shake.start(now);
+    bed_tap_pending = false;
+    last_tap = 0;
+}
 
 void home_view_wake() {
     if (mode != Mode::flat || !canvas) return;
@@ -1248,6 +1281,8 @@ bool home_view_touch(lv_event_t *event) {
         }
         return true;
     }
+    const int shake_age = apartment_shake.age(now);
+    if (shake_age >= 0 && shake_age < static_cast<int>(ShakeScene::spin_ms)) return true;
     if (code == LV_EVENT_GESTURE_LEFT || code == LV_EVENT_GESTURE_RIGHT) {
         moved = true;
         const int step = code == LV_EVENT_GESTURE_LEFT ? 1 : -1;
