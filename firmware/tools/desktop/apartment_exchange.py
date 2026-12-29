@@ -1,4 +1,4 @@
-"""Local inboxes used by the desktop preview of the couple's apartment."""
+"""A shared photo frame and local note inboxes used by the desktop preview of the couple's apartment."""
 import json
 from pathlib import Path
 import tempfile
@@ -12,15 +12,19 @@ class ApartmentExchange:
         self.path = Path(path)
         self.path.mkdir(exist_ok=True, mode=0o700)
 
-    def photo(self, who):
-        path = self.path / f"photo-{who}.png"
-        return path if path.is_file() else None
+    def photo(self):
+        shared = self.path / "photo-frame.png"
+        if shared.is_file():
+            return shared
+        # Keep photos sent in earlier versions visible after the upgrade.
+        previous = [path for path in self.path.glob("photo-[01].png") if path.is_file()]
+        return max(previous, key=lambda path: path.stat().st_mtime_ns, default=None)
 
-    def send_photo(self, sender, source):
+    def send_photo(self, source):
         with Image.open(source) as source_image:
             photo = ImageOps.exif_transpose(source_image).convert("RGB")
             photo.thumbnail((800, 800))
-            self._write(f"photo-{1 - sender}.png", lambda handle: photo.save(handle, format="PNG"))
+            self._write("photo-frame.png", lambda handle: photo.save(handle, format="PNG"))
 
     def note(self, who):
         path = self.path / f"note-{who}.json"

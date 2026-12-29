@@ -205,12 +205,13 @@ previous_locations = {}
 
 def refresh_apartment():
     who = actor.get()
-    path = exchange.photo(who)
+    path = exchange.photo()
     if path:
         with Image.open(path) as photo:
             thumbnail = ImageOps.fit(photo.convert("RGB"), (12, 14), Image.Resampling.LANCZOS)
-            colors = [(r >> 3) << 11 | (g >> 2) << 5 | (b >> 3)
-                      for r, g, b in thumbnail.getdata()]
+            pixels = thumbnail.tobytes()
+            colors = [(pixels[i] >> 3) << 11 | (pixels[i + 1] >> 2) << 5 | (pixels[i + 2] >> 3)
+                      for i in range(0, len(pixels), 3)]
         dll.set_apartment_photo((C.c_uint16 * len(colors))(*colors))
     else:
         dll.set_apartment_photo(None)
@@ -225,7 +226,7 @@ def open_photo_frame():
     who = actor.get()
     panel = tk.Toplevel(root)
     panel.title(f"Фоторамка · {hero_names[who]}")
-    path = exchange.photo(who)
+    path = exchange.photo()
     if path:
         with Image.open(path) as photo:
             photo.thumbnail((420, 420))
@@ -234,19 +235,19 @@ def open_photo_frame():
         label.image = preview
         label.pack(padx=16, pady=12)
     else:
-        ttk.Label(panel, text="Здесь появится последнее фото от половинки.").pack(padx=16, pady=12)
+        ttk.Label(panel, text="Здесь появится последнее отправленное фото пары.").pack(padx=16, pady=12)
 
     def send():
         path = filedialog.askopenfilename(parent=panel, filetypes=[("Фотографии", "*.png *.jpg *.jpeg *.webp")])
         if path:
             try:
-                exchange.send_photo(who, path)
+                exchange.send_photo(path)
             except (OSError, ValueError):
                 messagebox.showerror("Биби", "Не удалось открыть фото.", parent=panel)
                 return
-            log.info("Preview photo delivered to %s", hero_names[1 - who])
-            if actor.get() == 1 - who:
-                refresh_apartment()
+            refresh_apartment()
+            wake_activity()
+            log.info("Shared frame updated by %s", hero_names[who])
             panel.destroy()
 
     ttk.Button(panel, text=f"Отправить фото · {hero_names[1 - who]}", command=send).pack(pady=(0, 12))

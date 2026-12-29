@@ -398,17 +398,7 @@ class Handler(BaseHTTPRequestHandler):
         if display >= 6:
             with ACCOUNTS.connect() as db:
                 note = self.fridge_note(db, couple_id, holder)
-                versions = tuple(str(v) for v in album[-ALBUM_WINDOW:])
-                frame = "0"
-                if holder is not None and versions:
-                    placeholders = ",".join("?" for _ in versions)
-                    row = db.execute(
-                        f"SELECT version FROM moment_details WHERE couple_id=? AND sender!=? "
-                        f"AND version IN ({placeholders}) ORDER BY CAST(version AS INTEGER) DESC LIMIT 1",
-                        (couple_id, holder, *versions),
-                    ).fetchone()
-                    if row is not None:
-                        frame = row["version"]
+            frame = str(album[-1]) if album else "0"
             message = note["message"].encode().hex() if note is not None else ""
             heart = note["heart"] if note is not None else 0
             lines.insert(0, f"APT {frame} {heart} {message or '-'}\n")

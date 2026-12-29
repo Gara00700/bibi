@@ -107,10 +107,11 @@ class CoupleTests(BibiTestCase):
         status, body, _ = self.call("GET", "/api/devices/BIBI-999999/pairing", device="e" * 64)
         self.assertEqual(self.call("POST", "/app-api/pair", {"code": body.decode()[5:13]}, self.me)[0], 409)
 
-    def test_apartment_frame_and_fridge_note_respect_recipient(self):
+    def test_apartment_shares_latest_photo_but_routes_notes_to_recipient(self):
         self.upload(self.me)
-        received = self.upload(self.her)
-        self.upload(self.me)
+        self.upload(self.her)
+        last_photo = self.upload(self.me)
+        self.upload(self.her, headers={"X-BIBI-Unlock": str(int(time.time()) + 3600)})
         path = "/app-api/couple/fridge-note"
         note = {"message": "Чай на кухне", "heart": True}
         self.assertTrue(self.json("POST", path, note, self.me)["ok"])
@@ -123,11 +124,11 @@ class CoupleTests(BibiTestCase):
             self.assertEqual(status, 200)
             return self.line(body.decode().splitlines(), "APT")
 
-        self.assertEqual(apartment(CODE_A, KEY_A), f"APT {received} 0 -")
+        self.assertEqual(apartment(CODE_A, KEY_A), f"APT {last_photo} 0 -")
         self.assertIsNone(self.line(self.album_lines(CODE_A, KEY_A, 5), "APT"))
         reply = apartment(CODE_B, KEY_B).split()
         self.assertEqual(reply[2:], ["1", note["message"].encode().hex()])
-        self.assertNotEqual(reply[1], received)
+        self.assertEqual(reply[1], last_photo)
         stranger = self.signup("outside-note")
         code, key = "BIBI-F12345", "c" * 64
         self.assertEqual(self.pair(code, key, stranger)[0], 200)
