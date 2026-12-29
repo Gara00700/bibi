@@ -103,9 +103,25 @@ uint32_t walk_ms(int x0, int y0, int x1, int y1) {
 
 int path(Pos from, Pos to, Seg *out) {
     int n = 0;
-    auto walk = [&](Room r, int x0, int y0, int x1, int y1) {
+    auto segment = [&](Room r, int x0, int y0, int x1, int y1) {
         if (x0 == x1 && y0 == y1) return;
         out[n++] = {r, x0, y0, x1, y1, walk_ms(x0, y0, x1, y1), false, false};
+    };
+    auto walk = [&](Room r, int x0, int y0, int x1, int y1) {
+        // The bed occupies the back left of the hall. Approach it from
+        // its foot, and use the clear floor in front for lateral travel.
+        const bool start_bed = x0 >= 9 && x0 <= 61 && y0 < 100;
+        const bool end_bed = x1 >= 9 && x1 <= 61 && y1 < 100;
+        const bool crosses_bed = r == hall && (start_bed || end_bed) &&
+                                 (x0 != x1 || y0 != y1);
+        if (!crosses_bed) {
+            segment(r, x0, y0, x1, y1);
+            return;
+        }
+        constexpr int clear_y = 106;
+        segment(r, x0, y0, x0, clear_y);
+        segment(r, x0, clear_y, x1, clear_y);
+        segment(r, x1, clear_y, x1, y1);
     };
     auto door = [&](Room r, int x, int y, bool front) {
         out[n++] = {r, x, y, x, y, front ? front_ms : door_ms, true, front};
@@ -154,7 +170,7 @@ int path(Pos from, Pos to, Seg *out) {
 }
 
 uint32_t path_ms(Pos from, Pos to) {
-    Seg segs[8];
+    Seg segs[24];
     const int n = path(from, to, segs);
     uint32_t total = 0;
     for (int i = 0; i < n; ++i) total += segs[i].ms;
@@ -1333,7 +1349,7 @@ void eval_steps(const Script &st, bool swap, const Pos start[2], const bool pj[2
                     s.pos = pos_of(Spot::h_bed_edge);
                     s.d.pose = Pose::stand;
                 }
-                Seg segs[8];
+                Seg segs[24];
                 const int n = path(s.pos, to, segs);
                 for (int k = 0; k < n; ++k) {
                     if (!s.done && t >= s.clock && t < s.clock + segs[k].ms) {
@@ -1369,7 +1385,7 @@ void eval_steps(const Script &st, bool swap, const Pos start[2], const bool pj[2
                     s.pos = pos_of(Spot::h_bed_edge);
                     s.d.pose = Pose::stand;
                 }
-                Seg segs[8];
+                Seg segs[24];
                 const int n = path(s.pos, to, segs);
                 for (int k = 0; k < n; ++k) {
                     if (!s.done && t >= s.clock && t < s.clock + segs[k].ms) apply_walk(s, segs[k], t - s.clock);
@@ -2054,7 +2070,7 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
                 h.draw.who = who ? Who::igor : Who::sofa;
                 h.draw.pyjamas = pj[who];
                 if (after_ms < arrive) {
-                    Seg segs[8];
+                    Seg segs[24];
                     const Act act = static_cast<Act>(after.act[who]);
                     const int n = path(after.start_pos[who], pos_of(act_spot(act, who, after.act[1 - who])), segs);
                     uint32_t acc = 0;
@@ -2088,7 +2104,7 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
             h.draw.who = who ? Who::igor : Who::sofa;
             h.draw.pyjamas = pj[who];
             if (into_ms < arrive) {
-                Seg segs[8];
+                Seg segs[24];
                 const Act act = static_cast<Act>(s.act[who]);
                 const int n = path(s.start_pos[who], pos_of(act_spot(act, who, s.act[1 - who])), segs);
                 uint32_t acc = 0;
@@ -2290,7 +2306,7 @@ void apply_command(const Clock &clock, const Config &config, const Interrupt &cm
         if (h.room == outside) continue;
         const Pos from = e.sim[r].pos;
         const Pos to = {h.room, h.draw.x, h.draw.y};
-        Seg segs[8];
+        Seg segs[24];
         const int n = path(from, to, segs);
         uint32_t acc = 0;
         for (int k = 0; k < n; ++k) {

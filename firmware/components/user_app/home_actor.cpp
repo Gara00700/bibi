@@ -748,7 +748,7 @@ void draw_actor(Frame &f, const ActorDraw &in, uint32_t t) {
     front_arms(a.pose, a.frame, l, r);
     if (sofa) f.blit(HS_SOFA_HAIR_FRONT, x - 11 + a.braid_lag, head_y + 13 + sway);
     f.blit(a.pyjamas ? look.pj_front : look.torso_front, x - 8, torso_y);
-    const int hx = x - 11 + (a.pose == Pose::sit_lean ? (sofa ? 2 : -2) : 0);
+    const int hx = x - 11;  // Keep the head, hair and neck aligned while seated.
     f.blit(look.head_front, hx, head_y);
     face_front(f, hx, head_y, a, blink, t);
     arm(f, x - 6, sh_y, x - 6 + l.ex, sh_y + l.ey, x - 6 + l.hx, sh_y + l.hy, sleeve);
