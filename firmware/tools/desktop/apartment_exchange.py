@@ -33,6 +33,16 @@ class ApartmentExchange:
         except FileNotFoundError:
             return None
 
+    def note_is_unread(self, who, note):
+        try:
+            read_id = (self.path / f"note-read-{who}").read_text(encoding="ascii")
+        except FileNotFoundError:
+            return True
+        return read_id != str(note["id"])
+
+    def mark_note_read(self, who, note):
+        self._write(f"note-read-{who}", lambda handle: handle.write(str(note["id"]).encode("ascii")))
+
     def send_note(self, sender, message, heart):
         message = " ".join(message.split())
         if len(message.encode("utf-8")) > 96 or not (message or heart):

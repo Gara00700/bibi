@@ -216,6 +216,12 @@ previous_locations = {}
 apartment_stamp = None
 fridge_stamp = None
 
+def update_fridge_button(who, note):
+    label = "Холодильник"
+    if note:
+        label = "♥ Новая записка" if exchange.note_is_unread(who, note) else "Холодильник · Записка"
+    fridge_button.configure(text=label)
+
 def refresh_apartment():
     global apartment_stamp, fridge_stamp
     who = actor.get()
@@ -233,7 +239,7 @@ def refresh_apartment():
     dll.set_apartment_note((2 if note["heart"] else 1) if note else 0)
     apartment_stamp = path.stat().st_mtime_ns if path else None
     fridge_stamp = note["id"] if note else None
-    fridge_button.configure(text="♥ Записка на холодильнике" if note else "Холодильник")
+    update_fridge_button(who, note)
 
 def poll_apartment():
     try:
@@ -246,7 +252,7 @@ def poll_apartment():
         if photo_changed or note_changed:
             refresh_apartment()
             wake_activity()
-            if note_changed and note:
+            if note_changed and note and exchange.note_is_unread(actor.get(), note):
                 note_notice.set("Новая записка на холодильнике")
                 display("Получена записка от половинки")
                 log.info("Fridge note received")
@@ -299,8 +305,18 @@ def open_fridge_note():
     panel.title(f"Холодильник · {hero_names[who]}")
     note = exchange.note(who)
     if note:
+        ttk.Label(panel, text=f"Последняя записка · {hero_names[1 - who]}").pack(padx=16, pady=(12, 0))
         text = note["message"] + (" ♥" if note["heart"] else "")
-        ttk.Label(panel, text=text.strip(), wraplength=290).pack(padx=16, pady=12)
+        ttk.Label(panel, text=text.strip(), wraplength=290).pack(padx=16, pady=(4, 12))
+        if exchange.note_is_unread(who, note):
+            try:
+                exchange.mark_note_read(who, note)
+            except OSError:
+                log.exception("Could not mark fridge note as read")
+            else:
+                update_fridge_button(who, note)
+                if "записк" in note_notice.get().lower():
+                    note_notice.set("")
     else:
         ttk.Label(panel, text="На холодильнике пока нет записок.").pack(padx=16, pady=12)
     entry = ttk.Entry(panel, width=34)
@@ -320,6 +336,7 @@ def open_fridge_note():
         panel.destroy()
 
     ttk.Button(panel, text=f"Оставить записку · {hero_names[1 - who]}", command=send).pack(pady=(2, 12))
+    ttk.Button(panel, text="Закрыть", command=panel.destroy).pack(pady=(0, 12))
     entry.focus_set()
 
 if fixed_actor is None:
@@ -506,11 +523,12 @@ def tick():
         if location != previous_locations.get(who):
             previous_locations[who] = location
             note = exchange.note(who) if location == "0" else None
-            if note and note["id"] not in seen_notes:
+            if note and note["id"] not in seen_notes and exchange.note_is_unread(who, note):
                 seen_notes.add(note["id"])
                 log.info("%s noticed a note on the fridge", hero_names[who])
-                note_notice.set(f"{hero_names[who]} заметил{'а' if who == 0 else ''} записку на холодильнике")
-                root.after(4200, lambda: note_notice.set(""))
+                notice = f"{hero_names[who]} заметил{'а' if who == 0 else ''} записку на холодильнике"
+                note_notice.set(notice)
+                root.after(4200, lambda: note_notice.set("") if note_notice.get() == notice else None)
         if reply != speech_text:
             speech_text = reply
             if reply:
