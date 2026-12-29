@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Native home preview, event log and controls for macOS."""
+import argparse
 import ctypes as C
 import datetime as dt
 import logging
@@ -20,15 +21,22 @@ from apartment_exchange import ApartmentExchange
 from PIL import Image, ImageOps, ImageTk
 
 HERE = Path(__file__).resolve().parent
+parser = argparse.ArgumentParser()
+parser.add_argument("--device", choices=("sofa", "igor"), help="Keep this window on one keychain.")
+parser.add_argument("--exchange-dir", type=Path, default=HERE / ".apartment")
+parser.add_argument("--build-only", action="store_true")
+options = parser.parse_args()
+fixed_actor = {"sofa": 0, "igor": 1}.get(options.device)
 APP = HERE.parents[1] / "components" / "user_app"
 BUILD = HERE / ".build"
 BUILD.mkdir(parents=True, exist_ok=True)
 LOG = HERE / "logs"
 LOG.mkdir(exist_ok=True)
-handler = RotatingFileHandler(LOG / "session.log", maxBytes=5_000_000, backupCount=4, encoding="utf-8")
+log_suffix = f"-{options.device}" if options.device else ""
+handler = RotatingFileHandler(LOG / f"session{log_suffix}.log", maxBytes=5_000_000, backupCount=4, encoding="utf-8")
 logging.basicConfig(level=logging.INFO, handlers=[handler], format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bibi")
-crash_log = open(LOG / "crash.log", "a", encoding="utf-8")
+crash_log = open(LOG / f"crash{log_suffix}.log", "a", encoding="utf-8")
 faulthandler.enable(crash_log)
 lib = BUILD / "home.dylib"
 sources = [APP / x for x in ("home_gfx.cpp", "home_actor.cpp", "home_life.cpp", "home_scene.cpp", "home_prologue.cpp")]
@@ -40,7 +48,7 @@ if not lib.exists() or lib.stat().st_mtime < stamp:
     subprocess.run(["clang", "-O2", "-c", str(sources[-1]), "-o", str(obj)], check=True)
     subprocess.run(["clang++", "-std=c++17", "-O2", "-dynamiclib", "-I", str(APP),
                     *map(str, sources[:-1]), str(obj), "-o", str(lib)], check=True)
-if "--build-only" in sys.argv:
+if options.build_only:
     raise SystemExit(0)
 dll = C.CDLL(str(lib))
 dll.render_bibi.argtypes = [C.c_int64, C.c_int, C.c_int, C.c_void_p, C.c_char_p, C.c_int, C.c_int64]
@@ -66,10 +74,10 @@ dll.home_preview_start.argtypes = [C.c_int64]
 dll.home_preview_start.restype = C.c_int64
 dll.set_test_pose.argtypes = [C.c_int]
 dll.set_action.argtypes = [C.c_int, C.c_int, C.c_int64, C.c_int]
-# Only one BIBI preview window per user. Ask the previous instance to close.
+# Keep one window per device and replace only the matching instance.
 ipc_dir = Path("/private/tmp") / f"bibi-preview-{os.getuid()}"
 ipc_dir.mkdir(mode=0o700, exist_ok=True)
-ipc_path = str(ipc_dir / "viewer.sock")
+ipc_path = str(ipc_dir / f"viewer{log_suffix}.sock")
 listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 try:
     listener.bind(ipc_path)
@@ -92,7 +100,9 @@ except OSError:
 listener.listen(2)
 listener.setblocking(False)
 root = tk.Tk()
-root.title("Биби — лаборатория, версия 28 (экспериментальная)")
+root.title(("Биби · Софа", "Биби · Игорь")[fixed_actor] if fixed_actor is not None else "Биби — симулятор")
+if fixed_actor is not None:
+    root.geometry(f"+{28 + fixed_actor * (root.winfo_screenwidth() // 2)}+45")
 root.report_callback_exception = lambda typ, val, tb: log.error("UI error", exc_info=(typ, val, tb))
 room = tk.IntVar(value=-1)
 speed = tk.DoubleVar(value=1)
@@ -197,13 +207,17 @@ ttk.Label(root, text="Сценки героев").pack()
 commands = ["Поцеловать", "Обнять", "Чай", "Убраться", "Танцевать", "Пошутить", "Прогулка", "Созвон", "Щекотать", "Сердце"]
 controls = ttk.Frame(root)
 controls.pack()
-actor = tk.IntVar(value=0)
-exchange = ApartmentExchange(HERE / ".apartment")
+actor = tk.IntVar(value=0 if fixed_actor is None else fixed_actor)
+exchange = ApartmentExchange(options.exchange_dir)
 hero_names = ("Софа", "Игорь")
 seen_notes = set()
 previous_locations = {}
 
+apartment_stamp = None
+fridge_stamp = None
+
 def refresh_apartment():
+    global apartment_stamp, fridge_stamp
     who = actor.get()
     path = exchange.photo()
     if path:
@@ -217,6 +231,33 @@ def refresh_apartment():
         dll.set_apartment_photo(None)
     note = exchange.note(who)
     dll.set_apartment_note((2 if note["heart"] else 1) if note else 0)
+    apartment_stamp = path.stat().st_mtime_ns if path else None
+    fridge_stamp = note["id"] if note else None
+    fridge_button.configure(text="♥ Записка на холодильнике" if note else "Холодильник")
+
+def poll_apartment():
+    try:
+        path = exchange.photo()
+        stamp = path.stat().st_mtime_ns if path else None
+        note = exchange.note(actor.get())
+        note_id = note["id"] if note else None
+        photo_changed = stamp != apartment_stamp
+        note_changed = note_id != fridge_stamp
+        if photo_changed or note_changed:
+            refresh_apartment()
+            wake_activity()
+            if note_changed and note:
+                note_notice.set("Новая записка на холодильнике")
+                display("Получена записка от половинки")
+                log.info("Fridge note received")
+            elif photo_changed and path:
+                note_notice.set("Новое фото в рамке")
+                display("Получено фото для общей рамки")
+                log.info("Shared frame updated from the other window")
+    except (OSError, ValueError, KeyError):
+        log.exception("Could not refresh apartment exchange")
+    finally:
+        root.after(450, poll_apartment)
 
 def change_actor():
     select_test()
@@ -281,9 +322,16 @@ def open_fridge_note():
     ttk.Button(panel, text=f"Оставить записку · {hero_names[1 - who]}", command=send).pack(pady=(2, 12))
     entry.focus_set()
 
-ttk.Radiobutton(controls, text="Софа", variable=actor, value=0, command=change_actor).pack(side="left")
-ttk.Radiobutton(controls, text="Игорь", variable=actor, value=1, command=change_actor).pack(side="left")
+if fixed_actor is None:
+    ttk.Radiobutton(controls, text="Софа", variable=actor, value=0, command=change_actor).pack(side="left")
+    ttk.Radiobutton(controls, text="Игорь", variable=actor, value=1, command=change_actor).pack(side="left")
+else:
+    ttk.Label(controls, text=f"Брелок · {hero_names[fixed_actor]}").pack(side="left")
+ttk.Button(controls, text="Рамка", command=open_photo_frame).pack(side="left", padx=4)
+fridge_button = ttk.Button(controls, text="Холодильник", command=open_fridge_note)
+fridge_button.pack(side="left", padx=4)
 refresh_apartment()
+root.after(450, poll_apartment)
 actions = ttk.Frame(root)
 actions.pack()
 buf = C.create_string_buffer(155 * 155 * 3)
@@ -313,7 +361,7 @@ def start_at_home():
     if start < 0:
         messagebox.showinfo("Биби", "В расписании не нашлось общего времени дома.")
         return
-    log.info("Both heroes at home: %s", play_from(start, -1).isoformat())
+    log.info("Both heroes at home: %s", play_from(start, -2 if fixed_actor == 1 else -1).isoformat())
 
 def play_brushing():
     start = dll.bathroom_preview_start(int(wall_time()))
@@ -342,7 +390,7 @@ def play_shower(who, shared=False):
             wait = shower_wait_label(shower_cooldown.remaining(participants))
             messagebox.showinfo("Биби", f"Душ снова доступен через {wait}.")
             return
-    except OSError:
+    except (OSError, ValueError):
         log.exception("Could not save shower cooldown")
         messagebox.showerror("Биби", "Не удалось сохранить время душа.")
         return
@@ -365,12 +413,16 @@ def show_shower_choices(event):
         (True, "Пригласить Игоря" if who == 0 else "Пригласить Софу"),
     ):
         participants = (0, 1) if shared else (who,)
-        wait = shower_cooldown.remaining(participants) if shower_cooldown else 0
+        try:
+            wait = shower_cooldown.remaining(participants) if shower_cooldown else None
+        except (OSError, ValueError):
+            wait = None
+            log.exception("Could not read shower cooldown")
         if wait:
             title += f" · через {shower_wait_label(wait)}"
-        elif shower_cooldown is None:
+        elif wait is None:
             title += " · таймер недоступен"
-        shower_menu.add_command(label=title, state="disabled" if wait or shower_cooldown is None else "normal",
+        shower_menu.add_command(label=title, state="disabled" if wait is None or wait > 0 else "normal",
                                 command=lambda shared=shared: play_shower(who, shared))
     shower_menu.tk_popup(event.x_root, event.y_root)
 

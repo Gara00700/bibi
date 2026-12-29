@@ -1,4 +1,5 @@
 """Persistent real-time cooldown for showers started from the simulator menu."""
+import fcntl
 import json
 import math
 from pathlib import Path
@@ -12,6 +13,9 @@ class ShowerCooldown:
     def __init__(self, path, clock=time.time):
         self.path = Path(path)
         self.clock = clock
+        self._load()
+
+    def _load(self):
         try:
             starts = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -20,29 +24,33 @@ class ShowerCooldown:
                 any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
                     for value in starts)):
             raise ValueError("Invalid shower timestamps")
-        self.starts = starts
+        return starts
 
     def remaining(self, participants):
+        starts = self._load()
         now = self.clock()
-        remaining = max((self.starts[who] + self.duration - now
-                         for who in participants if self.starts[who]), default=0)
+        remaining = max((starts[who] + self.duration - now
+                         for who in participants if starts[who]), default=0)
         return max(0, math.ceil(remaining))
 
     def start(self, participants):
-        if self.remaining(participants):
-            return False
-        now = self.clock()
-        updated = self.starts.copy()
-        for who in participants:
-            updated[who] = now
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent,
-                                         delete=False) as file:
-            temporary = Path(file.name)
+        # Both paired windows share the same reservation file.
+        with self.path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if self.remaining(participants):
+                return False
+            updated = self._load()
+            now = self.clock()
+            for who in participants:
+                updated[who] = now
+            temporary = None
             try:
-                json.dump(updated, file)
-                file.close()
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent,
+                                                 delete=False) as file:
+                    temporary = Path(file.name)
+                    json.dump(updated, file)
                 temporary.replace(self.path)
             finally:
-                temporary.unlink(missing_ok=True)
-        self.starts = updated
-        return True
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+            return True
