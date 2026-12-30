@@ -148,6 +148,7 @@ int main(int argc, char **argv) {
     ui::build_home(screen);
     ui::build_panels(screen, "https://bibi.example/");
     update_fx_init(ui::update_panel);
+    power_fx_init(screen);
     lv_obj_set_hidden(ui::battery_ring, true);  // shown only in the home scenes
     TogetherHooks together = {};
     together_init(screen, together);
@@ -303,6 +304,26 @@ int main(int argc, char **argv) {
             together_open_mood();
             run("mood", 10, [](int) {});
             together_close();
+        }},
+        {"charge-start", [] {
+            power_fx_plugged(58);
+            run("charge-start", 95, [](int) {});
+            power_fx_hide();
+        }},
+        {"charge-full", [] {
+            power_fx_full();
+            run("charge-full", 80, [](int) {});
+            power_fx_hide();
+        }},
+        {"charge-unplugged", [] {
+            power_fx_unplugged(96);
+            run("charge-unplugged", 42, [](int) {});
+            power_fx_hide();
+        }},
+        {"charge-low", [] {
+            power_fx_low(10);
+            run("charge-low", 85, [](int) {});
+            power_fx_hide();
         }},
         {"update", [] {
             lv_obj_set_hidden(ui::update_panel, false);

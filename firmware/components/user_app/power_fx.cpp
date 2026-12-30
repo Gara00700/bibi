@@ -10,19 +10,20 @@ namespace {
 
 constexpr int side = 466, center = side / 2;
 // The battery in the middle of the overlay.
-constexpr int body_w = 104, body_h = 156, body_x = center - body_w / 2, body_y = 128, inner = 10;
+constexpr int body_w = 112, body_h = 142, body_x = center - body_w / 2, body_y = 143, inner = 10;
 constexpr int body_bottom = body_y + body_h;
 // The cable comes up from the bottom edge, where the USB port is.
-constexpr int plug_top = 352, plug_h = 30, cable_w = 16;
+constexpr int plug_top = 372, plug_h = 28, cable_w = 14;
 constexpr int pulse_count = 5, spark_count = 8;
-constexpr uint32_t energy = 0x7DF9FF, charge_green = 0x5CE08A, low_red = 0xFF4F5E;
+constexpr uint32_t energy = 0x79E7EE, charge_green = 0x90E6AA, low_red = 0xFF6971;
+constexpr uint32_t charge_bg = 0x131C21, full_bg = 0x13201A, neutral_bg = 0x211A1E;
 
 enum class Mode : uint8_t { none, plugged, unplugged, full, low };
 Mode mode = Mode::none;
 uint32_t started;
 int shown_percent;
 
-lv_obj_t *overlay, *title, *subtitle, *body, *cap, *fill, *glow, *cable, *plug, *prongs[2];
+lv_obj_t *overlay, *title, *subtitle, *level_label, *body, *cap, *fill, *glow, *symbol, *cable, *plug, *prongs[2];
 lv_obj_t *pulses[pulse_count], *sparks[spark_count];
 lv_timer_t *timer;
 // Home screen.
@@ -48,15 +49,30 @@ float ease_out(float t) {
     return 1 - (1 - t) * (1 - t) * (1 - t);
 }
 
-void draw_bolt(lv_event_t *event) {
-    if (mode == Mode::low) return;
+void draw_symbol(lv_event_t *event) {
+    if (mode != Mode::plugged && mode != Mode::full) return;
     lv_obj_t *target = lv_event_get_current_target_obj(event);
     lv_area_t area;
     lv_obj_get_coords(target, &area);
     const float cx = (area.x1 + area.x2) / 2.0f, cy = (area.y1 + area.y2) / 2.0f;
+    if (mode == Mode::full) {
+        lv_draw_line_dsc_t stroke;
+        lv_draw_line_dsc_init(&stroke);
+        stroke.color = lv_color_hex(0x183623);
+        stroke.width = 9;
+        stroke.round_start = true;
+        stroke.round_end = true;
+        stroke.p1 = {static_cast<lv_value_precise_t>(cx - 20), static_cast<lv_value_precise_t>(cy + 1)};
+        stroke.p2 = {static_cast<lv_value_precise_t>(cx - 5), static_cast<lv_value_precise_t>(cy + 16)};
+        lv_draw_line(lv_event_get_layer(event), &stroke);
+        stroke.p1 = stroke.p2;
+        stroke.p2 = {static_cast<lv_value_precise_t>(cx + 22), static_cast<lv_value_precise_t>(cy - 18)};
+        lv_draw_line(lv_event_get_layer(event), &stroke);
+        return;
+    }
     lv_draw_triangle_dsc_t dsc;
     lv_draw_triangle_dsc_init(&dsc);
-    dsc.color = lv_color_hex(0xFFE66B);
+    dsc.color = lv_color_hex(0xEAFDFF);
     dsc.opa = LV_OPA_COVER;
     // Two triangles make a lightning bolt.
     dsc.p[0] = {static_cast<lv_value_precise_t>(cx + 10), static_cast<lv_value_precise_t>(cy - 44)};
@@ -76,7 +92,8 @@ void set_level(float percent, uint32_t color) {
     lv_obj_set_pos(fill, body_x + inner, body_bottom - inner - h);
     lv_obj_set_hidden(fill, h <= 0);
     lv_obj_set_style_bg_color(fill, lv_color_hex(color), 0);
-    lv_obj_set_style_bg_grad_color(fill, lv_color_hex(color == low_red ? 0xB8202E : 0x2FA866), 0);
+    const uint32_t shade = color == energy ? 0x288BA0 : color == low_red ? 0xB8202E : 0x3C9A67;
+    lv_obj_set_style_bg_grad_color(fill, lv_color_hex(shade), 0);
 }
 
 void place_cable(int drop) {
@@ -98,12 +115,12 @@ void tick(lv_timer_t *) {
             // The cable rises, then energy runs up into the battery and fills it.
             place_cable(static_cast<int>(150 * (1 - ease_out(t / 450.0f))));
             const float filled = ease_out((static_cast<float>(t) - 350) / 1300.0f);
-            set_level(shown_percent * filled, charge_green);
+            set_level(shown_percent * filled, energy);
             for (int i = 0; i < pulse_count; ++i) {
                 const bool on = t > 420;
                 lv_obj_set_hidden(pulses[i], !on);
                 if (!on) continue;
-                const float path = side + 10 - body_bottom;
+                const float path = side + 10 - plug_top + 22;
                 const float phase = std::fmod((t - 420) * 0.32f + i * path / pulse_count, path);
                 const int y = side + 10 - static_cast<int>(phase);
                 lv_obj_set_pos(pulses[i], center - 4, y - 12);
@@ -129,12 +146,14 @@ void tick(lv_timer_t *) {
                 const float k = std::fmod(t / 900.0f + i / static_cast<float>(spark_count), 1.0f);
                 const float angle = i * 6.2832f / spark_count + t / 1500.0f;
                 const float r = 70 + 90 * k;
-                lv_obj_set_pos(sparks[i], center + static_cast<int>(std::cos(angle) * r) - 5,
-                               body_y + body_h / 2 + static_cast<int>(std::sin(angle) * r) - 5);
+                const int y = body_y + body_h / 2 + static_cast<int>(std::sin(angle) * r) - 5;
+                lv_obj_set_hidden(sparks[i], y < 133);
+                if (y < 133) continue;
+                lv_obj_set_pos(sparks[i], center + static_cast<int>(std::cos(angle) * r) - 5, y);
                 lv_obj_set_style_bg_opa(sparks[i], static_cast<lv_opa_t>(255 * (1 - k)), 0);
             }
             lv_obj_set_style_shadow_width(glow, static_cast<int32_t>(24 + 12 * std::sin(t / 200.0f)), 0);
-            if (t > 2400) finish();
+            if (t > 3000) finish();
             break;
         }
         case Mode::low: {
@@ -158,6 +177,13 @@ void start(Mode which, const char *heading, const char *line, int percent) {
     shown_percent = LV_CLAMP(0, percent, 100);
     lv_label_set_text(title, heading);
     lv_label_set_text(subtitle, line);
+    lv_label_set_text_fmt(level_label, "%d%%", shown_percent);
+    const uint32_t accent = which == Mode::plugged ? energy : which == Mode::low ? low_red : charge_green;
+    const uint32_t surface = which == Mode::plugged ? charge_bg : which == Mode::full ? full_bg : neutral_bg;
+    lv_obj_set_style_bg_color(overlay, lv_color_hex(surface), 0);
+    lv_obj_set_style_bg_color(glow, lv_color_hex(surface), 0);
+    lv_obj_set_style_bg_color(body, lv_color_hex(surface), 0);
+    lv_obj_set_style_text_color(level_label, lv_color_hex(accent), 0);
     const bool cable_shown = which != Mode::full;
     for (lv_obj_t *part : {cable, plug, prongs[0], prongs[1]}) lv_obj_set_hidden(part, !cable_shown);
     // The plug outline of "low" is only a hint: dim and hollow.
@@ -169,13 +195,13 @@ void start(Mode which, const char *heading, const char *line, int percent) {
     for (lv_obj_t *pulse : pulses) lv_obj_set_hidden(pulse, true);
     for (lv_obj_t *spark : sparks) lv_obj_set_hidden(spark, which != Mode::full);
     lv_obj_set_style_border_color(body, lv_color_hex(which == Mode::low ? low_red : 0xFFF4EA), 0);
-    lv_obj_set_style_shadow_color(glow, lv_color_hex(which == Mode::low ? low_red : charge_green), 0);
+    lv_obj_set_style_shadow_color(glow, lv_color_hex(accent), 0);
     lv_obj_set_style_shadow_width(glow, which == Mode::low ? 0 : 14, 0);
-    set_level(which == Mode::plugged ? 0 : shown_percent, which == Mode::low ? low_red : charge_green);
+    set_level(which == Mode::plugged ? 0 : shown_percent, accent);
     place_cable(which == Mode::plugged ? 150 : 0);
     lv_obj_set_hidden(overlay, false);
     lv_obj_move_foreground(overlay);
-    lv_obj_invalidate(body);
+    lv_obj_invalidate(symbol);
     lv_timer_reset(timer);
     lv_timer_resume(timer);
     tick(timer);
@@ -215,8 +241,9 @@ void power_fx_init(lv_obj_t *screen) {
     lv_obj_center(overlay);
     lv_obj_set_clickable(overlay, true);  // a tap closes it
     lv_obj_add_event_cb(overlay, [](lv_event_t *) { power_fx_hide(); }, LV_EVENT_CLICKED, nullptr);
-    title = ui::label(overlay, "", &bibi_font_26, ui::text, -178);
-    subtitle = ui::label(overlay, "", &bibi_font_16, ui::muted, -146);
+    title = ui::label(overlay, "", &bibi_font_26, ui::text, -151);
+    subtitle = ui::label(overlay, "", &bibi_font_16, ui::muted, -122);
+    level_label = ui::label(overlay, "", &bibi_font_26, ui::text, 78);
     // The glow sits behind the battery: a shadow of a rounded box.
     glow = rect(overlay, body_w, body_h, ui::background, 22);
     lv_obj_set_pos(glow, body_x, body_y);
@@ -229,11 +256,10 @@ void power_fx_init(lv_obj_t *screen) {
     lv_obj_set_style_border_opa(body, LV_OPA_COVER, 0);
     fill = rect(overlay, body_w - 2 * inner, 10, charge_green, 12);
     lv_obj_set_style_bg_grad_dir(fill, LV_GRAD_DIR_VER, 0);
-    // The bolt is drawn over the fill.
-    lv_obj_t *bolt = rect(overlay, body_w, body_h, 0, 0);
-    lv_obj_set_style_bg_opa(bolt, LV_OPA_TRANSP, 0);
-    lv_obj_set_pos(bolt, body_x, body_y);
-    lv_obj_add_event_cb(bolt, draw_bolt, LV_EVENT_DRAW_MAIN, nullptr);
+    symbol = rect(overlay, body_w, body_h, 0, 0);
+    lv_obj_set_style_bg_opa(symbol, LV_OPA_TRANSP, 0);
+    lv_obj_set_pos(symbol, body_x, body_y);
+    lv_obj_add_event_cb(symbol, draw_symbol, LV_EVENT_DRAW_MAIN, nullptr);
     cable = rect(overlay, cable_w, side - plug_top, 0x4A403A, 8);
     plug = rect(overlay, 44, plug_h, 0x6B5A50, 8);
     for (lv_obj_t *&prong : prongs) prong = rect(overlay, 6, 14, 0xC9C2BC, 2);
@@ -259,23 +285,17 @@ void power_fx_init(lv_obj_t *screen) {
 }
 
 void power_fx_plugged(int percent) {
-    char line[40];
-    lv_snprintf(line, sizeof(line), "%d%%, энергия пошла!", percent);
-    start(Mode::plugged, "Заряжаемся", line, percent);
+    start(Mode::plugged, "Зарядка началась", "Кабель подключён", percent);
 }
 
 void power_fx_unplugged(int percent) {
-    char line[40];
-    lv_snprintf(line, sizeof(line), "Осталось %d%%", percent);
-    start(Mode::unplugged, "Зарядка отключена", line, percent);
+    start(Mode::unplugged, "Кабель отключён", "Остаток заряда", percent);
 }
 
-void power_fx_full() { start(Mode::full, "Заряжено!", "Можно отключать", 100); }
+void power_fx_full() { start(Mode::full, "Зарядка завершена", "Кабель можно отключить", 100); }
 
 void power_fx_low(int percent) {
-    char line[48];
-    lv_snprintf(line, sizeof(line), "%d%%, поставь на зарядку", percent);
-    start(Mode::low, "Мало заряда", line, percent);
+    start(Mode::low, "Мало заряда", "Пора подключить кабель", percent);
 }
 
 bool power_fx_showing() { return mode != Mode::none; }

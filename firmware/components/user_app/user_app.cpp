@@ -273,12 +273,14 @@ static bool covered() {
 // on a computer's USB port is also seen through the USB serial link.
 constexpr int charge_step_mv = 70;    // a jump within 3 s that starts a check
 constexpr int charge_hold_mv = 50;    // still this far after 4 s: confirmed
-constexpr int charge_full_mv = 4170;  // charging and this high: full
+constexpr int charge_full_mv = 4180;
+constexpr uint32_t charge_full_confirm_ms = 20000;
 static bool charging;
 static int mv_history[4], mv_samples;
 static int step_dir, step_base;
 static uint32_t step_at;
-static bool low_warned, critical_warned, full_shown;
+static bool low_warned, critical_warned, full_confirmed, pending_full;
+static uint32_t full_since;
 static int pending_low = -1;
 
 static bool fx_allowed() {
@@ -298,9 +300,12 @@ static void wake_for(uint32_t now) {
 static void set_charging(bool on, int percent) {
     if (on == charging) return;
     charging = on;
+    ESP_LOGI("BIBI_POWER", "Charging %s at %d%%", on ? "started" : "stopped", percent);
     const uint32_t now = lv_tick_get();
+    full_since = 0;
+    full_confirmed = pending_full = false;
     if (on) {
-        low_warned = critical_warned = full_shown = false;
+        low_warned = critical_warned = false;
         pending_low = -1;
         if (manual_sleep || home_view_prologue_active()) return;
         if (fx_allowed()) {
@@ -321,7 +326,10 @@ static void power_tick(lv_timer_t *) {
     near_ui_tick();
     const uint32_t now = lv_tick_get();
     const int mv = battery_millivolts();
-    if (mv < 0) return;
+    if (mv < 0) {
+        full_since = 0;
+        return;
+    }
     for (int i = 0; i < 3; ++i) mv_history[i] = mv_history[i + 1];
     mv_history[3] = mv;
     if (mv_samples < 4) ++mv_samples;
@@ -343,9 +351,19 @@ static void power_tick(lv_timer_t *) {
         step_dir = 0;
     }
     if (usb && !charging) set_charging(true, percent);
-    if (charging && mv >= charge_full_mv && !full_shown) {
-        full_shown = true;
-        if (!screen_asleep && fx_allowed()) power_fx_full();
+    if (charging && !full_confirmed) {
+        if (mv < charge_full_mv) full_since = 0;
+        else if (!full_since) full_since = now;
+        else if (now - full_since >= charge_full_confirm_ms) {
+            full_confirmed = true;
+            pending_full = true;
+            ESP_LOGI("BIBI_POWER", "Full charge confirmed at %d mV", mv);
+        }
+    }
+    if (pending_full && !manual_sleep && fx_allowed() && !power_fx_showing()) {
+        pending_full = false;
+        wake_for(now);
+        power_fx_full();
     }
     if (!charging) {
         // A warning at 15 % and again at 5 %, shown when the screen is on.
@@ -363,7 +381,7 @@ static void power_tick(lv_timer_t *) {
         power_fx_low(pending_low);
         pending_low = -1;
     }
-    power_fx_home(charging, battery_shown, !screen_asleep && fx_allowed() && !power_fx_showing());
+    power_fx_home(charging && !full_confirmed, battery_shown, !screen_asleep && fx_allowed() && !power_fx_showing());
 }
 
 
