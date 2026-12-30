@@ -1,7 +1,6 @@
 #pragma once
 // Battery moments on screen:
-//   plugged in — a cable rises from the bottom edge and energy runs up it into
-//                a battery that fills up, with a glow and a bolt
+//   plugged in — a hero connects a miniature Bibi before the battery fills
 //   unplugged  — the cable drops away
 //   full       — the battery shines with sparkles
 //   low        — an empty red battery blinks and a plug outline asks for the cable
@@ -11,7 +10,7 @@
 #include "lvgl.h"
 
 void power_fx_init(lv_obj_t *screen);
-void power_fx_plugged(int percent);
+void power_fx_plugged(int percent, int who);
 void power_fx_unplugged(int percent);
 void power_fx_full();
 void power_fx_low(int percent);

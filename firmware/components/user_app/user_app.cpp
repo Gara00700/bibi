@@ -310,7 +310,7 @@ static void set_charging(bool on, int percent) {
         if (manual_sleep || home_view_prologue_active()) return;
         if (fx_allowed()) {
             wake_for(now);
-            power_fx_plugged(percent);
+            power_fx_plugged(percent, me());
             haptics_pulse();
         } else {
             say("Заряжаемся!");

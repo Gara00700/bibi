@@ -306,8 +306,13 @@ int main(int argc, char **argv) {
             together_close();
         }},
         {"charge-start", [] {
-            power_fx_plugged(58);
-            run("charge-start", 95, [](int) {});
+            power_fx_plugged(58, 0);
+            run("charge-start", 110, [](int) {});
+            power_fx_hide();
+        }},
+        {"charge-start-igor", [] {
+            power_fx_plugged(58, 1);
+            run("charge-start-igor", 110, [](int) {});
             power_fx_hide();
         }},
         {"charge-full", [] {
