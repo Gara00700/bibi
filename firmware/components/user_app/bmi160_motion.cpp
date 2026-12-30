@@ -1,6 +1,7 @@
 #include "bmi160_motion.h"
 
 #include <atomic>
+#include <cmath>
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -20,6 +21,9 @@ i2c_master_bus_handle_t bus;
 TaskHandle_t worker;
 std::atomic_bool enabled{false};
 std::atomic_bool shake{false};
+std::atomic_bool reading{false};
+std::atomic_uint samples{0}, read_errors{0}, longest_streak{0}, most_turns{0};
+std::atomic<int32_t> peak_energy{0};
 
 bool write_reg(i2c_master_dev_handle_t device, uint8_t reg, uint8_t value) {
     const uint8_t data[] = {reg, value};
@@ -54,19 +58,23 @@ int16_t axis(const uint8_t *p) {
 void poll(void *) {
     i2c_master_dev_handle_t device = nullptr;
     bool reported_missing = false;
+    bool retry = false;
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        ulTaskNotifyTake(pdTRUE, retry && enabled.load() ? pdMS_TO_TICKS(1500) : portMAX_DELAY);
+        retry = false;
         if (!enabled.load()) continue;
         if (!device) device = find_sensor();
         if (!device) {
             if (!reported_missing) ESP_LOGI(tag, "Motion sensor unavailable");
             reported_missing = true;
+            retry = true;
             continue;
         }
         reported_missing = false;
         if (!write_reg(device, command_reg, acc_normal)) {
             i2c_master_bus_rm_device(device);
             device = nullptr;
+            retry = true;
             continue;
         }
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -75,27 +83,37 @@ void poll(void *) {
             write_reg(device, command_reg, acc_suspend);
             i2c_master_bus_rm_device(device);
             device = nullptr;
+            retry = true;
             continue;
         }
         home::ShakeDetector detector;
         int failed = 0;
+        reading.store(true);
         while (enabled.load()) {
             uint8_t data[6];
             if (i2c_master_transmit_receive(device, &acc_data, 1, data, sizeof(data), timeout_ms) == ESP_OK) {
                 failed = 0;
-                if (detector.sample(esp_timer_get_time() / 1000, axis(data), axis(data + 2), axis(data + 4))) {
+                const bool triggered = detector.sample(esp_timer_get_time() / 1000, axis(data), axis(data + 2), axis(data + 4));
+                samples.fetch_add(1, std::memory_order_relaxed);
+                if (detector.energy() > peak_energy.load()) peak_energy.store(detector.energy());
+                if (detector.streak() > longest_streak.load()) longest_streak.store(detector.streak());
+                if (detector.turns() > most_turns.load()) most_turns.store(detector.turns());
+                if (triggered) {
                     if (enabled.load()) shake.store(true);
                     break;
                 }
-            } else if (++failed == 3) {
-                break;
+            } else {
+                read_errors.fetch_add(1, std::memory_order_relaxed);
+                if (++failed == 3) break;
             }
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
         }
+        reading.store(false);
         if (!write_reg(device, command_reg, acc_suspend) || failed == 3) {
             ESP_LOGW(tag, "Motion sensor stopped responding");
             i2c_master_bus_rm_device(device);
             device = nullptr;
+            retry = true;
         }
     }
 }
@@ -115,4 +133,11 @@ void bmi160_motion_enable(bool active) {
 
 bool bmi160_motion_take_shake() {
     return shake.exchange(false);
+}
+
+void bmi160_motion_log() {
+    const unsigned peak_mg = static_cast<unsigned>(std::sqrt(static_cast<float>(peak_energy.load())) * 1000 / 1024);
+    ESP_LOGI(tag, "enabled=%d reading=%d samples=%u errors=%u peak_mg=%u streak_ms=%u reversals=%u",
+             enabled.load(), reading.load(), samples.load(), read_errors.load(), peak_mg,
+             longest_streak.load(), most_turns.load());
 }

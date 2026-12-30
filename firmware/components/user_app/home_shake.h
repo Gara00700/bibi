@@ -8,16 +8,16 @@ namespace home {
 class ShakeDetector {
 public:
     bool sample(uint32_t now, int16_t x, int16_t y, int16_t z);
+    int32_t energy() const { return motion_energy; }
+    uint32_t streak() const { return reversals ? last_peak - first_peak : 0; }
+    unsigned turns() const { return reversals; }
 
 private:
-    struct Axis {
-        int32_t gravity = 0;
-        uint32_t first_peak = 0;
-        uint32_t last_peak = 0;
-        int8_t direction = 0;
-    };
-    Axis axes[3];
-    uint32_t last_sample = 0;
+    int32_t gravity[3] = {};
+    int32_t previous[3] = {};
+    int32_t previous_energy = 0, motion_energy = 0;
+    uint32_t first_peak = 0, last_peak = 0, last_sample = 0;
+    unsigned reversals = 0;
     bool initialized = false;
 };
 

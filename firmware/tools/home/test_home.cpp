@@ -338,6 +338,25 @@ static void test_shake() {
     }
     CHECK(vertical_trigger >= 3000, "shake detection works on another axis");
 
+    ShakeDetector diagonal;
+    uint32_t diagonal_trigger = 0;
+    for (uint32_t t = 0; t <= 4000; t += 20) {
+        const auto acceleration = signal(t, 420, 8200);
+        if (diagonal.sample(t, acceleration, acceleration, 16384)) {
+            diagonal_trigger = t;
+            break;
+        }
+    }
+    CHECK(diagonal_trigger >= 3000 && diagonal_trigger < 3600,
+          "fast diagonal movement below the old per-axis threshold: %u ms", diagonal_trigger);
+
+    ShakeDetector missed_samples;
+    for (uint32_t t = 0; t <= 4120; t += 20) {
+        if (t >= 1700 && t < 1880) continue;
+        CHECK(!missed_samples.sample(t, signal(t, 240, 22500), 0, 16384),
+              "a sampling gap must reset the streak");
+    }
+
     Frame original, rotated;
     original.clear(HC_CREAM);
     original.put(25, 41, HC_PINK);

@@ -160,35 +160,50 @@ void draw_shower(Frame &f, const World &world, uint32_t t) {
 }  // namespace
 
 bool ShakeDetector::sample(uint32_t now, int16_t x, int16_t y, int16_t z) {
-    constexpr int32_t threshold = 13000;  // about 0.8 g after removing gravity
-    constexpr uint32_t shortest_half_swing = 65;
-    constexpr uint32_t longest_half_swing = 245;
+    constexpr int32_t threshold = 614;     // 0.60 g in 16-count units
+    constexpr uint32_t shortest_half_swing = 45;
+    constexpr uint32_t longest_half_swing = 350;
     constexpr uint32_t required_ms = 3000;
+    constexpr unsigned required_reversals = 10;
     const int32_t samples[] = {x, y, z};
-    if (!initialized || now - last_sample > 100) {
-        for (int i = 0; i < 3; ++i) axes[i] = {samples[i], 0, 0, 0};
+    if (!initialized || now - last_sample > 120) {
+        for (int i = 0; i < 3; ++i) gravity[i] = samples[i];
         last_sample = now;
         initialized = true;
+        previous_energy = motion_energy = 0;
+        reversals = 0;
         return false;
     }
     last_sample = now;
+    int32_t motion[3];
+    motion_energy = 0;
+    int32_t dot = 0;
     for (int i = 0; i < 3; ++i) {
-        Axis &a = axes[i];
-        const int32_t motion = samples[i] - a.gravity;
-        a.gravity += motion / 8;
-        const int8_t direction = motion > threshold ? 1 : motion < -threshold ? -1 : 0;
-        const uint32_t since_peak = now - a.last_peak;
-        if (since_peak > longest_half_swing) a.direction = 0;
-        if (!direction || direction == a.direction) continue;
-        if (!a.direction || since_peak < shortest_half_swing) a.first_peak = now;
-        a.direction = direction;
-        a.last_peak = now;
-        if (now - a.first_peak >= required_ms) {
-            *this = {};
-            return true;
-        }
+        const int32_t delta = samples[i] - gravity[i];
+        gravity[i] += delta / 8;
+        motion[i] = delta / 16;
+        motion_energy += motion[i] * motion[i];
+        dot += previous[i] * motion[i];
     }
-    return false;
+    const uint32_t interval = now - last_peak;
+    if (interval > longest_half_swing) {
+        previous_energy = 0;
+        reversals = 0;
+    }
+    if (motion_energy < threshold * threshold) return false;
+    if (previous_energy) {
+        // At least 120° between impulses. The shake can be diagonal and can drift as the hand turns.
+        if (interval < shortest_half_swing || dot >= 0 ||
+            4 * static_cast<int64_t>(dot) * dot < static_cast<int64_t>(motion_energy) * previous_energy)
+            return false;
+        ++reversals;
+    } else {
+        first_peak = now;
+    }
+    for (int i = 0; i < 3; ++i) previous[i] = motion[i];
+    previous_energy = motion_energy;
+    last_peak = now;
+    return now - first_peak >= required_ms && reversals >= required_reversals;
 }
 
 void spin_room(const Frame &source, Frame &destination, uint32_t elapsed) {
@@ -206,7 +221,7 @@ void spin_room(const Frame &source, Frame &destination, uint32_t elapsed) {
             const int ix = sx >> 10;
             const int iy = sy >> 10;
             destination.px[y * W + x] = static_cast<unsigned>(ix) < W &&
-                                        static_cast<unsigned>(iy) < H ? source.px[iy * W + ix] : HC_INK;
+                                        static_cast<unsigned>(iy) < H ? source.px[iy * W + ix] : static_cast<uint8_t>(HC_INK);
         }
     }
 }

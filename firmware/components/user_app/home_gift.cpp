@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "bibi_server.h"
+#include "bmi160_motion.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -76,6 +77,8 @@ void handle(char *line) {
             if (!end) break;
             line_start = end + 1;
         }
+    } else if (std::strcmp(p, "motion") == 0) {
+        bmi160_motion_log();
     } else if (std::strcmp(p, "perf") == 0 && perf_reporter) {
         char text[256];
         perf_reporter(text, sizeof(text));
