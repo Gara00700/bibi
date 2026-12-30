@@ -19,7 +19,7 @@ constexpr int body_w = 112, body_h = 142, body_x = center - body_w / 2, body_y =
 constexpr int body_bottom = body_y + body_h;
 // The cable comes up from the bottom edge, where the USB port is.
 constexpr int plug_top = 372, plug_h = 28, cable_w = 14;
-constexpr int pulse_count = 5, spark_count = 8;
+constexpr int spark_count = 8;
 constexpr uint32_t energy = 0x79E7EE, charge_green = 0x90E6AA, low_red = 0xFF6971;
 constexpr uint32_t charge_bg = 0x131C21, full_bg = 0x13201A, neutral_bg = 0x211A1E;
 
@@ -37,7 +37,7 @@ uint16_t scene_colors[HOME_PALETTE_SIZE];
 lv_obj_t *scene_canvas, *battery_panel;
 
 lv_obj_t *overlay, *title, *subtitle, *level_label, *body, *cap, *fill, *glow, *symbol, *cable, *plug, *prongs[2];
-lv_obj_t *pulses[pulse_count], *sparks[spark_count];
+lv_obj_t *sparks[spark_count];
 lv_timer_t *timer;
 // Home screen.
 lv_obj_t *home_spark;
@@ -236,20 +236,8 @@ void tick(lv_timer_t *) {
                 lv_obj_set_hidden(battery_panel, false);
             }
             const uint32_t flow = t - intro;
-            place_cable(static_cast<int>(150 * (1 - ease_out(flow / 450.0f))));
             const float filled = ease_out((static_cast<float>(flow) - 120) / 1250.0f);
             set_level(shown_percent * filled, energy);
-            for (int i = 0; i < pulse_count; ++i) {
-                const bool on = flow > 420;
-                lv_obj_set_hidden(pulses[i], !on);
-                if (!on) continue;
-                const float path = side + 10 - plug_top + 22;
-                const float phase = std::fmod((flow - 420) * 0.32f + i * path / pulse_count, path);
-                const int y = side + 10 - static_cast<int>(phase);
-                lv_obj_set_pos(pulses[i], center - 4, y - 12);
-                // Brighter as it reaches the battery.
-                lv_obj_set_style_bg_opa(pulses[i], static_cast<lv_opa_t>(120 + 135 * phase / path), 0);
-            }
             const float beat = 0.5f + 0.5f * std::sin(t / 160.0f);
             lv_obj_set_style_shadow_width(glow, static_cast<int32_t>(12 + 26 * beat * filled), 0);
             lv_obj_set_style_shadow_opa(glow, static_cast<lv_opa_t>(90 + 120 * filled), 0);
@@ -258,7 +246,6 @@ void tick(lv_timer_t *) {
         }
         case Mode::unplugged:
             place_cable(static_cast<int>(160 * ease_out(t / 500.0f)));
-            for (lv_obj_t *pulse : pulses) lv_obj_set_hidden(pulse, true);
             lv_obj_set_style_shadow_width(glow, static_cast<int32_t>(20 * (1 - ease_out(t / 600.0f))), 0);
             if (t > 1600) finish();
             break;
@@ -314,7 +301,7 @@ void start(Mode which, const char *heading, const char *line, int percent) {
     lv_obj_set_style_bg_color(glow, lv_color_hex(surface), 0);
     lv_obj_set_style_bg_color(body, lv_color_hex(surface), 0);
     lv_obj_set_style_text_color(level_label, lv_color_hex(accent), 0);
-    const bool cable_shown = which != Mode::full;
+    const bool cable_shown = which == Mode::unplugged || which == Mode::low;
     for (lv_obj_t *part : {cable, plug, prongs[0], prongs[1]}) lv_obj_set_hidden(part, !cable_shown);
     // The plug outline of "low" is only a hint: dim and hollow.
     const bool ghost = which == Mode::low;
@@ -322,13 +309,12 @@ void start(Mode which, const char *heading, const char *line, int percent) {
         lv_obj_set_style_bg_opa(part, ghost ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(part, ghost ? 3 : 0, 0);
     }
-    for (lv_obj_t *pulse : pulses) lv_obj_set_hidden(pulse, true);
     for (lv_obj_t *spark : sparks) lv_obj_set_hidden(spark, which != Mode::full);
     lv_obj_set_style_border_color(body, lv_color_hex(which == Mode::low ? low_red : 0xFFF4EA), 0);
     lv_obj_set_style_shadow_color(glow, lv_color_hex(accent), 0);
     lv_obj_set_style_shadow_width(glow, which == Mode::low ? 0 : 14, 0);
     set_level(which == Mode::plugged ? 0 : shown_percent, accent);
-    place_cable(which == Mode::plugged ? 150 : 0);
+    if (cable_shown) place_cable(0);
     lv_obj_set_hidden(overlay, false);
     lv_obj_move_foreground(overlay);
     lv_obj_invalidate(symbol);
@@ -399,11 +385,6 @@ void power_fx_init(lv_obj_t *screen) {
     for (lv_obj_t *part : {cable, plug, prongs[0], prongs[1]}) {
         lv_obj_set_style_border_color(part, lv_color_hex(0x9C8E85), 0);
         lv_obj_set_style_border_opa(part, LV_OPA_COVER, 0);
-    }
-    for (lv_obj_t *&pulse : pulses) {
-        pulse = rect(battery_panel, 8, 24, energy, 4);
-        lv_obj_set_style_shadow_color(pulse, lv_color_hex(energy), 0);
-        lv_obj_set_style_shadow_width(pulse, 12, 0);
     }
     for (lv_obj_t *&spark : sparks) spark = rect(battery_panel, 10, 10, 0xFFE66B, LV_RADIUS_CIRCLE);
     lv_obj_set_hidden(overlay, true);
