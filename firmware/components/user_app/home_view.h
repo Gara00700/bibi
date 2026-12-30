@@ -47,7 +47,7 @@ void home_view_init(lv_obj_t *screen, const HomeHooks &hooks);
 // Draw the flat (true while nothing covers it and the screen is on).
 void home_view_set_visible(bool visible);
 bool home_view_visible();
-bool home_view_can_shake(uint32_t now);
+bool home_view_can_shake();
 void home_view_shake(uint32_t now);
 
 // Touches on the home screen. Returns true when the flat used the event.

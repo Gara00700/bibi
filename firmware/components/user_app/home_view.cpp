@@ -1326,14 +1326,15 @@ void home_view_set_visible(bool v) {
 
 bool home_view_visible() { return visible; }
 
-bool home_view_can_shake(uint32_t now) {
+bool home_view_can_shake() {
     return visible && mode == Mode::flat && !fading && !home_view_shop_open() &&
            !home_view_commands_open() && lv_obj_is_hidden(bed_prompt) &&
-           lv_obj_is_hidden(shower_prompt) && bathroom_visit.phase(now) == BathroomVisit::idle &&
-           bed_visit.phase(now) == BedVisit::idle && apartment_shake.age(now) < 0;
+           lv_obj_is_hidden(shower_prompt);
 }
 
 void home_view_shake(uint32_t now) {
+    const int age = apartment_shake.age(now);
+    if (age >= 0 && age < static_cast<int>(ShakeScene::spin_ms)) return;
     apartment_shake.start(now);
     bed_tap_pending = false;
     last_tap = 0;

@@ -127,8 +127,7 @@ extern "C" void bed_visit_tap(uint32_t now) { bed_visit.tap(now); }
 
 extern "C" void reset_shake_samples() { shake_detector = {}; }
 extern "C" int push_motion_sample(uint32_t now, int16_t x, int16_t y, int16_t z) {
-    if (test_pose >= 0 || bed_visit.phase(now) != BedVisit::idle || shake_scene.age(now) >= 0)
-        return 0;
+    if (test_pose >= 0) return 0;
     if (!shake_detector.sample(now, x, y, z)) return 0;
     shake_scene.start(now);
     return 1;

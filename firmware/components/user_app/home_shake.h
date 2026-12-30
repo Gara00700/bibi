@@ -9,16 +9,16 @@ class ShakeDetector {
 public:
     bool sample(uint32_t now, int16_t x, int16_t y, int16_t z);
     int32_t energy() const { return motion_energy; }
-    uint32_t streak() const { return reversals ? last_peak - first_peak : 0; }
+    uint32_t streak() const { return reversals ? last_motion - first_motion : 0; }
     unsigned turns() const { return reversals; }
 
 private:
     int32_t gravity[3] = {};
     int32_t previous[3] = {};
     int32_t previous_energy = 0, motion_energy = 0;
-    uint32_t first_peak = 0, last_peak = 0, last_sample = 0;
-    unsigned reversals = 0;
-    bool initialized = false;
+    uint32_t first_motion = 0, last_motion = 0, last_turn = 0, last_reversal = 0, last_sample = 0;
+    unsigned reversals = 0, strong_turns = 0;
+    bool initialized = false, fired = false;
 };
 
 struct ShakeScene {

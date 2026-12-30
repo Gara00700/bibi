@@ -21,7 +21,7 @@ i2c_master_bus_handle_t bus;
 TaskHandle_t worker;
 std::atomic_bool enabled{false};
 std::atomic_bool shake{false};
-std::atomic_bool reading{false};
+std::atomic_bool reading{false}, shaking{false};
 std::atomic_uint samples{0}, read_errors{0}, longest_streak{0}, most_turns{0};
 std::atomic<int32_t> peak_energy{0};
 
@@ -94,14 +94,12 @@ void poll(void *) {
             if (i2c_master_transmit_receive(device, &acc_data, 1, data, sizeof(data), timeout_ms) == ESP_OK) {
                 failed = 0;
                 const bool triggered = detector.sample(esp_timer_get_time() / 1000, axis(data), axis(data + 2), axis(data + 4));
+                shaking.store(detector.streak() >= 500 && detector.turns() >= 3, std::memory_order_relaxed);
                 samples.fetch_add(1, std::memory_order_relaxed);
                 if (detector.energy() > peak_energy.load()) peak_energy.store(detector.energy());
                 if (detector.streak() > longest_streak.load()) longest_streak.store(detector.streak());
                 if (detector.turns() > most_turns.load()) most_turns.store(detector.turns());
-                if (triggered) {
-                    if (enabled.load()) shake.store(true);
-                    break;
-                }
+                if (triggered && enabled.load()) shake.store(true);
             } else {
                 read_errors.fetch_add(1, std::memory_order_relaxed);
                 if (++failed == 3) break;
@@ -109,6 +107,7 @@ void poll(void *) {
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
         }
         reading.store(false);
+        shaking.store(false);
         if (!write_reg(device, command_reg, acc_suspend) || failed == 3) {
             ESP_LOGW(tag, "Motion sensor stopped responding");
             i2c_master_bus_rm_device(device);
@@ -133,6 +132,10 @@ void bmi160_motion_enable(bool active) {
 
 bool bmi160_motion_take_shake() {
     return shake.exchange(false);
+}
+
+bool bmi160_motion_in_progress() {
+    return shaking.load(std::memory_order_relaxed);
 }
 
 void bmi160_motion_log() {

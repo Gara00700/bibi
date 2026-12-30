@@ -360,6 +360,28 @@ static void test_shake() {
               "a sampling gap must reset the streak");
     }
 
+    ShakeDetector variable;
+    unsigned launches = 0;
+    uint32_t first_launch = 0;
+    for (uint32_t t = 0; t <= 4600; t += 20) {
+        // A soft half-second and a quarter turn of the wrist should not force
+        // the user to restart an otherwise continuous shake.
+        const int amplitude = (t >= 700 && t < 1140) ? 7400 : 16000;
+        const auto acceleration = signal(t, 240, amplitude);
+        const bool side = t >= 1100 && t < 2200;
+        if (variable.sample(t, side ? 0 : acceleration, side ? acceleration : 0, 16384)) {
+            if (launches == 0) first_launch = t;
+            ++launches;
+        }
+    }
+    CHECK(launches == 1 && first_launch >= 2000 && first_launch <= 2440,
+          "uneven shake turns once: %u launches at %u ms", launches, first_launch);
+    for (uint32_t t = 4620; t <= 7400; t += 20) {
+        const auto acceleration = t < 5180 ? 0 : signal(t, 240, 16000);
+        if (variable.sample(t, acceleration, 0, 16384)) ++launches;
+    }
+    CHECK(launches == 2, "after a pause the next shake turns again");
+
     Frame original, rotated;
     original.clear(HC_CREAM);
     original.put(25, 41, HC_PINK);

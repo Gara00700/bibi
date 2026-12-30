@@ -378,8 +378,9 @@ static void screen_tick(lv_timer_t *) {
     home_view_set_visible(!screen_asleep && !covered());
     ui_resting = screen_asleep && !covered();
     const uint32_t now = lv_tick_get();
-    const bool listen = !screen_asleep && !covered() && !power_fx_showing() && home_view_can_shake(now);
+    const bool listen = !screen_asleep && !covered() && !power_fx_showing() && home_view_can_shake();
     bmi160_motion_enable(listen);
+    if (listen && bmi160_motion_in_progress()) last_activity = now;
     if (bmi160_motion_take_shake() && listen) {
         ESP_LOGI("BMI160", "Sustained shake triggered the apartment scene");
         last_activity = now;

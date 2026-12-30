@@ -160,18 +160,21 @@ void draw_shower(Frame &f, const World &world, uint32_t t) {
 }  // namespace
 
 bool ShakeDetector::sample(uint32_t now, int16_t x, int16_t y, int16_t z) {
-    constexpr int32_t threshold = 614;     // 0.60 g in 16-count units
+    constexpr int32_t moving = 370;  // 0.36 g; bridges a softer swing
+    constexpr int32_t strong = 614;  // 0.60 g; several turns still need force
     constexpr uint32_t shortest_half_swing = 45;
-    constexpr uint32_t longest_half_swing = 350;
+    constexpr uint32_t direction_timeout = 320;
+    constexpr uint32_t quiet_timeout = 320, reversal_timeout = 550;
     constexpr uint32_t required_ms = 2000;
-    constexpr unsigned required_reversals = 7;
+    constexpr unsigned required_reversals = 7, required_strong_turns = 4;
     const int32_t samples[] = {x, y, z};
     if (!initialized || now - last_sample > 120) {
         for (int i = 0; i < 3; ++i) gravity[i] = samples[i];
         last_sample = now;
         initialized = true;
         previous_energy = motion_energy = 0;
-        reversals = 0;
+        reversals = strong_turns = 0;
+        fired = false;
         return false;
     }
     last_sample = now;
@@ -185,25 +188,42 @@ bool ShakeDetector::sample(uint32_t now, int16_t x, int16_t y, int16_t z) {
         motion_energy += motion[i] * motion[i];
         dot += previous[i] * motion[i];
     }
-    const uint32_t interval = now - last_peak;
-    if (interval > longest_half_swing) {
+
+    if (now - last_motion > quiet_timeout) {
         previous_energy = 0;
-        reversals = 0;
+        reversals = strong_turns = 0;
+        fired = false;
     }
-    if (motion_energy < threshold * threshold) return false;
-    if (previous_energy) {
-        // At least 120° between impulses. The shake can be diagonal and can drift as the hand turns.
-        if (interval < shortest_half_swing || dot >= 0 ||
-            4 * static_cast<int64_t>(dot) * dot < static_cast<int64_t>(motion_energy) * previous_energy)
-            return false;
+    if (!fired && previous_energy && now - (reversals ? last_reversal : first_motion) > reversal_timeout) {
+        previous_energy = 0;
+        reversals = strong_turns = 0;
+    }
+    if (motion_energy < moving * moving) return false;
+    last_motion = now;
+    const uint32_t interval = now - last_turn;
+    const bool opposite = previous_energy && dot < 0 &&
+        16 * static_cast<int64_t>(dot) * dot >= static_cast<int64_t>(motion_energy) * previous_energy;
+    const bool turn = opposite && interval >= shortest_half_swing && interval <= direction_timeout;
+    if (!previous_energy) first_motion = now;
+    if (turn) {
+        last_reversal = now;
         ++reversals;
-    } else {
-        first_peak = now;
+        if (motion_energy >= strong * strong || previous_energy >= strong * strong) ++strong_turns;
     }
-    for (int i = 0; i < 3; ++i) previous[i] = motion[i];
-    previous_energy = motion_energy;
-    last_peak = now;
-    return now - first_peak >= required_ms && reversals >= required_reversals;
+    // Let the reference follow the hand when the shake changes axis. A shift
+    // in direction is not a reversal, but does not erase recent strong turns.
+    if (!previous_energy || turn || interval > direction_timeout) {
+        for (int i = 0; i < 3; ++i) previous[i] = motion[i];
+        previous_energy = motion_energy;
+        last_turn = now;
+    } else if (dot > 0 && motion_energy > previous_energy) {
+        for (int i = 0; i < 3; ++i) previous[i] = motion[i];
+        previous_energy = motion_energy;
+    }
+    if (fired || now - first_motion < required_ms || reversals < required_reversals ||
+        strong_turns < required_strong_turns) return false;
+    fired = true;
+    return true;
 }
 
 void spin_room(const Frame &source, Frame &destination, uint32_t elapsed) {
