@@ -493,7 +493,7 @@ def preview_shake():
             log.info("Sustained shake triggered in the preview")
             wake_activity()
             root.after(5200, lambda: shake_button.state(["!disabled"]))
-        elif elapsed >= 3500 or sleeping.get():
+        elif elapsed >= 2500 or sleeping.get():
             dll.reset_shake_samples()
             shake_button.state(["!disabled"])
         else:
@@ -501,7 +501,7 @@ def preview_shake():
 
     sample()
 
-shake_button = ttk.Button(root, text="Трясти Биби · 3 сек", command=preview_shake)
+shake_button = ttk.Button(root, text="Трясти Биби · 2 сек", command=preview_shake)
 shake_button.pack(pady=4)
 
 def command(n):

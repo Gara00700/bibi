@@ -312,18 +312,18 @@ static void test_shake() {
     auto first_trigger = [&](int period, int amplitude, uint32_t duration, bool interrupted) {
         ShakeDetector detector;
         for (uint32_t t = 0; t <= duration; t += 20) {
-            const bool quiet = interrupted && t >= 1650 && t < 2100;
+            const bool quiet = interrupted && t >= 1300 && t < 1750;
             const int16_t x = quiet ? 0 : signal(t, period, amplitude);
             if (detector.sample(t, x, 0, 16384)) return t;
         }
         return duration + 1;
     };
-    CHECK(first_trigger(240, 22500, 2940, false) > 2940, "short shake must not trigger");
-    const auto triggered = first_trigger(240, 22500, 3450, false);
-    CHECK(triggered >= 3000 && triggered <= 3450, "fast sustained shake: %u ms", triggered);
+    CHECK(first_trigger(240, 22500, 1940, false) > 1940, "short shake must not trigger");
+    const auto triggered = first_trigger(240, 22500, 2450, false);
+    CHECK(triggered >= 2000 && triggered <= 2450, "fast sustained shake: %u ms", triggered);
     CHECK(first_trigger(720, 22500, 6000, false) > 6000, "slow movement must not trigger");
     CHECK(first_trigger(240, 9000, 6000, false) > 6000, "light vibration must not trigger");
-    CHECK(first_trigger(240, 22500, 4200, true) > 4200, "pause must break the 3-second streak");
+    CHECK(first_trigger(240, 22500, 3100, true) > 3100, "pause must break the 2-second streak");
 
     ShakeDetector bumped;
     for (uint32_t t = 0; t < 4000; t += 20) {
@@ -333,10 +333,13 @@ static void test_shake() {
 
     ShakeDetector vertical;
     uint32_t vertical_trigger = 0;
-    for (uint32_t t = 0; t <= 3450; t += 20) {
-        if (vertical.sample(t, 16384, 0, signal(t, 240, 22500))) vertical_trigger = t;
+    for (uint32_t t = 0; t <= 2450; t += 20) {
+        if (vertical.sample(t, 16384, 0, signal(t, 240, 22500))) {
+            vertical_trigger = t;
+            break;
+        }
     }
-    CHECK(vertical_trigger >= 3000, "shake detection works on another axis");
+    CHECK(vertical_trigger >= 2000, "shake detection works on another axis");
 
     ShakeDetector diagonal;
     uint32_t diagonal_trigger = 0;
@@ -347,12 +350,12 @@ static void test_shake() {
             break;
         }
     }
-    CHECK(diagonal_trigger >= 3000 && diagonal_trigger < 3600,
+    CHECK(diagonal_trigger >= 2000 && diagonal_trigger < 2500,
           "fast diagonal movement below the old per-axis threshold: %u ms", diagonal_trigger);
 
     ShakeDetector missed_samples;
-    for (uint32_t t = 0; t <= 4120; t += 20) {
-        if (t >= 1700 && t < 1880) continue;
+    for (uint32_t t = 0; t <= 2700; t += 20) {
+        if (t >= 900 && t < 1080) continue;
         CHECK(!missed_samples.sample(t, signal(t, 240, 22500), 0, 16384),
               "a sampling gap must reset the streak");
     }

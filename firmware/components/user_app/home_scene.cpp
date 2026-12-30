@@ -163,8 +163,8 @@ bool ShakeDetector::sample(uint32_t now, int16_t x, int16_t y, int16_t z) {
     constexpr int32_t threshold = 614;     // 0.60 g in 16-count units
     constexpr uint32_t shortest_half_swing = 45;
     constexpr uint32_t longest_half_swing = 350;
-    constexpr uint32_t required_ms = 3000;
-    constexpr unsigned required_reversals = 10;
+    constexpr uint32_t required_ms = 2000;
+    constexpr unsigned required_reversals = 7;
     const int32_t samples[] = {x, y, z};
     if (!initialized || now - last_sample > 120) {
         for (int i = 0; i < 3; ++i) gravity[i] = samples[i];
