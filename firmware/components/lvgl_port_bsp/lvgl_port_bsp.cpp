@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "lvgl_port_bsp.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
@@ -16,6 +17,7 @@
 static esp_lcd_panel_handle_t    panel_handle = NULL;
 static esp_lcd_panel_io_handle_t io_handle    = NULL;
 static SemaphoreHandle_t         lvgl_mux     = NULL;
+static bool panel_off;
 static SemaphoreHandle_t flush_done_semaphore = NULL; 
 #define BYTES_PER_PIXEL (LV_COLOR_FORMAT_GET_SIZE(LV_COLOR_FORMAT_RGB565))
 #define BUFF_SIZE (LCD_H_RES * LVGL_BUF_HEIGHT * BYTES_PER_PIXEL)
@@ -91,6 +93,10 @@ static void Lvgl_LcdPanelIinit(int LcdHOST) {
 }
 
 static void lvgl_flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * color_p) {
+    if (panel_off) {
+        lv_display_flush_ready(disp);
+        return;
+    }
     esp_lcd_panel_handle_t panel = (esp_lcd_panel_handle_t)lv_display_get_user_data(disp);
     lv_draw_sw_rgb565_swap(color_p, lv_area_get_width(area) * lv_area_get_height(area));
 
@@ -136,8 +142,8 @@ static void lvgl_touch_cb(lv_indev_t * indev, lv_indev_data_t *indevData) {
     }
 }
 
-static void increase_lvgl_tick(void *arg) {
-    lv_tick_inc(LVGL_TICK_PERIOD_MS);
+static uint32_t lvgl_ticks() {
+    return static_cast<uint32_t>(esp_timer_get_time() / 1000);
 }
 
 bool lvgl_lock(int timeout_ms) {
@@ -168,13 +174,22 @@ static void lvgl_port_task(void *arg) {
     }
 }
 
-void Lcd_SetBacklight(uint8_t brig) {
-    uint32_t lcd_cmd = 0x51;
-    lcd_cmd &= 0xff;
-    lcd_cmd <<= 8;
-    lcd_cmd |= 0x02 << 24;
-    uint8_t param = brig;
-    esp_lcd_panel_io_tx_param(io_handle, lcd_cmd, &param, 1);
+bool Lcd_SetBacklight(uint8_t brightness) {
+    constexpr uint32_t brightness_command = (0x02u << 24) | (0x51u << 8);
+    if (brightness && panel_off) {
+        if (esp_lcd_panel_disp_on_off(panel_handle, true) != ESP_OK) return false;
+        panel_off = false;
+        lv_obj_invalidate(lv_screen_active());
+        ESP_LOGI("BIBI_POWER", "AMOLED on");
+    }
+    if (esp_lcd_panel_io_tx_param(io_handle, brightness_command, &brightness, 1) != ESP_OK)
+        return false;
+    if (!brightness && !panel_off) {
+        if (esp_lcd_panel_disp_on_off(panel_handle, false) != ESP_OK) return false;
+        panel_off = true;
+        ESP_LOGI("BIBI_POWER", "AMOLED off");
+    }
+    return true;
 }
 
 static void lvgl_wait_cb(lv_display_t * disp) 
@@ -217,13 +232,7 @@ void Lvgl_PortInit(void) {
     lv_indev_set_read_cb(touch_indev, lvgl_touch_cb);
 
 
-    esp_timer_create_args_t lvgl_tick_timer_args = {};
-    lvgl_tick_timer_args.callback                = &increase_lvgl_tick;
-    lvgl_tick_timer_args.name                    = "lvgl_tick";
-    esp_timer_handle_t lvgl_tick_timer           = NULL;
-
-    ESP_ERROR_CHECK(esp_timer_create(&lvgl_tick_timer_args, &lvgl_tick_timer));
-    ESP_ERROR_CHECK(esp_timer_start_periodic(lvgl_tick_timer, LVGL_TICK_PERIOD_MS * 1000));
+    lv_tick_set_cb(lvgl_ticks);
 
     xTaskCreatePinnedToCore(lvgl_port_task, "LVGL", LVGL_TASK_STACK_SIZE, NULL, LVGL_TASK_PRIORITY, NULL,
                             LVGL_TASK_CORE);

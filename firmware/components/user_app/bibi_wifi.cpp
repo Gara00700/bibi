@@ -18,6 +18,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "photo_sync.h"
 #include "lwip/sockets.h"
 
 namespace {
@@ -593,6 +594,7 @@ void start_connection(const Profile &profile) {
     std::memcpy(config.sta.password, profile.password, sizeof(config.sta.password));
     config.sta.threshold.authmode = profile.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+    config.sta.listen_interval = 3;
     online = false;
     esp_wifi_disconnect();
     set_status("connecting", profile.ssid);
@@ -632,9 +634,17 @@ void connection_task(void *) {
         ESP_LOGI(tag, "Trying Wi-Fi profile %u", slot + 1);
         start_connection(selected);
     };
+    wifi_ps_type_t applied_ps = WIFI_PS_MIN_MODEM;
+    TickType_t ps_retry = xTaskGetTickCount();
     for (;;) {
         const TickType_t now = xTaskGetTickCount();
         const bool wants_setup = setup_requested;
+        const wifi_ps_type_t desired_ps = !wants_setup && online && bibi_ui_resting() ?
+            WIFI_PS_MAX_MODEM : WIFI_PS_MIN_MODEM;
+        if (desired_ps != applied_ps && expired(now, ps_retry)) {
+            if (esp_wifi_set_ps(desired_ps) == ESP_OK) applied_ps = desired_ps;
+            else ps_retry = now + pdMS_TO_TICKS(2000);
+        }
         if (wants_setup != setup) {
             setup = wants_setup;
             probing = false;

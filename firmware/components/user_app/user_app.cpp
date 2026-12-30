@@ -19,6 +19,7 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -90,7 +91,27 @@ static int me() {
 static lv_timer_t *couple_notice_timer;
 
 static void start_awake_cycle(uint32_t) {}  // the old pet's idle moments; nothing now
-static uint8_t awake_brightness() { return 255; }
+static uint8_t awake_brightness() { return 205; }
+
+static esp_pm_lock_handle_t screen_clock;
+static bool screen_clock_held;
+static void screen_clock_awake(bool awake) {
+    if (!screen_clock || awake == screen_clock_held) return;
+    const auto result = awake ? esp_pm_lock_acquire(screen_clock) : esp_pm_lock_release(screen_clock);
+    if (result == ESP_OK) screen_clock_held = awake;
+    else ESP_LOGW("BIBI_POWER", "CPU frequency lock: %s", esp_err_to_name(result));
+}
+
+static void configure_power_saving() {
+    // Keep the CPU at the normal speed while drawing or handling touch.
+    // Wi-Fi and BLE remain connected while the display is off.
+    const esp_pm_config_t config = {240, 80, false};
+    if (esp_pm_configure(&config) == ESP_OK &&
+        esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "bibi_screen", &screen_clock) == ESP_OK) {
+        screen_clock_awake(true);
+        ESP_LOGI("BIBI_POWER", "CPU scaling configured: 80–240 MHz");
+    }
+}
 
 static void init_storage() {
     esp_err_t init = nvs_flash_init();
@@ -196,9 +217,11 @@ static uint32_t brightness_changed_at;  // the screen's draw moves the cell volt
 static void set_brightness(uint8_t brightness) {
     if (manual_sleep && brightness) return;
     if (brightness == screen_brightness) return;
+    if (brightness) screen_clock_awake(true);
+    if (!Lcd_SetBacklight(brightness)) return;
     brightness_changed_at = lv_tick_get();
-    Lcd_SetBacklight(brightness);
     screen_brightness = brightness;
+    if (!brightness) screen_clock_awake(false);
 }
 
 // Smoothstep with a fixed-point range of 0–1000.
@@ -406,15 +429,22 @@ static void screen_tick(lv_timer_t *) {
     }
     if (covered()) return;
     if (screen_asleep) return;
-    const uint32_t idle_ms = tracking_touch ? 0 : now - last_activity;
-    if (idle_ms >= idle_timeout_ms) {
+    constexpr uint32_t home_sleep_ms = 12000;
+    constexpr uint32_t home_fade_ms = 1200;
+    constexpr uint32_t home_dim_at = home_sleep_ms - home_fade_ms;
+    const bool menu_open = home_view_commands_open() || home_view_shop_open();
+    const uint32_t sleep_at = menu_open ? idle_timeout_ms : home_sleep_ms;
+    const uint32_t dim_at = menu_open ? sleep_start_ms : home_dim_at;
+    const uint32_t fade_ms = menu_open ? sleep_fade_ms : home_fade_ms;
+    const uint32_t idle_ms = tracking_touch || power_fx_showing() ? 0 : now - last_activity;
+    if (idle_ms >= sleep_at) {
         set_brightness(0);
-        screen_asleep = true;
+        screen_asleep = screen_brightness == 0;
         return;
     }
     if (now - last_battery_read >= battery_interval_ms) update_battery(now);
-    if (idle_ms >= sleep_start_ms) {
-        const int fade = smooth_progress(idle_ms - sleep_start_ms, sleep_fade_ms);
+    if (idle_ms >= dim_at) {
+        const int fade = smooth_progress(idle_ms - dim_at, fade_ms);
         set_brightness(1 + (awake_brightness() - 1) * (1000 - fade) / 1000);
     } else if (waking_up) {
         const int progress = smooth_progress(now - wake_started, 320);
@@ -1557,6 +1587,7 @@ static void start_setup_steps() {
 
 
 void user_ui_init(void) {
+    configure_power_saving();
     lv_obj_t *screen = lv_screen_active();
     lv_obj_set_scrollable(screen, false);
     lv_obj_set_style_bg_color(screen, lv_color_black(), 0);

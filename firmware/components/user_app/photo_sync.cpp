@@ -1034,6 +1034,7 @@ static void sync_task(void *) {
     CoupleSummary summary;
     uint64_t seen = 0;
     uint64_t to_deliver = 0;
+    bool was_resting = false;
     while (true) {
         ble_update();
         if (bibi_wifi_ready() && !bibi_identity_ensure_key()) {
@@ -1060,11 +1061,13 @@ static void sync_task(void *) {
         }
         if (bibi_wifi_ready()) {
             const TickType_t now = xTaskGetTickCount();
-            // Each poll is a TLS handshake. Poll every 2.5 s while someone may be
-            // looking at BIBI and every 10 s while the screen sleeps; touching
-            // BIBI brings the next poll forward at once.
-            const TickType_t interval = pdMS_TO_TICKS(bibi_ui_resting() ? 10000 : 2500);
-            if (now - last_poll >= interval) {
+            // Closing each TLS connection costs radio and CPU time. Keep the
+            // normal cadence when awake, and fetch promptly after a long sleep.
+            const bool resting = bibi_ui_resting();
+            const TickType_t interval = pdMS_TO_TICKS(resting ? 15000 : 2500);
+            const bool woke_up = was_resting && !resting;
+            was_resting = resting;
+            if (now - last_poll >= interval || (woke_up && now - last_poll >= pdMS_TO_TICKS(1000))) {
                 last_poll = now;
                 auto ack = [](const char *action, uint64_t id) {
                     if (!id) return false;
@@ -1200,7 +1203,7 @@ static void sync_task(void *) {
         } else {
             album_connection = ServerStatus::waiting;
         }
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(bibi_ui_resting() ? 200 : 100));
     }
 }
 
