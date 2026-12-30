@@ -369,8 +369,56 @@ static void test_shake() {
     CHECK(rotated.at(W - 1 - 25, H - 1 - 41) == HC_PINK, "half turn rotates the whole room");
 }
 
+static void test_apartment_controls() {
+    ApartmentLights lights;
+    World world;
+    world.hero[0].room = world.hero[1].room = hall;
+    world.hero[0].draw.x = 79;
+    world.hero[1].draw.x = 91;
+    world.hero[0].draw.y = world.hero[1].draw.y = 109;
+    CHECK(ApartmentLights::hit(hall, 115, 48), "hall lamp shade");
+    CHECK(ApartmentLights::hit(hall, 115, 76), "hall lamp stand");
+    CHECK(ApartmentLights::hit(kitchen, 136, 48), "kitchen switch");
+    CHECK(ApartmentLights::hit(bath, 46, 47), "bathroom switch");
+    CHECK(lights.toggle(hall, world, 100) == -1, "first tap turns off the hall");
+    CHECK(lights.apply(hall, world, 101).who == 0, "Sofa reacts first");
+    CHECK(world.light[hall].master < 1000 && lights.setting(kitchen) == 0, "only the hall darkens");
+    CHECK(lights.apply(hall, world, 2801).who == 1, "Igor reacts next");
+    CHECK(lights.toggle(hall, world, 2802) == 1, "second tap turns the light back on");
+    CHECK(lights.apply(hall, world, 2803).who == -1, "turning on clears the reaction");
+    CHECK(bathroom_fixture_hit(bath, true, 120, 55), "shower hit area");
+    CHECK(bathroom_fixture_hit(bath, false, 30, 65), "sink hit area");
+
+    const Config config;
+    const Clock clock = at(day0(0) + 20 * 3600);
+    BathroomVisit shower;
+    CHECK(shower.start(world, config, clock, 0, 0, true, BathroomVisit::shower), "start a shared shower");
+    CHECK(shower.render(world, 0) == BathroomVisit::approach && world.hero[0].room == hall &&
+          world.hero[1].room == hall, "both start from their current room");
+    uint32_t arrival = 100;
+    while (arrival < 20000 && shower.render(world, arrival) != BathroomVisit::using_fixture)
+        arrival += 100;
+    CHECK(arrival < 20000 && world.props.curtain_closed && !world.hero[0].visible && !world.hero[1].visible,
+          "both arrive and the glass closes");
+    CHECK(shower.phase(arrival + 44000) == BathroomVisit::using_fixture, "shower lasts 45 seconds");
+    CHECK(shower.render(world, arrival + 45000) == BathroomVisit::leave && !world.props.curtain_closed,
+          "both leave the shower");
+    CHECK(shower.phase(arrival + 70000) == BathroomVisit::idle, "returns to the daily routine");
+    BathroomVisit brush;
+    world.hero[0].room = bath;
+    world.hero[0].draw.x = 21;
+    world.hero[0].draw.y = 98;
+    world.hero[0].visible = true;
+    world.hero[1].room = outside;
+    CHECK(!brush.start(world, config, clock, 0, 0, true, BathroomVisit::brush), "does not summon an absent hero");
+    CHECK(brush.start(world, config, clock, 0, 0, false, BathroomVisit::brush), "brush alone");
+    CHECK(brush.render(world, 100) == BathroomVisit::using_fixture && world.hero[0].draw.pose == Pose::brush,
+          "brushing plays in front of the sink");
+}
+
 int main() {
     test_shake();
+    test_apartment_controls();
     test_commands();
     test_clock();
     test_deterministic();

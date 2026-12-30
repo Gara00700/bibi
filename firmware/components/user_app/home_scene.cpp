@@ -241,6 +241,87 @@ const char *shake_line(int who) {
     return who == 0 ? "Игорь, держи диван!" : "Я за люстру держусь!";
 }
 
+namespace {
+struct SwitchPosition { int x, y; };
+constexpr SwitchPosition kitchen_switch{136, 48}, bath_switch{46, 47};
+
+bool can_react_to_light(const Hero &hero, Room room) {
+    return hero.visible && hero.room == room && hero.draw.pose != Pose::lie &&
+           hero.draw.pose != Pose::sit_doze;
+}
+}  // namespace
+
+bool ApartmentLights::hit(Room room, int x, int y) {
+    if (room == hall) {
+        const bool shade = x >= 104 && x <= 126 && y >= 41 && y <= 56;
+        const bool stand = x >= 109 && x <= 121 && y >= 54 && y <= 95;
+        return shade || stand;
+    }
+    if (room >= room_count) return false;
+    const SwitchPosition point = room == kitchen ? kitchen_switch : bath_switch;
+    return x >= point.x - 6 && x <= point.x + 6 &&
+           y >= point.y - 7 && y <= point.y + 7;
+}
+
+int ApartmentLights::toggle(Room room, const World &world, uint32_t now) {
+    Switch &lamp = switches[room];
+    lamp.setting = lamp.setting < 0 ? 1 : -1;
+    lamp.switched_at = now;
+    lamp.occupants = 0;
+    if (lamp.setting < 0) {
+        for (int who = 0; who < 2; ++who)
+            if (can_react_to_light(world.hero[who], room)) lamp.occupants |= 1u << who;
+    }
+    return lamp.setting;
+}
+
+Bubble ApartmentLights::apply(Room room, World &world, uint32_t now) const {
+    const Switch &lamp = switches[room];
+    Light &lighting = world.light[room];
+    if (lamp.setting > 0) {
+        lighting.lamp = 1000;
+        return {};
+    }
+    if (lamp.setting == 0) return {};
+    lighting.lamp = 0;
+    lighting.garland = 0;
+    lighting.master = 380 + lighting.day * 190 / 1000;
+    constexpr uint32_t line_ms = 2700;
+    const uint32_t elapsed = now - lamp.switched_at;
+    if (!lamp.occupants || elapsed >= 2 * line_ms) return {};
+    const bool first_line = elapsed < line_ms;
+    const int first = (lamp.occupants & 1) ? 0 : 1;
+    const int who = !first_line && lamp.occupants == 3 ? 1 - first : first;
+    Hero &hero = world.hero[who];
+    if (!can_react_to_light(hero, room)) return {};
+    hero.emote = first_line ? Emote::question : Emote::bang;
+    hero.emote_age = elapsed % line_ms;
+    if (hero.draw.face == Face::front) {
+        hero.draw.eyes = first_line ? Eyes::wide : Eyes::sad;
+        hero.draw.mouth = Mouth::open;
+    }
+    return {who, first_line ? "Эй, кто выключил свет?" : "Включи скорее, ничего не видно!",
+            elapsed % line_ms, line_ms};
+}
+
+void ApartmentLights::draw(Frame &target, Room room) const {
+    if (room == hall) return;
+    const SwitchPosition point = room == kitchen ? kitchen_switch : bath_switch;
+    const int x = point.x, y = point.y;
+    target.rect(x - 3, y - 4, x + 3, y + 4, HC_INK);
+    target.rect(x - 2, y - 3, x + 2, y + 3, HC_METAL);
+    target.rect(x - 1, y - 2, x + 1, y + 2, HC_LAPTOP_D);
+    const int rocker_y = setting(room) < 0 ? y + 1 : y - 2;
+    target.rect(x - 1, rocker_y, x + 1, rocker_y + 1, HC_WHITE);
+    if (setting(room) < 0) target.put(x + 2, y - 3, HC_GARLAND);
+}
+
+bool bathroom_fixture_hit(Room room, bool shower, int x, int y) {
+    if (room != bath) return false;
+    return shower ? x >= 99 && x <= 143 && y >= 16 && y <= 92
+                  : x >= 16 && x <= 43 && y >= 55 && y <= 87;
+}
+
 bool bed_hit(Room room, int x, int y) {
     return room == hall && x >= 9 && x <= 62 && y >= 51 && y <= 105;
 }

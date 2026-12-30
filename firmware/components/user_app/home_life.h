@@ -148,6 +148,28 @@ void life_at(const Clock &clock, const Config &config, World &out, const Interru
 // Sample the same walking route used by the daily schedule.
 uint32_t sample_walk(const Hero &from, const Hero &to, uint32_t elapsed, Hero &out);
 
+struct BathroomVisit {
+    enum Phase { idle, approach, using_fixture, leave };
+    enum Activity { shower, brush };
+    static constexpr uint32_t shower_ms = 45000;
+    static constexpr uint32_t brush_ms = 5000;
+    static constexpr uint32_t shower_cooldown_seconds = 30 * 60;
+
+    bool start(const World &world, const Config &config, const Clock &clock, uint32_t now,
+               int who, bool together, Activity activity);
+    Phase phase(uint32_t now) const;
+    Phase render(World &world, uint32_t now);
+    bool together() const { return participants == 3; }
+
+private:
+    uint32_t started = 0, arrive_ms = 0, leave_ms = 0;
+    Activity activity = shower;
+    unsigned participants = 0;
+    Hero origin[2], at_fixture[2], destination[2];
+    uint32_t delay[2] = {};
+    uint32_t use_ms() const { return activity == shower ? shower_ms : brush_ms; }
+};
+
 // A short local scene. It overlays the ordinary routine using the same room routes.
 struct BedVisit {
     enum Phase { idle, approach, settle, covered, emerge, reply, leave };

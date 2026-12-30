@@ -160,6 +160,12 @@ uint32_t last_tap;
 uint32_t last_bed_tap;
 bool bed_tap_pending;
 BedVisit bed_visit;
+ApartmentLights room_lights;
+BathroomVisit bathroom_visit;
+lv_obj_t *shower_prompt;
+lv_obj_t *shower_solo_label, *shower_shared_label;
+uint32_t shower_started[2];
+bool shower_has_started[2];
 ShakeScene apartment_shake;
 lv_obj_t *bed_prompt;
 int press_x, press_y;
@@ -505,6 +511,7 @@ void flat_tick(uint32_t now) {
     life_at(clock, config, world, command);
     if (!command && hooks.wall_photo && hooks.wall_photo()) evening_wall_photo(world, clock);
     apply_overrides(now);
+    const auto bathroom_phase = bathroom_visit.render(world, now);
     const auto bed_phase = bed_visit.render(world, now);
     const int shake_age = apartment_shake.age(now);
     const bool spinning = shake_age >= 0 && shake_age < static_cast<int>(ShakeScene::spin_ms);
@@ -523,8 +530,8 @@ void flat_tick(uint32_t now) {
             if (*message || heart) say_status("На холодильнике новая записка", now);
         }
     }
-    Light light = world.light[room];
-    set_light(light);
+    const Bubble light_reply = room_lights.apply(room, world, now);
+    set_light(world.light[room]);
     render_room(*cur, world, room, static_cast<uint32_t>(clock.seconds % 100000) * 1000u + clock.ms);
     if (room == hall && hooks.wall_photo) {
         if (const auto *photo = hooks.wall_photo()) draw_wall_photo(*cur, photo);
@@ -533,6 +540,7 @@ void flat_tick(uint32_t now) {
         const char *message = hooks.fridge_note(heart);
         if (heart || (message && *message)) draw_fridge_note(*cur, heart);
     }
+    room_lights.draw(*cur, room);
     // A surprise box from the partner waits on the rug.
     if (room == hall && hooks.box_waiting) cur->blit(HS_GIFT_BOX, 96, 117 - ((now / 600) % 2 ? 1 : 0));
     if (spinning && slide_old) {
@@ -591,6 +599,11 @@ void flat_tick(uint32_t now) {
         show_bubble("Оба: «Я всё!»", 38, 79, now - bed_visit.started -
                     bed_visit.approach_ms - BedVisit::covered_ms - 2 * BedVisit::transition_ms);
     } else if (bed_phase != BedVisit::idle) {
+        show_bubble(nullptr, 0, 0, 0);
+    } else if (light_reply.who >= 0) {
+        const Hero &h = world.hero[light_reply.who];
+        show_bubble(light_reply.text, h.draw.x, actor_top(h.draw), light_reply.age);
+    } else if (bathroom_phase != BathroomVisit::idle) {
         show_bubble(nullptr, 0, 0, 0);
     } else if (local_line && static_cast<int32_t>(local_line_until - now) > 0) {
         const Hero &h = world.hero[local_line_who];
@@ -884,6 +897,91 @@ lv_obj_t *dim_panel(lv_obj_t *screen) {
     lv_obj_set_scrollable(p, false);
     lv_obj_set_hidden(p, true);
     return p;
+}
+
+int shower_remaining(int who, uint32_t now, bool clock_known, int64_t wall_time) {
+    constexpr uint32_t seconds = BathroomVisit::shower_cooldown_seconds;
+    uint32_t wait = 0;
+    if (shower_has_started[who]) {
+        const uint32_t elapsed = now - shower_started[who];
+        if (elapsed < seconds * 1000)
+            wait = seconds - elapsed / 1000;
+        else
+            shower_has_started[who] = false;
+    }
+    if (clock_known) {
+        const int64_t until = hooks.shower_until[who] - wall_time;
+        if (until > wait && until <= seconds) wait = static_cast<uint32_t>(until);
+    }
+    return static_cast<int>(wait);
+}
+
+int local_hero() {
+    return hooks.me && hooks.me() == 0 ? 0 : 1;
+}
+
+void start_bathroom(bool is_shower, bool together, uint32_t now) {
+    if (bathroom_visit.phase(now) != BathroomVisit::idle || bed_visit.phase(now) != BedVisit::idle) {
+        say_status("Сценка уже идёт", now);
+        return;
+    }
+    Clock clock;
+    const bool known = get_clock(clock);
+    const int who = local_hero();
+    if (is_shower) {
+        int wait = shower_remaining(who, now, known, clock.seconds);
+        if (together) {
+            const int other = shower_remaining(1 - who, now, known, clock.seconds);
+            if (other > wait) wait = other;
+        }
+        if (wait > 0) {
+            char line[80];
+            std::snprintf(line, sizeof(line), "Душ снова через %02d:%02d", wait / 60, wait % 60);
+            say_status(line, now);
+            return;
+        }
+    } else {
+        together = world.hero[1 - who].room != outside;
+    }
+    if (!bathroom_visit.start(world, config, clock, now, who, together,
+                              is_shower ? BathroomVisit::shower : BathroomVisit::brush)) {
+        say_status(together ? "Кто-то ещё не дома" : "Твой герой ещё не дома", now);
+        return;
+    }
+    close_ring();
+    if (!is_shower) return;
+    for (int i = 0; i < 2; ++i) {
+        if (i != who && !together) continue;
+        shower_has_started[i] = true;
+        shower_started[i] = now;
+        if (known) hooks.shower_until[i] = clock.seconds + BathroomVisit::shower_cooldown_seconds;
+    }
+    if (known && hooks.save_shower) hooks.save_shower(hooks.shower_until);
+}
+
+void build_shower_prompt(lv_obj_t *screen) {
+    shower_prompt = dim_panel(screen);
+    lv_obj_t *title = text(shower_prompt, &bibi_font_20, cream);
+    lv_label_set_text(title, "Кто пойдёт в душ?");
+    lv_obj_align(title, LV_ALIGN_CENTER, 0, -94);
+    auto answer = [](lv_event_t *event) {
+        lv_obj_set_hidden(shower_prompt, true);
+        const auto choice = reinterpret_cast<intptr_t>(lv_event_get_user_data(event));
+        if (choice) start_bathroom(true, choice == 2, lv_tick_get());
+        lv_event_stop_bubbling(event);
+    };
+    shower_solo_label = lv_obj_get_child(pill(shower_prompt, "", 0, -27, 245, answer, 1), 0);
+    shower_shared_label = lv_obj_get_child(pill(shower_prompt, "", 0, 34, 245, answer, 2), 0);
+    pill(shower_prompt, "Отмена", 0, 95, 190, answer, 0);
+}
+
+void open_shower_prompt() {
+    const int who = local_hero();
+    lv_label_set_text(shower_solo_label, who == 0 ? "Пойти одной" : "Пойти одному");
+    lv_label_set_text(shower_shared_label, who == 0 ? "Пригласить Игоря" : "Пригласить Софу");
+    close_ring();
+    lv_obj_set_hidden(shower_prompt, false);
+    lv_obj_move_foreground(shower_prompt);
 }
 
 void build_bed_prompt(lv_obj_t *screen) {
@@ -1198,6 +1296,7 @@ void home_view_init(lv_obj_t *screen, const HomeHooks &h) {
     build_ring(screen);
     build_invites(screen);
     build_bed_prompt(screen);
+    build_shower_prompt(screen);
     build_shop(screen);
     lv_display_add_event_cb(lv_display_get_default(), on_refr_ready, LV_EVENT_REFR_READY, nullptr);
     timer = lv_timer_create(tick, 33, nullptr);
@@ -1212,6 +1311,7 @@ void home_view_set_visible(bool v) {
         hide_overlay();
         close_ring();
         lv_obj_set_hidden(bed_prompt, true);
+        lv_obj_set_hidden(shower_prompt, true);
         bed_tap_pending = false;
         apartment_shake.playing = false;
         if (invite_ring) lv_obj_set_hidden(invite_ring, true);
@@ -1229,6 +1329,7 @@ bool home_view_visible() { return visible; }
 bool home_view_can_shake(uint32_t now) {
     return visible && mode == Mode::flat && !fading && !home_view_shop_open() &&
            !home_view_commands_open() && lv_obj_is_hidden(bed_prompt) &&
+           lv_obj_is_hidden(shower_prompt) && bathroom_visit.phase(now) == BathroomVisit::idle &&
            bed_visit.phase(now) == BedVisit::idle && apartment_shake.age(now) < 0;
 }
 
@@ -1317,7 +1418,30 @@ bool home_view_touch(lv_event_t *event) {
             }
         }
     }
+    if (ApartmentLights::hit(room, wx, wy)) {
+        room_lights.toggle(room, world, now);
+        last_tap = 0;
+        bed_tap_pending = false;
+        return true;
+    }
+    if (bathroom_fixture_hit(room, true, wx, wy) || bathroom_fixture_hit(room, false, wx, wy)) {
+        last_tap = 0;
+        bed_tap_pending = false;
+        if (bathroom_visit.phase(now) != BathroomVisit::idle || bed_visit.phase(now) != BedVisit::idle)
+            say_status("Сценка уже идёт", now);
+        else if (bathroom_fixture_hit(room, true, wx, wy))
+            open_shower_prompt();
+        else
+            start_bathroom(false, false, now);
+        return true;
+    }
     if (bed_hit(room, wx, wy)) {
+        if (bathroom_visit.phase(now) != BathroomVisit::idle) {
+            last_tap = 0;
+            bed_tap_pending = false;
+            say_status("Сценка уже идёт", now);
+            return true;
+        }
         last_tap = 0;
         if (bed_visit.phase(now) != BedVisit::idle) {
             bed_visit.tap(now);

@@ -39,64 +39,19 @@ extern "C" int64_t home_preview_start(int64_t local_now) {
     }
     return -1;
 }
-struct RoomSwitch {
-    int setting = 0;  // 0 follows the story, 1 on, -1 off
-    int64_t switched_at = 0;
-    int occupants = 0;
-};
-static RoomSwitch room_switches[room_count];
+static ApartmentLights room_lights;
 static Room displayed_room = hall;
 
-// Wall positions use the same pixel coordinates for artwork and pointer hits.
-struct SwitchPosition { int x, y; };
-constexpr SwitchPosition kitchen_switch{136, 48};
-constexpr SwitchPosition bath_switch{46, 47};
-
 extern "C" int wall_switch_hit(int x, int y) {
-    if (displayed_room == hall) {
-        // Match the existing floor lamp at x=115, from shade to base.
-        const bool shade = x >= 104 && x <= 126 && y >= 41 && y <= 56;
-        const bool stand = x >= 109 && x <= 121 && y >= 54 && y <= 95;
-        return shade || stand;
-    }
-    const SwitchPosition point = displayed_room == kitchen ? kitchen_switch : bath_switch;
-    return x >= point.x - 6 && x <= point.x + 6 &&
-           y >= point.y - 7 && y <= point.y + 7;
-}
-
-static void draw_wall_switch(Frame &target, Room room, bool off) {
-    if (room == hall) return;
-    const SwitchPosition point = room == kitchen ? kitchen_switch : bath_switch;
-    const int x = point.x, y = point.y;
-    target.rect(x - 3, y - 4, x + 3, y + 4, HC_INK);
-    target.rect(x - 2, y - 3, x + 2, y + 3, HC_METAL);
-    target.rect(x - 1, y - 2, x + 1, y + 2, HC_LAPTOP_D);
-    const int rocker_y = off ? y + 1 : y - 2;
-    target.rect(x - 1, rocker_y, x + 1, rocker_y + 1, HC_WHITE);
-    if (off) target.put(x + 2, y - 3, HC_GARLAND);
-}
-
-static bool can_react(const Hero &hero, Room room) {
-    return hero.visible && hero.room == room && hero.draw.pose != Pose::lie &&
-           hero.draw.pose != Pose::sit_doze;
+    return ApartmentLights::hit(displayed_room, x, y);
 }
 
 extern "C" int click_wall_switch(int x, int y, int64_t now_ms) {
-    if (!wall_switch_hit(x, y)) return 0;
-    RoomSwitch &lamp = room_switches[displayed_room];
-    // The first click switches the light off even in a scene with daylight.
-    lamp.setting = lamp.setting < 0 ? 1 : -1;
-    lamp.switched_at = now_ms;
-    lamp.occupants = 0;
-    if (lamp.setting < 0) {
-        for (int who = 0; who < 2; ++who)
-            if (can_react(world.hero[who], displayed_room)) lamp.occupants |= 1 << who;
-    }
-    return lamp.setting;
+    return wall_switch_hit(x, y) ? room_lights.toggle(displayed_room, world, static_cast<uint32_t>(now_ms)) : 0;
 }
 
 extern "C" int bathroom_sink_hit(int x, int y) {
-    return displayed_room == bath && x >= 16 && x <= 43 && y >= 55 && y <= 87;
+    return bathroom_fixture_hit(displayed_room, false, x, y);
 }
 
 extern "C" int64_t bathroom_preview_start(int64_t local_now) {
@@ -116,7 +71,7 @@ extern "C" int64_t bathroom_preview_start(int64_t local_now) {
 }
 
 extern "C" int bathroom_shower_hit(int x, int y) {
-    return displayed_room == bath && x >= 99 && x <= 143 && y >= 16 && y <= 92;
+    return bathroom_fixture_hit(displayed_room, true, x, y);
 }
 
 extern "C" int64_t shower_preview_start(int64_t local_now, int who) {
@@ -134,76 +89,21 @@ extern "C" int64_t shower_preview_start(int64_t local_now, int who) {
     return -1;
 }
 
-struct ShowerVisit {
-    int64_t start_ms = -1;
-    unsigned participants = 0;
-    Hero from[2], arrival[2], return_to[2];
-    uint32_t delay[2]{};
-    uint32_t arrive_ms = 0;
-    uint32_t return_ms = 0;
-};
-static ShowerVisit shower;
+static BathroomVisit shower;
 extern "C" void cancel_shower() { shower = {}; }
 
+static uint32_t preview_clock(const Clock &clock) {
+    return static_cast<uint32_t>(clock.seconds * 1000 + clock.ms);
+}
+
 extern "C" void start_shower(int who, int shared, int64_t seconds, int ms) {
-    if (who < 0 || who > 1) return;
     cancel_shower();
     action = {};
     Clock clock = clock_from_local(seconds);
     clock.ms = ms;
     World start;
     life_at(clock, config, start);
-    shower.start_ms = seconds * 1000 + ms;
-    shower.participants = shared ? 3u : 1u << who;
-    for (int i = 0; i < 2; ++i) {
-        if (!(shower.participants & (1u << i))) continue;
-        shower.from[i] = start.hero[i];
-        Hero &arrival = shower.arrival[i];
-        arrival.room = bath;
-        arrival.draw.who = static_cast<Who>(i);
-        arrival.draw.face = Face::front;
-        arrival.draw.x = shared ? (i == 0 ? 111 : 131) : 120;
-        arrival.draw.y = 92;
-        arrival.draw.pyjamas = start.hero[i].draw.pyjamas;
-        shower.delay[i] = shared && i != who ? 550 : 0;
-        Hero scratch;
-        const uint32_t duration = sample_walk(shower.from[i], arrival, 0, scratch) + shower.delay[i];
-        if (duration > shower.arrive_ms) shower.arrive_ms = duration;
-    }
-    World after;
-    Clock finish = clock_from_local((shower.start_ms + shower.arrive_ms + 45000) / 1000);
-    life_at(finish, config, after);
-    for (int i = 0; i < 2; ++i) {
-        if (!(shower.participants & (1u << i))) continue;
-        shower.return_to[i] = after.hero[i];
-        Hero scratch;
-        const uint32_t duration = sample_walk(shower.arrival[i], shower.return_to[i], 0, scratch);
-        if (duration > shower.return_ms) shower.return_ms = duration;
-    }
-}
-
-static int play_shower_visit(const Clock &clock) {
-    if (shower.start_ms < 0) return 0;
-    const int64_t elapsed = clock.seconds * 1000 + clock.ms - shower.start_ms;
-    const uint32_t dry_at = shower.arrive_ms + 45000;
-    if (elapsed < 0 || elapsed >= dry_at + shower.return_ms) return 0;
-    const int phase = elapsed < shower.arrive_ms ? 1 : elapsed < dry_at ? 2 : 3;
-    world.props.curtain_closed = phase == 2;
-    if (phase == 2) world.light[bath].lamp = 1000;
-    for (int i = 0; i < 2; ++i) {
-        if (!(shower.participants & (1u << i))) continue;
-        Hero &hero = world.hero[i];
-        if (phase == 1) {
-            if (elapsed < shower.delay[i]) hero = shower.from[i];
-            else sample_walk(shower.from[i], shower.arrival[i], elapsed - shower.delay[i], hero);
-        } else if (phase == 2) {
-            hero = shower.arrival[i];
-            hero.visible = false;
-        } else {
-            sample_walk(shower.arrival[i], shower.return_to[i], elapsed - dry_at, hero);
-        }
-    }
-    return phase;
+    shower.start(start, config, clock, preview_clock(clock), who, shared != 0, BathroomVisit::shower);
 }
 
 static uint8_t apartment_photo[frame_photo_w * frame_photo_h];
@@ -245,8 +145,8 @@ extern "C" int render_bibi(int64_t seconds, int ms, int room, unsigned char *rgb
     Clock clock = clock_from_local(seconds);
     clock.ms = ms;
     life_at(clock, config, world, action.command >= 0 ? &action : nullptr);
-    const int shower_phase = test_pose < 0 ? play_shower_visit(clock) : 0;
-    const bool shared_shower = shower_phase && shower.participants == 3;
+    const int shower_phase = test_pose < 0 ? shower.render(world, preview_clock(clock)) : 0;
+    const bool shared_shower = shower_phase && shower.together();
     if (apartment_has_photo && test_pose < 0 && !shower_phase && (action.command < 0 || clock.seconds - action.start > 900))
         evening_wall_photo(world, clock);
     if (test_pose >= 0) {
@@ -280,40 +180,13 @@ extern "C" int render_bibi(int64_t seconds, int ms, int room, unsigned char *rgb
     if (shake_age >= 0) react_to_shake(world, shake_age);
     Room r = static_cast<Room>(selected < 0 || selected >= room_count ? 1 : selected);
     displayed_room = r;
-    const RoomSwitch &lamp = room_switches[r];
-    Light lighting = world.light[r];
-    int speaker = -1;
-    int line = 0;
-    if (lamp.setting > 0) {
-        lighting.lamp = 1000;
-    } else if (lamp.setting < 0) {
-        lighting.lamp = 0;
-        lighting.garland = 0;
-        lighting.master = 380 + lighting.day * 190 / 1000;
-        constexpr int line_ms = 2700;
-        const int64_t elapsed = now_ms - lamp.switched_at;
-        if (lamp.occupants && elapsed >= 0 && elapsed < 2 * line_ms) {
-            line = elapsed < line_ms ? 1 : 2;
-            const int first = (lamp.occupants & 1) ? 0 : 1;
-            const int who = line == 2 && lamp.occupants == 3 ? 1 - first : first;
-            Hero &hero = world.hero[who];
-            if (can_react(hero, r)) {
-                speaker = who;
-                hero.emote = line == 1 ? Emote::question : Emote::bang;
-                hero.emote_age = static_cast<uint32_t>(elapsed % line_ms);
-                if (hero.draw.face == Face::front) {
-                    hero.draw.eyes = line == 1 ? Eyes::wide : Eyes::sad;
-                    hero.draw.mouth = Mouth::open;
-                }
-            }
-        }
-    }
+    const Bubble light_reply = room_lights.apply(r, world, static_cast<uint32_t>(now_ms));
     uint16_t lut[256];
-    relight(lighting, lut);
+    relight(world.light[r], lut);
     render_room(frame, world, r, static_cast<uint32_t>(seconds % 100000) * 1000u + ms);
     if (r == hall && apartment_has_photo) draw_wall_photo(frame, apartment_photo);
     if (r == kitchen && apartment_note) draw_fridge_note(frame, apartment_note == 2);
-    draw_wall_switch(frame, r, lamp.setting < 0);
+    room_lights.draw(frame, r);
     if (spinning) spin_room(frame, rotated_frame, shake_age);
     const Frame &output = spinning ? rotated_frame : frame;
     for (int i = 0; i < W * H; ++i) {
@@ -324,6 +197,6 @@ extern "C" int render_bibi(int64_t seconds, int ms, int room, unsigned char *rgb
     }
     std::snprintf(info, cap, "frame=%zu world=%zu story=%d sofa_room=%d igor_room=%d room=%d light=%d speaker=%d line=%d shared_shower=%d shower_phase=%d bed_phase=%d bed_taps=%u spin=%d shake_speaker=%d",
                   sizeof(frame), sizeof(world), world.story, world.hero[0].room, world.hero[1].room,
-                  r, lamp.setting, speaker, line, shared_shower, shower_phase, bed_phase, static_cast<unsigned>(world.props.bed_taps), spinning, shake_speaker);
+                  r, room_lights.setting(r), light_reply.who, light_reply.who < 0 ? 0 : world.hero[light_reply.who].emote == Emote::question ? 1 : 2, shared_shower, shower_phase, bed_phase, static_cast<unsigned>(world.props.bed_taps), spinning, shake_speaker);
     return W;
 }

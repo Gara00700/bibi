@@ -2263,6 +2263,96 @@ uint32_t sample_walk(const Hero &from, const Hero &to, uint32_t elapsed, Hero &o
     return total;
 }
 
+bool BathroomVisit::start(const World &world, const Config &config, const Clock &clock, uint32_t now,
+                          int who, bool together, Activity use) {
+    if (phase(now) != idle || who < 0 || who >= 2 || world.hero[who].room == outside ||
+        (together && world.hero[1 - who].room == outside))
+        return false;
+    *this = {};
+    started = now;
+    activity = use;
+    participants = together ? 3u : 1u << who;
+    for (int i = 0; i < 2; ++i) {
+        if (!(participants & (1u << i))) continue;
+        origin[i] = world.hero[i];
+        Hero &arrival = at_fixture[i];
+        arrival.room = bath;
+        auto &draw = arrival.draw;
+        draw.who = static_cast<Who>(i);
+        draw.pyjamas = origin[i].draw.pyjamas;
+        if (activity == shower) {
+            draw.x = together ? (i == 0 ? 111 : 131) : 120;
+            draw.y = 92;
+        } else {
+            const auto &sink = info(i ? Spot::b_brush_r : Spot::b_brush_l);
+            draw.x = sink.x;
+            draw.y = sink.y;
+            draw.face = sink.face;
+        }
+        delay[i] = together && i != who ? 550 : 0;
+        Hero scratch;
+        const uint32_t duration = sample_walk(origin[i], arrival, 0, scratch) + delay[i];
+        if (duration > arrive_ms) arrive_ms = duration;
+    }
+    World after;
+    const Clock finish = clock_from_local(clock.seconds + (clock.ms + arrive_ms + use_ms()) / 1000);
+    life_at(finish, config, after);
+    for (int i = 0; i < 2; ++i) {
+        if (!(participants & (1u << i))) continue;
+        destination[i] = after.hero[i];
+        Hero scratch;
+        const uint32_t duration = sample_walk(at_fixture[i], destination[i], 0, scratch);
+        if (duration > leave_ms) leave_ms = duration;
+    }
+    return true;
+}
+
+BathroomVisit::Phase BathroomVisit::phase(uint32_t now) const {
+    if (!participants) return idle;
+    const uint32_t elapsed = now - started;
+    const uint32_t finish = arrive_ms + use_ms();
+    return elapsed < arrive_ms ? approach : elapsed < finish ? using_fixture
+         : elapsed < finish + leave_ms ? leave : idle;
+}
+
+BathroomVisit::Phase BathroomVisit::render(World &world, uint32_t now) {
+    const Phase current = phase(now);
+    if (current == idle) {
+        participants = 0;
+        return idle;
+    }
+    const uint32_t elapsed = now - started;
+    world.focus = bath;
+    world.bubble = {};
+    if (activity == shower) world.props.curtain_closed = current == using_fixture;
+    if (current == using_fixture) world.light[bath].lamp = 1000;
+    for (int i = 0; i < 2; ++i) {
+        if (!(participants & (1u << i))) continue;
+        Hero &hero = world.hero[i];
+        if (current == approach) {
+            if (elapsed < delay[i]) hero = origin[i];
+            else sample_walk(origin[i], at_fixture[i], elapsed - delay[i], hero);
+        } else if (current == using_fixture) {
+            hero = at_fixture[i];
+            if (activity == shower) {
+                hero.visible = false;
+                hero.doing = "в душе";
+            } else {
+                hero.draw.pose = Pose::brush;
+                hero.draw.item = Item::brush;
+                hero.draw.frame = static_cast<int>((elapsed - arrive_ms) / 140);
+                hero.emote = Emote::spark;
+                hero.emote_age = (elapsed - arrive_ms) % 1400;
+                hero.doing = "чистит зубы";
+            }
+        } else {
+            sample_walk(at_fixture[i], destination[i], elapsed - arrive_ms - use_ms(), hero);
+        }
+        hero.busy = true;
+    }
+    return current;
+}
+
 bool BedVisit::start(const World &world, uint32_t now) {
     if (phase(now) != idle || world.hero[0].room == outside || world.hero[1].room == outside)
         return false;

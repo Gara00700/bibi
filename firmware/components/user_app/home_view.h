@@ -33,6 +33,8 @@ struct HomeHooks {
     void (*box_open)() = nullptr;
     void (*box_saved)(bool waiting) = nullptr;   // remember an unopened box across restarts
     bool box_waiting = false;
+    int64_t shower_until[2] = {};
+    void (*save_shower)(const int64_t *until) = nullptr;
     // The shop (home_shop.h): false when a request already waits. The answer comes back
     // through home_view_shop_reply and home_view_shop_state.
     bool (*shop_buy)(int item) = nullptr;

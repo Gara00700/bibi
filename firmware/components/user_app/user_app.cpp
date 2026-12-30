@@ -1597,6 +1597,10 @@ void user_ui_init(void) {
         if (!sent) say("Подожди секунду");
         return sent;
     };
+    load_blob("shower", hooks.shower_until, sizeof(hooks.shower_until));
+    hooks.save_shower = [](const int64_t *until) {
+        save_blob("shower", until, 2 * sizeof(*until));
+    };
     home_view_init(screen, hooks);
     bmi160_motion_init(i2c_dev.Get_I2cBusHandle());
     // What the flat wore last time, until the server tells.
