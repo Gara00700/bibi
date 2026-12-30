@@ -515,7 +515,7 @@ void flat_tick(uint32_t now) {
     const auto bed_phase = bed_visit.render(world, now);
     const int shake_age = apartment_shake.age(now);
     const bool spinning = shake_age >= 0 && shake_age < static_cast<int>(ShakeScene::spin_ms);
-    if (shake_age >= 0) react_to_shake(world, shake_age);
+    const Bubble shake_reply = shake_age >= 0 ? react_to_shake(world, room, shake_age) : Bubble{};
 
     static char noticed_note[97];
     static bool noticed_heart;
@@ -543,17 +543,19 @@ void flat_tick(uint32_t now) {
     room_lights.draw(*cur, room);
     // A surprise box from the partner waits on the rug.
     if (room == hall && hooks.box_waiting) cur->blit(HS_GIFT_BOX, 96, 117 - ((now / 600) % 2 ? 1 : 0));
-    if (spinning && slide_old) {
-        spin_room(*cur, *slide_old, shake_age);
-        Frame *unrotated = cur;
-        cur = slide_old;
-        slide_old = unrotated;
-    }
+    if (spinning) spin_room(*cur, *prev, shake_age);
     const uint32_t spent = micros() - t0;
     perf.render_us_sum += spent;
     ++perf.renders;
     if (spent > perf.render_us_max) perf.render_us_max = spent;
-    if (fading && slide_old) {
+    if (spinning) {
+        constexpr Rect all = {0, 0, W - 1, H - 1};
+        enlarge(*prev, lut, all, pixels, side);
+        lv_obj_invalidate(canvas);
+        fading = false;
+        full_redraw = true;
+        perf.frame_pending = true;
+    } else if (fading && slide_old) {
         const uint32_t elapsed = now - fade_started;
         if (elapsed < slide_ms) {
             // Fixed-point smoothstep, with zero velocity at both ends.
@@ -586,15 +588,11 @@ void flat_tick(uint32_t now) {
     }
 
     // The line someone says, if they are in this room.
-    if (spinning) {
-        show_bubble(nullptr, 0, 0, 0);
+    if (shake_reply.who >= 0) {
+        const Hero &hero = world.hero[shake_reply.who];
+        show_bubble(shake_reply.text, hero.draw.x, actor_top(hero.draw), shake_reply.age);
     } else if (shake_age >= 0) {
-        const auto talk_age = static_cast<uint32_t>(shake_age) - ShakeScene::spin_ms;
-        const int who = talk_age < ShakeScene::line_ms ? 0 : 1;
-        const Hero &h = world.hero[who];
-        const bool present = h.visible && h.room == room;
-        show_bubble(shake_line(who), present ? h.draw.x : W / 2,
-                    present ? actor_top(h.draw) : 85, talk_age % ShakeScene::line_ms);
+        show_bubble(nullptr, 0, 0, 0);
     } else if (bed_phase == BedVisit::reply && room == hall) {
         show_bubble("Оба: «Я всё!»", 38, 79, now - bed_visit.started -
                     bed_visit.approach_ms - BedVisit::covered_ms - 2 * BedVisit::transition_ms);

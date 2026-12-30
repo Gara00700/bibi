@@ -382,6 +382,28 @@ static void test_shake() {
     }
     CHECK(launches == 2, "after a pause the next shake turns again");
 
+    ShakeDetector stopped;
+    for (uint32_t t = 0; t <= 2500; t += 20) {
+        const auto x = t < 1800 ? signal(t, 240, 22500) : 0;
+        CHECK(!stopped.sample(t, x, 0, 16384), "a short burst plus quiet must not trigger");
+    }
+
+    World room;
+    room.hero[0].room = kitchen;
+    room.hero[1].room = hall;
+    const uint32_t reply = ShakeScene::spin_ms;
+    CHECK(react_to_shake(room, hall, reply).who == 1, "only Igor is in the hall");
+    CHECK(react_to_shake(room, hall, reply + ShakeScene::line_ms).who == -1,
+          "no second line when the other hero is in a different room");
+    CHECK(react_to_shake(room, kitchen, reply).who == 0, "only Sofa is in the kitchen");
+    CHECK(react_to_shake(room, bath, reply).who == -1, "no dialogue in an empty room");
+    room.hero[0].room = hall;
+    CHECK(react_to_shake(room, hall, reply).who == 0 &&
+          react_to_shake(room, hall, reply + ShakeScene::line_ms).who == 1,
+          "the heroes take turns when both are in the room");
+    room.hero[1].visible = false;
+    CHECK(react_to_shake(room, hall, reply + ShakeScene::line_ms).who == -1, "a hidden hero does not speak");
+
     Frame original, rotated;
     original.clear(HC_CREAM);
     original.put(25, 41, HC_PINK);

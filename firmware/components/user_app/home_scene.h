@@ -12,7 +12,7 @@ const char *room_title(Room room);
 // t: milliseconds, for blinking, breathing and emote motion.
 constexpr int frame_photo_w = 12, frame_photo_h = 14;
 void spin_room(const Frame &source, Frame &destination, uint32_t elapsed);
-void react_to_shake(World &world, uint32_t elapsed);
+Bubble react_to_shake(World &world, Room room, uint32_t elapsed);
 const char *shake_line(int who);
 class ApartmentLights {
 public:

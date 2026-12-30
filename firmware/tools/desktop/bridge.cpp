@@ -174,10 +174,8 @@ extern "C" int render_bibi(int64_t seconds, int ms, int room, unsigned char *rgb
     }
     const int shake_age = shake_scene.age(static_cast<uint32_t>(now_ms));
     const bool spinning = shake_age >= 0 && shake_age < static_cast<int>(ShakeScene::spin_ms);
-    const int shake_speaker = shake_age < static_cast<int>(ShakeScene::spin_ms) ? -1 :
-                              shake_age < static_cast<int>(ShakeScene::spin_ms + ShakeScene::line_ms) ? 0 : 1;
-    if (shake_age >= 0) react_to_shake(world, shake_age);
     Room r = static_cast<Room>(selected < 0 || selected >= room_count ? 1 : selected);
+    const Bubble shake_reply = shake_age >= 0 ? react_to_shake(world, r, shake_age) : Bubble{};
     displayed_room = r;
     const Bubble light_reply = room_lights.apply(r, world, static_cast<uint32_t>(now_ms));
     uint16_t lut[256];
@@ -196,6 +194,6 @@ extern "C" int render_bibi(int64_t seconds, int ms, int room, unsigned char *rgb
     }
     std::snprintf(info, cap, "frame=%zu world=%zu story=%d sofa_room=%d igor_room=%d room=%d light=%d speaker=%d line=%d shared_shower=%d shower_phase=%d bed_phase=%d bed_taps=%u spin=%d shake_speaker=%d",
                   sizeof(frame), sizeof(world), world.story, world.hero[0].room, world.hero[1].room,
-                  r, room_lights.setting(r), light_reply.who, light_reply.who < 0 ? 0 : world.hero[light_reply.who].emote == Emote::question ? 1 : 2, shared_shower, shower_phase, bed_phase, static_cast<unsigned>(world.props.bed_taps), spinning, shake_speaker);
+                  r, room_lights.setting(r), light_reply.who, light_reply.who < 0 ? 0 : world.hero[light_reply.who].emote == Emote::question ? 1 : 2, shared_shower, shower_phase, bed_phase, static_cast<unsigned>(world.props.bed_taps), spinning, shake_reply.who);
     return W;
 }

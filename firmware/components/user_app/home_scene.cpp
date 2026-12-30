@@ -165,8 +165,8 @@ bool ShakeDetector::sample(uint32_t now, int16_t x, int16_t y, int16_t z) {
     constexpr uint32_t shortest_half_swing = 45;
     constexpr uint32_t direction_timeout = 320;
     constexpr uint32_t quiet_timeout = 320, reversal_timeout = 550;
-    constexpr uint32_t required_ms = 2000;
-    constexpr unsigned required_reversals = 7, required_strong_turns = 4;
+    constexpr uint32_t required_ms = 2000, final_sample_grace = 100;
+    constexpr unsigned required_reversals = 6, required_strong_turns = 3;
     const int32_t samples[] = {x, y, z};
     if (!initialized || now - last_sample > 120) {
         for (int i = 0; i < 3; ++i) gravity[i] = samples[i];
@@ -198,7 +198,14 @@ bool ShakeDetector::sample(uint32_t now, int16_t x, int16_t y, int16_t z) {
         previous_energy = 0;
         reversals = strong_turns = 0;
     }
-    if (motion_energy < moving * moving) return false;
+    const auto should_fire = [&] {
+        if (fired || now - first_motion < required_ms || now - last_motion > final_sample_grace ||
+            reversals < required_reversals || strong_turns < required_strong_turns) return false;
+        fired = true;
+        return true;
+    };
+    // The hand can stop on a low-amplitude sample just as the two seconds end.
+    if (motion_energy < moving * moving) return should_fire();
     last_motion = now;
     const uint32_t interval = now - last_turn;
     const bool opposite = previous_energy && dot < 0 &&
@@ -220,10 +227,7 @@ bool ShakeDetector::sample(uint32_t now, int16_t x, int16_t y, int16_t z) {
         for (int i = 0; i < 3; ++i) previous[i] = motion[i];
         previous_energy = motion_energy;
     }
-    if (fired || now - first_motion < required_ms || reversals < required_reversals ||
-        strong_turns < required_strong_turns) return false;
-    fired = true;
-    return true;
+    return should_fire();
 }
 
 void spin_room(const Frame &source, Frame &destination, uint32_t elapsed) {
@@ -246,19 +250,29 @@ void spin_room(const Frame &source, Frame &destination, uint32_t elapsed) {
     }
 }
 
-void react_to_shake(World &world, uint32_t elapsed) {
+Bubble react_to_shake(World &world, Room room, uint32_t elapsed) {
     world.bubble = {};
-    for (Hero &hero : world.hero) {
-        if (!hero.visible || hero.room == outside || hero.draw.pose == Pose::lie) continue;
+    unsigned present = 0;
+    for (int who = 0; who < 2; ++who) {
+        Hero &hero = world.hero[who];
+        if (!hero.visible || hero.room != room || hero.draw.pose == Pose::lie ||
+            hero.draw.pose == Pose::sit_doze) continue;
+        present |= 1u << who;
         hero.draw.eyes = Eyes::sad;
         hero.draw.mouth = Mouth::open;
         hero.emote = Emote::bang;
         hero.emote_age = elapsed % ShakeScene::line_ms;
     }
+    if (!present || elapsed < ShakeScene::spin_ms || elapsed >= ShakeScene::total_ms) return {};
+    const uint32_t talk = elapsed - ShakeScene::spin_ms;
+    const bool second = talk >= ShakeScene::line_ms;
+    if (second && present != 3) return {};
+    const int who = second || present == 2 ? 1 : 0;
+    return {who, shake_line(who), talk % ShakeScene::line_ms, ShakeScene::line_ms};
 }
 
 const char *shake_line(int who) {
-    return who == 0 ? "Игорь, держи диван!" : "Я за люстру держусь!";
+    return who == 0 ? "Эй, у меня голова кружится!" : "Ой, держусь за люстру!";
 }
 
 namespace {

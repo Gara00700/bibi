@@ -157,6 +157,16 @@ int main(int argc, char **argv) {
         {"flat-work-tea", [] { flat_scene("flat-work-tea", local_at(2026, 12, 29, 14, 56) + 50, 300, 2, "14:57"); }},
         {"flat-bath", [] { flat_scene("flat-bath", local_at(2026, 12, 30, 8, 8) + 40, 300, 2, "08:09"); }},
         {"flat-evening", [] { flat_scene("flat-evening", local_at(2026, 12, 28, 20, 10), 50, 2, "20:10"); }},
+        {"flat-shake", [] {
+            flat_base = local_at(2026, 12, 28, 20, 10);
+            flat_ms0 = sim_ms;
+            home_view_set_visible(true);
+            home_view_wake();
+            run("flat-shake", 95, [](int frame) {
+                if (frame == 5) home_view_shake(sim_ms);
+            });
+            home_view_set_visible(false);
+        }},
         {"flat-night", [] { flat_scene("flat-night", local_at(2026, 12, 28, 2, 30), 50, 2, "02:30"); }},
         {"prologue", [] {
             flat_base = local_at(2026, 12, 31, 19, 0);
