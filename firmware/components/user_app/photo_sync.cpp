@@ -1064,7 +1064,7 @@ static void sync_task(void *) {
             // Closing each TLS connection costs radio and CPU time. Keep the
             // normal cadence when awake, and fetch promptly after a long sleep.
             const bool resting = bibi_ui_resting();
-            const TickType_t interval = pdMS_TO_TICKS(resting ? 15000 : 2500);
+            const TickType_t interval = pdMS_TO_TICKS(resting ? 60000 : 2500);
             const bool woke_up = was_resting && !resting;
             was_resting = resting;
             if (now - last_poll >= interval || (woke_up && now - last_poll >= pdMS_TO_TICKS(1000))) {
@@ -1141,10 +1141,12 @@ static void sync_task(void *) {
                 } else if (may_show && summary.next) {
                     version = summary.next;
                     purpose = Download::incoming;
-                } else if (wall_photo_version && (wall_open_requested || wall_thumb_version != wall_photo_version)) {
+                } else if (!resting && wall_photo_version &&
+                           (wall_open_requested || wall_thumb_version != wall_photo_version)) {
                     version = wall_photo_version;
                     purpose = Download::wall;
-                } else if (album_count && (!latest_photo || album[album_count - 1] != latest_photo->version)) {
+                } else if (!resting && album_count &&
+                           (!latest_photo || album[album_count - 1] != latest_photo->version)) {
                     const uint64_t newest = album[album_count - 1];
                     if (newest != summary.next && (!pending_event || newest != summary.photo)) version = newest;
                 }

@@ -179,7 +179,12 @@ bool Lcd_SetBacklight(uint8_t brightness) {
     if (brightness && panel_off) {
         if (esp_lcd_panel_disp_on_off(panel_handle, true) != ESP_OK) return false;
         panel_off = false;
+        auto *display = lv_display_get_default();
+        auto *refresh = lv_display_get_refr_timer(display);
+        lv_display_enable_invalidation(display, true);
         lv_obj_invalidate(lv_screen_active());
+        lv_timer_resume(refresh);
+        lv_timer_ready(refresh);
         ESP_LOGI("BIBI_POWER", "AMOLED on");
     }
     if (esp_lcd_panel_io_tx_param(io_handle, brightness_command, &brightness, 1) != ESP_OK)
@@ -187,6 +192,9 @@ bool Lcd_SetBacklight(uint8_t brightness) {
     if (!brightness && !panel_off) {
         if (esp_lcd_panel_disp_on_off(panel_handle, false) != ESP_OK) return false;
         panel_off = true;
+        auto *display = lv_display_get_default();
+        lv_display_enable_invalidation(display, false);
+        lv_timer_pause(lv_display_get_refr_timer(display));
         ESP_LOGI("BIBI_POWER", "AMOLED off");
     }
     return true;
@@ -225,6 +233,13 @@ void Lvgl_PortInit(void) {
     lv_display_set_buffers(disp, buffer1, buffer2, BUFF_SIZE, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_user_data(disp, panel_handle);
     lv_display_add_event_cb(disp,lvgl_rounder_cb,LV_EVENT_INVALIDATE_AREA,NULL);
+    lv_display_add_event_cb(disp, [](lv_event_t *event) {
+        // LVGL also requests refresh when objects move. Its default handler
+        // resumes the timer, so keep it paused until the panel powers on.
+        if (!panel_off) return;
+        auto *display = static_cast<lv_display_t *>(lv_event_get_target(event));
+        lv_timer_pause(lv_display_get_refr_timer(display));
+    }, LV_EVENT_REFR_REQUEST, nullptr);
     
     lv_indev_t *touch_indev = NULL;
     touch_indev = lv_indev_create();
