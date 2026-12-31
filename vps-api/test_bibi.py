@@ -504,6 +504,28 @@ class PetTests(CoupleTests):
         for bad in ("wear/abc", "wear/off/x", "box/meet", "buy/0/off"):
             self.assertEqual(self.call("POST", f"/api/devices/{CODE_A}/pet/{bad}", device=KEY_A)[0], 400, bad)
 
+    def test_mobile_shop_updates_both_keychains_and_keeps_legacy_album(self):
+        path = "/app-api/couple/home-shop"
+        self.assertEqual(self.call("GET", path)[0], 403)
+        start = self.json("GET", path, cookie=self.me)
+        self.assertEqual(start["coins"], 30)
+        self.assertEqual(start["items"][26]["slot"], 3)
+        self.assertEqual(self.call("POST", path, {"action": "buy", "item": 26, "op": "x"}, self.me)[0], 400)
+        buy = {"action": "buy", "item": 26, "op": "1" * 32}
+        self.assertEqual(self.json("POST", path, buy, self.me)["reply"], "BOUGHT")
+        self.assertEqual(self.json("POST", path, buy, self.me)["coins"], 10)
+        self.assertEqual(self.json("GET", path, cookie=self.her)["owned"], [26])
+        for code, key in ((CODE_A, KEY_A), (CODE_B, KEY_B)):
+            lines = self.album_lines(code, key, 7)
+            self.assertTrue(lines[0].startswith("APT "))
+            self.assertEqual(lines[1], "DECOR -1 -1 -1 26 -1 -1 -1 -1")
+            self.assertEqual(lines[:1] + lines[2:], self.album_lines(code, key, 6))
+        self.assertEqual(self.json("POST", path, {"action": "wear", "item": 27}, self.her)["reply"], "NOT_OWNED")
+        self.json("POST", path, {"action": "remove", "item": 27}, self.her)
+        self.assertEqual(self.json("GET", path, cookie=self.me)["worn"][3], 26)
+        self.assertEqual(self.json("POST", path, {"action": "remove", "item": 26}, self.her)["worn"][3], -1)
+        self.assertEqual(self.json("POST", path, {"action": "wear", "item": 26}, self.me)["worn"][3], 26)
+
     def test_moods_travel_to_the_partner(self):
         self.assertEqual(self.pet(CODE_A, KEY_A, "mood/3"), "OK\n")
         self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["mood", "3"])

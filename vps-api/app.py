@@ -266,6 +266,10 @@ class Handler(BaseHTTPRequestHandler):
             with ACCOUNTS.connect() as db:
                 note = self.fridge_note(db, info["id"], user["id"])
             self.json_response(200, {"note": dict(note) if note is not None else None})
+        elif path == "home-shop":
+            with ACCOUNTS.connect() as db:
+                state = home_shop.snapshot(db, info["id"])
+            self.json_response(200, {**state, "items": home_shop.catalogue()})
         elif path == "partner":
             self.json_response(200, {"name": info["partner_name"]})
         elif path == "moments":
@@ -373,7 +377,7 @@ class Handler(BaseHTTPRequestHandler):
         DEVICE_SEEN[code] = (time.monotonic(),
                              int(build) if build.isascii() and build.isdecimal() and len(build) <= 9 else None)
         query = urlparse(self.path).query
-        display = int(query[8:]) if re.fullmatch(r"display=[1-6]", query) else 0
+        display = int(query[8:]) if re.fullmatch(r"display=[1-7]", query) else 0
         album = couple_album(couple_id)
         available = {str(version) for version in album}
         present = {str(version) for version in album_versions()}
@@ -398,6 +402,9 @@ class Handler(BaseHTTPRequestHandler):
         if display >= 6:
             with ACCOUNTS.connect() as db:
                 note = self.fridge_note(db, couple_id, holder)
+                if display == 7:
+                    decor = " ".join(map(str, home_shop.worn_items(db, couple_id)))
+                    lines.insert(0, f"DECOR {decor}\n")
             frame = str(album[-1]) if album else "0"
             message = note["message"].encode().hex() if note is not None else ""
             heart = note["heart"] if note is not None else 0
@@ -622,7 +629,9 @@ class Handler(BaseHTTPRequestHandler):
             self.error(400, "invalid_fields")
             return
         with ALBUM_LOCK:
-            if path == "fridge-note":
+            if path == "home-shop":
+                self.web_home_shop(info["id"], data)
+            elif path == "fridge-note":
                 message = data.get("message", "")
                 heart = data.get("heart", False)
                 if (not isinstance(message, str) or type(heart) is not bool
@@ -701,6 +710,28 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response(200, {"ok": True, **self.session_data(user)})
             else:
                 self.error(404, "not_found")
+
+    def web_home_shop(self, couple_id, data):
+        if not ACCOUNTS.devices_of(couple_id):
+            self.error(403, "pairing_required")
+            return
+        item = data.get("item")
+        action = data.get("action")
+        op = data.get("op")
+        if (type(item) is not int or not 0 <= item < len(home_shop.ITEMS) or
+            action not in ("buy", "wear", "remove") or
+            (action == "buy" and (not isinstance(op, str) or not re.fullmatch(r"[a-f0-9]{32}", op)))):
+            self.error(400, "invalid_item")
+            return
+        with ACCOUNTS.connect() as db:
+            if action == "buy":
+                reply = home_shop.buy(db, couple_id, item, "web:" + op)
+            elif action == "wear":
+                reply = home_shop.wear(db, couple_id, item)
+            else:
+                reply = home_shop.wear(db, couple_id, item, home_shop.ITEMS[item][0], expected=item)
+            state = home_shop.snapshot(db, couple_id)
+        self.json_response(200, {**state, "reply": reply.split()[0]})
 
     def together(self, user, info, data):
         couple_id = info["id"]

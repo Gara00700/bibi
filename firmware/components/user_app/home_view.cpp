@@ -502,6 +502,7 @@ void apply_overrides(uint32_t now) {
 }
 
 void say_status(const char *text, uint32_t now);
+void draw_shop_fitting(Frame &frame, uint32_t now);
 
 void flat_tick(uint32_t now) {
     Clock clock;
@@ -543,6 +544,7 @@ void flat_tick(uint32_t now) {
     room_lights.draw(*cur, room);
     // A surprise box from the partner waits on the rug.
     if (room == hall && hooks.box_waiting) cur->blit(HS_GIFT_BOX, 96, 117 - ((now / 600) % 2 ? 1 : 0));
+    draw_shop_fitting(*cur, now);
     if (spinning) spin_room(*cur, *prev, shake_age);
     const uint32_t spent = micros() - t0;
     perf.render_us_sum += spent;
@@ -1084,8 +1086,25 @@ int shop_coins = -1;              // unknown until the server answers
 uint32_t shop_owned;              // bit per item
 int8_t shop_worn[shop_slots] = {-1, -1, -1, -1, -1, -1, -1, -1};
 int shop_index;
+bool shop_clothing;
+lv_obj_t *shop_tabs[2];
 bool shop_busy;                   // a request is on its way
 lv_obj_t *shop, *shop_name, *shop_price, *shop_count, *shop_button, *shop_button_label;
+
+void draw_shop_fitting(Frame &frame, uint32_t now) {
+    if (!shop_clothing || !home_view_shop_open()) return;
+    frame.rect(56, 49, 98, 84, HC_INK);
+    frame.rect(57, 50, 97, 83, HC_CREAM);
+    ActorDraw actor;
+    actor.who = shop_item(shop_index).slot == 3 ? Who::sofa : Who::igor;
+    actor.x = 77;
+    actor.y = 82;
+    actor.face = Face::front;
+    actor.pose = Pose::stand;
+    actor.eyes = Eyes::open;
+    actor.mouth = Mouth::smile;
+    draw_actor(frame, actor, now);
+}
 
 const char *coin_word(int n) {
     const int d = n % 10, h = n % 100;
@@ -1106,22 +1125,46 @@ void shop_show() {
     lv_label_set_text(shop_name, item.name);
     const bool owned = shop_owned >> shop_index & 1;
     const bool worn = shop_worn[item.slot] == shop_index;
-    if (worn) std::snprintf(price, sizeof(price), "Уже у нас дома");
-    else if (owned) std::snprintf(price, sizeof(price), "Наше, лежит в шкафу");
+    if (worn) std::snprintf(price, sizeof(price), "%s", shop_clothing ? "На персонаже" : "Уже в комнате");
+    else if (owned) std::snprintf(price, sizeof(price), "Уже куплено");
     else std::snprintf(price, sizeof(price), "%d %s", item.price, coin_word(item.price));
     lv_label_set_text(shop_price, price);
-    if (shop_coins < 0) std::snprintf(count, sizeof(count), "%d/%d — считаем монеты…", shop_index + 1, shop_items);
-    else std::snprintf(count, sizeof(count), "%d/%d — у нас %d %s", shop_index + 1, shop_items, shop_coins,
+    int position = 0, total = 0;
+    for (int i = 0; i < shop_items; ++i)
+        if (shop_is_clothing(i) == shop_clothing) {
+            ++total;
+            if (i == shop_index) position = total;
+        }
+    if (shop_coins < 0) std::snprintf(count, sizeof(count), "%d/%d", position, total);
+    else std::snprintf(count, sizeof(count), "%d/%d    %d %s", position, total, shop_coins,
                        coin_word(shop_coins));
     lv_label_set_text(shop_count, count);
-    lv_label_set_text(shop_button_label, shop_busy ? "Секунду…" : worn ? "Снять" : owned ? "Надеть" :
+    lv_label_set_text(shop_button_label, shop_busy ? "Секунду…" : worn ? (shop_clothing ? "Снять" : "Вернуть") :
+                                         owned ? (shop_clothing ? "Надеть" : "Применить") :
                                          shop_coins >= 0 && shop_coins < item.price ? "Копим" : "Купить");
+    for (int i = 0; i < 2; ++i)
+        lv_obj_set_style_bg_color(shop_tabs[i], lv_color_hex(i == shop_clothing ? 0x604034 : 0x251D19), 0);
     shop_repaint();
     if (item.room != room) go_room(static_cast<Room>(item.room), lv_tick_get());
 }
 
 void shop_step(int step) {
-    shop_index = (shop_index + step + shop_items) % shop_items;
+    do {
+        shop_index = (shop_index + step + shop_items) % shop_items;
+    } while (shop_is_clothing(shop_index) != shop_clothing);
+    feel(Feel::tap);
+    shop_show();
+}
+
+void select_shop_category(bool clothing) {
+    if (clothing == shop_clothing) return;
+    shop_clothing = clothing;
+    for (int i = 0; i < shop_items; ++i) {
+        if (shop_is_clothing(i) == shop_clothing) {
+            shop_index = i;
+            break;
+        }
+    }
     feel(Feel::tap);
     shop_show();
 }
@@ -1177,8 +1220,8 @@ void build_shop(lv_obj_t *screen) {
     lv_obj_set_style_bg_opa(card, LV_OPA_90, 0);
     lv_obj_set_style_border_color(card, lv_color_hex(0xFF8A5B), 0);
     lv_obj_set_style_border_width(card, 2, 0);
-    lv_obj_set_size(card, 330, 176);
-    lv_obj_align(card, LV_ALIGN_CENTER, 0, 112);
+    lv_obj_set_size(card, 312, 176);
+    lv_obj_align(card, LV_ALIGN_CENTER, 0, 100);
     lv_obj_set_hidden(card, false);
     lv_obj_set_clickable(card, true);
     lv_obj_add_event_cb(card, [](lv_event_t *e) { lv_event_stop_bubbling(e); }, LV_EVENT_CLICKED, nullptr);
@@ -1192,6 +1235,13 @@ void build_shop(lv_obj_t *screen) {
     shop_button_label = lv_obj_get_child(shop_button, 0);
     shop_count = text(card, &bibi_font_16, 0xC9B8AC);
     lv_obj_align(shop_count, LV_ALIGN_BOTTOM_MID, 0, -6);
+
+    auto category = [](lv_event_t *e) {
+        lv_event_stop_bubbling(e);
+        select_shop_category(lv_event_get_user_data(e) != nullptr);
+    };
+    shop_tabs[0] = pill(shop, "Интерьер", -61, -117, 112, category, 0);
+    shop_tabs[1] = pill(shop, "Одежда", 61, -117, 112, category, 1);
 
     auto arrow = [](lv_event_t *e) {
         lv_event_stop_bubbling(e);
@@ -1758,6 +1808,14 @@ void home_view_shop_state(int coins, uint32_t owned, const int8_t worn[8]) {
     else shop_repaint();
 }
 
+bool home_view_shop_decor(const int8_t worn[shop_slots]) {
+    if (std::memcmp(shop_worn, worn, sizeof(shop_worn)) == 0) return false;
+    std::memcpy(shop_worn, worn, sizeof(shop_worn));
+    if (home_view_shop_open()) shop_show();
+    else shop_repaint();
+    return true;
+}
+
 void home_view_shop_reply(const char *reply) {
     shop_busy = false;
     const uint32_t now = lv_tick_get();
@@ -1774,8 +1832,9 @@ void home_view_open_shop() {
     close_ring();
     if (invite_ring) lv_obj_set_hidden(invite_ring, true);
     // Start with something for the room on screen.
+    shop_clothing = false;
     for (int i = 0; i < shop_items; ++i)
-        if (shop_item(i).room == room) {
+        if (!shop_is_clothing(i) && shop_item(i).room == room) {
             shop_index = i;
             break;
         }
@@ -1788,3 +1847,4 @@ void home_view_open_shop() {
 bool home_view_shop_open() { return shop && !lv_obj_is_hidden(shop); }
 void home_view_close_shop() { close_shop(); }
 void home_view_shop_step_for_preview(int step) { shop_step(step); }
+void home_view_shop_clothing_for_preview() { select_shop_category(true); }

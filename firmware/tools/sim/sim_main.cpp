@@ -212,11 +212,16 @@ int main(int argc, char **argv) {
             home_view_shop_state(47, 0, worn);
             home_view_open_shop();
             run("shop-walls", 10, [](int) {});
-            for (int i = 0; i < 15; ++i) home_view_shop_step_for_preview(1);
+            for (int i = 0; i < 9; ++i) home_view_shop_step_for_preview(1);
             run("shop-blanket", 10, [](int) {});
             const int8_t on[8] = {1, -1, -1, 9, -1, 15, -1, -1};
             home_view_shop_state(7, 1u << 1 | 1u << 9 | 1u << 15, on);
             run("shop-bought", 10, [](int) {});
+            home_view_shop_clothing_for_preview();
+            for (int i = 0; i < 6; ++i) home_view_shop_step_for_preview(1);
+            run("shop-sofa-outfit", 24, [](int) {});
+            for (int i = 0; i < 3; ++i) home_view_shop_step_for_preview(1);
+            run("shop-igor-outfit", 24, [](int) {});
             home_view_close_shop();
             run("shop-after", 10, [](int) {});
             home_view_set_visible(false);

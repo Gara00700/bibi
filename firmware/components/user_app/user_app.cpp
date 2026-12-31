@@ -851,6 +851,10 @@ void bibi_couple_reply(CoupleRequest request, const char *reply) {
     }
 }
 
+void bibi_shop_decor(const int8_t *worn) {
+    if (home_view_shop_decor(worn)) save_blob("worn", worn, home::shop_slots);
+}
+
 // WALLET <coins>\nOWN <item> ...|-\nWORN <slot>:<item> ...|-
 void bibi_shop_state(const char *state) {
     if (!state) {
@@ -875,7 +879,7 @@ void bibi_shop_state(const char *state) {
         if (line) ++line;
     }
     if (coins < 0) return;
-    save_blob("worn", worn, sizeof(worn));
+    bibi_shop_decor(worn);
     home_view_shop_state(coins, owned, worn);
 }
 

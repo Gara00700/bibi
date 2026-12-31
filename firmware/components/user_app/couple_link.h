@@ -57,3 +57,4 @@ void bibi_hero_lines_reset();
 void bibi_hero_line(int command, int hero, const char *line);
 // The shared wallet after a shop request: WALLET/OWN/WORN lines, or nullptr offline.
 void bibi_shop_state(const char *state);
+void bibi_shop_decor(const int8_t *worn);

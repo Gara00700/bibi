@@ -8,8 +8,9 @@
 
 namespace home {
 
-constexpr int shop_items = 22;
+constexpr int shop_items = 30;
 constexpr int shop_slots = 8;
+static_assert(shop_items <= 32);
 
 struct ShopItem {
     const char *name;
@@ -20,6 +21,7 @@ struct ShopItem {
 };
 
 const ShopItem &shop_item(int item);
+bool shop_is_clothing(int item);
 
 // The palette with these items on: worn[slot] = item or -1; preview overrides its slot.
 void shop_apply(const int8_t worn[shop_slots], int preview);

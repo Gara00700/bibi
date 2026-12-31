@@ -139,7 +139,8 @@ function refresh(name = $('.screen.active')?.dataset.screen) {
   const jobs = name === 'home' || name === 'dates' ? [loadTogether(), loadMoments(), ...(name === 'home' ? [loadFridgeNote()] : [])]
     : name === 'album' ? [loadMoments()]
     : name === 'devices' ? [loadDevices()]
-    : name === 'together' ? [loadMoods()] : [];
+    : name === 'together' ? [loadMoods()]
+    : name === 'house' ? [loadHouse()] : [];
   const pending = Promise.allSettled(jobs).finally(() => refreshPending.delete(name));
   refreshPending.set(name, pending);
 }
@@ -150,6 +151,133 @@ $$('[data-close]').forEach(button => button.addEventListener('click', () => clos
 $$('.sheet-backdrop').forEach(backdrop => backdrop.addEventListener('click', event => {
   if (event.target === backdrop) closeSheet(backdrop);
 }));
+
+// ------------------------------------------------------------- shared home
+
+const houseGroups = {
+  interior: { label: 'Комната', filters: [['Все комнаты', null], ['Зал', [0, 5, 6, 7]], ['Кухня', [1]], ['Ванная', [2]]] },
+  clothes: { label: 'Персонаж', filters: [['Оба персонажа', [3, 4]], ['Софа', [3]], ['Игорь', [4]]] },
+};
+let houseCategory = 'interior';
+let houseData = null;
+let houseBusy = false;
+let houseVersion = 0;
+const pendingPurchases = new Map();
+const isClothing = item => item.slot === 3 || item.slot === 4;
+const coinsLabel = new Intl.PluralRules('ru');
+
+function coinsText(value) {
+  return `${value} ${{ one: 'монета', few: 'монеты', many: 'монет' }[coinsLabel.select(value)]}`;
+}
+
+function setHouseCategory(category) {
+  houseCategory = category;
+  const group = houseGroups[category];
+  $('#houseFilterLabel').textContent = group.label;
+  $('#houseFilter').replaceChildren(...group.filters.map(([name], index) => new Option(name, index)));
+  $$('[data-house-category]').forEach(button =>
+    button.setAttribute('aria-pressed', String(button.dataset.houseCategory === category)));
+  renderHouse();
+}
+
+function renderHouse() {
+  const list = $('#houseItems');
+  if (!houseData) {
+    list.replaceChildren();
+    $('#houseWallet').textContent = '';
+    return;
+  }
+  const { coins, items, owned, worn } = houseData;
+  $('#houseWallet').textContent = coinsText(coins);
+  const slots = houseGroups[houseCategory].filters[Number($('#houseFilter').value)][1];
+  const cards = items.filter(item => isClothing(item) === (houseCategory === 'clothes') &&
+    (!slots || slots.includes(item.slot))).map(item => {
+    const equipped = worn[item.slot] === item.id;
+    const available = owned.includes(item.id);
+    const clothing = isClothing(item);
+    const card = document.createElement('article');
+    card.className = 'house-item';
+    const swatch = document.createElement('span');
+    swatch.className = 'house-swatch';
+    swatch.style.setProperty('--item-color', item.color);
+    swatch.setAttribute('aria-hidden', 'true');
+    const text = document.createElement('div');
+    const name = document.createElement('h2');
+    name.textContent = item.name;
+    const detail = document.createElement('p');
+    detail.className = 'muted';
+    detail.textContent = equipped ? (clothing ? 'На персонаже' : 'В комнате') :
+      available ? 'Куплено' : coinsText(item.price);
+    text.append(name, detail);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'secondary';
+    button.textContent = equipped ? (clothing ? 'Снять' : 'Вернуть') :
+      available ? (clothing ? 'Надеть' : 'Применить') : 'Купить';
+    button.setAttribute('aria-label', button.textContent + ' ' + item.name);
+    button.disabled = houseBusy || (!available && coins < item.price && !pendingPurchases.has(item.id));
+    button.addEventListener('click', () => changeHouse(item.id, equipped ? 'remove' : available ? 'wear' : 'buy'));
+    card.append(swatch, text, button);
+    return card;
+  });
+  list.replaceChildren(...cards);
+}
+
+async function loadHouse() {
+  if (houseBusy) return;
+  const version = houseVersion;
+  if (!houseData) $('#houseStatus').textContent = 'Загружаем магазин…';
+  try {
+    const data = await request('couple/home-shop');
+    if (version !== houseVersion) return;
+    houseData = data;
+    for (const id of houseData.owned) pendingPurchases.delete(id);
+    $('#houseStatus').textContent = '';
+    $('#houseRetry').hidden = true;
+    renderHouse();
+  } catch (_) {
+    if (version !== houseVersion) return;
+    $('#houseStatus').textContent = 'Магазин пока недоступен';
+    $('#houseRetry').hidden = false;
+  }
+}
+
+async function changeHouse(item, action) {
+  if (houseBusy) return;
+  const version = ++houseVersion;
+  houseBusy = true;
+  const data = { item, action };
+  if (action === 'buy') {
+    const op = pendingPurchases.get(item) || crypto.randomUUID().replace(/-/g, '');
+    pendingPurchases.set(item, op);
+    data.op = op;
+  }
+  renderHouse();
+  try {
+    const updated = await request('couple/home-shop', data);
+    if (version !== houseVersion) return;
+    houseData = { ...houseData, ...updated };
+    pendingPurchases.delete(item);
+    $('#houseStatus').textContent = updated.reply === 'POOR' ? 'Монет пока не хватает' :
+      updated.reply === 'NOT_OWNED' ? 'Этой вещи пока нет в покупках' :
+      updated.reply === 'BOUGHT' ? 'Куплено и применено' : 'Сохранено';
+  } catch (_) {
+    if (version !== houseVersion) return;
+    $('#houseStatus').textContent = 'Связь прервалась. Попробуй ещё раз';
+    $('#houseRetry').hidden = false;
+  } finally {
+    if (version === houseVersion) {
+      houseBusy = false;
+      renderHouse();
+    }
+  }
+}
+
+$$('[data-house-category]').forEach(button => button.addEventListener('click', () =>
+  setHouseCategory(button.dataset.houseCategory)));
+$('#houseFilter').addEventListener('change', renderHouse);
+$('#houseRetry').addEventListener('click', loadHouse);
+setHouseCategory(houseCategory);
 
 // ------------------------------------------------------------------- home
 
@@ -1039,6 +1167,13 @@ async function signOut() {
   } finally {
     location.reload();
   }
+  ++houseVersion;
+  houseBusy = false;
+  houseData = null;
+  pendingPurchases.clear();
+  $('#houseStatus').textContent = '';
+  $('#houseRetry').hidden = true;
+  setHouseCategory('interior');
 }
 ['#pairLogout', '#inviteLogout', '#signOutButton'].forEach(selector => $(selector).addEventListener('click', signOut));
 $('#profileButton').addEventListener('click', () => toast(state.name ? `Аккаунт: ${state.name}` : 'Биби'));

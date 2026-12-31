@@ -99,5 +99,7 @@ bool home_view_shop_open();
 void home_view_close_shop();
 void home_view_shop_state(int coins, uint32_t owned, const int8_t worn[8]);
 // The server's answer to a purchase or a change: BOUGHT/POOR/OWNED/OK/NOT_OWNED, nullptr offline.
+bool home_view_shop_decor(const int8_t worn[8]);
 void home_view_shop_reply(const char *reply);
-void home_view_shop_step_for_preview(int step);   // the next item, as a swipe does (previews)
+void home_view_shop_step_for_preview(int step);
+void home_view_shop_clothing_for_preview();   // the next item, as a swipe does (previews)

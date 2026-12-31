@@ -23,6 +23,10 @@ const ShopItem items[shop_items] = {
     {"Одеяло-небо", 5, 1, 40}, {"Розовое одеяло", 5, 1, 40}, {"Мятное одеяло", 5, 1, 40},
     {"Синий диван", 6, 1, 30}, {"Зелёный диван", 6, 1, 30},
     {"Мятные кружки", 7, 1, 10}, {"Жёлтые кружки", 7, 1, 10},
+    {"Черничный диван", 6, 1, 30}, {"Плед Какао", 5, 1, 40},
+    {"Лавандовая кухня", 1, 0, 15}, {"Плитка Море", 2, 2, 15},
+    {"Свитер Клубника", 3, 1, 20}, {"Свитер Черника", 3, 1, 20},
+    {"Кардиган Лес", 4, 1, 20}, {"Кардиган Космос", 4, 1, 20},
 };
 
 const Look looks[shop_items] = {
@@ -48,18 +52,31 @@ const Look looks[shop_items] = {
     {{HC_SOFA, HC_SOFA_D, HC_SOFA_L}, {0x5FA37A, 0x4A8562, 0x7FBB96}, 3},
     {{HC_MUG_S, HC_MUG_I}, {0x8FD6B4, 0x6CB894}, 2},
     {{HC_MUG_S, HC_MUG_I}, {0xF6D365, 0xD9B240}, 2},
+    {{HC_SOFA, HC_SOFA_D, HC_SOFA_L}, {0x795C9D, 0x584271, 0x9A7CBC}, 3},
+    {{HC_BLANKET, HC_BLANKET_D, HC_BLANKET_L}, {0xA96B53, 0x804936, 0xDBA88A}, 3},
+    {{HC_TEAL, HC_TEAL_D, HC_TEAL_L}, {0xAA90C8, 0x8169A2, 0xCFB7E7}, 3},
+    {{HC_TILE, HC_TILE_D, HC_TILE_L}, {0x80C7D1, 0x569EAD, 0xBCEAF0}, 3},
+    {{HC_PINK, HC_PINK_D}, {0xEE819F, 0xBB4168}, 2},
+    {{HC_PINK, HC_PINK_D}, {0x777EDF, 0x484EA5}, 2},
+    {{HC_GREEN, HC_GREEN_D}, {0x3F7972, 0x24534D}, 2},
+    {{HC_GREEN, HC_GREEN_D}, {0x554A81, 0x372C5A}, 2},
 };
 
 }  // namespace
 
 const ShopItem &shop_item(int item) { return items[item >= 0 && item < shop_items ? item : 0]; }
 
+bool shop_is_clothing(int item) {
+    const auto slot = shop_item(item).slot;
+    return slot == 3 || slot == 4;
+}
+
 void shop_apply(const int8_t worn[shop_slots], int preview) {
     clear_palette_overrides();
     for (int slot = 0; slot < shop_slots; ++slot) {
         int item = worn[slot];
-        if (preview >= 0 && items[preview].slot == slot) item = preview;
-        if (item < 0 || item >= shop_items) continue;
+        if (preview >= 0 && preview < shop_items && items[preview].slot == slot) item = preview;
+        if (item < 0 || item >= shop_items || items[item].slot != slot) continue;
         const Look &look = looks[item];
         for (int i = 0; i < look.count; ++i) set_palette_override(look.index[i], look.rgb[i]);
     }

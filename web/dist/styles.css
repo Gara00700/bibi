@@ -177,7 +177,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 /* Tab bar */
 .tabbar {
   position: fixed; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%);
-  width: min(428px, calc(100% - 24px)); display: grid; grid-template-columns: repeat(5, 1fr);
+  width: min(428px, calc(100% - 24px)); display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
   background: #171210ee; backdrop-filter: blur(14px); border: 1px solid var(--line); border-radius: 999px; padding: 6px;
 }
 .tabbar button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 7px 0; border-radius: 999px; color: var(--muted); font-size: 11px; }
@@ -259,7 +259,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .invite-actions, .pet-like-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0 8px; }
 
 @media (max-width: 360px) {
-  .tabbar { grid-template-columns: repeat(5, minmax(0, 1fr)); padding-inline: 3px; }
+  .tabbar { padding-inline: 3px; }
   .tabbar button { min-width: 0; font-size: 10px; }
   .stack, .stack > *, input[type="date"] { min-width: 0; }
 }
@@ -271,3 +271,36 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .fridge-heart-option { display: flex; align-items: center; gap: 8px; }
 .fridge-heart-option input { width: 1.15em; min-height: 0; accent-color: var(--accent); }
 #receivedFridgeNote { overflow-wrap: anywhere; }
+
+/* Shared home shop */
+.house-wallet {
+  padding: 5px 10px; border-radius: 999px; color: #ffd599; background: var(--accent-soft);
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.house-wallet:empty, #houseStatus:empty { display: none; }
+.house-categories { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.house-categories button[aria-pressed="true"] {
+  background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent);
+}
+.house-filter {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 14px 0;
+  font-size: 14px; color: var(--muted);
+}
+.house-filter select {
+  background: var(--surface-high); border: 1px solid var(--line); border-radius: 12px;
+  min-width: 0; min-height: 44px; padding: 4px 12px; color: var(--text);
+}
+.house-list { display: grid; gap: 8px; margin-top: 14px; }
+.house-item {
+  display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  margin: 0; padding: 10px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line);
+}
+.house-swatch {
+  width: 34px; height: 34px; border-radius: 10px; background: var(--item-color);
+  box-shadow: inset 0 0 0 1px #fff4;
+}
+.house-item h2 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.house-item p { margin: 2px 0 0; font-size: 12px; }
+.house-item button { min-height: 44px; padding: 6px 9px; font-size: 12px; }
+.house-item button:disabled { opacity: .55; }
+#houseRetry { margin-top: 8px; }

@@ -6,9 +6,8 @@ day), each with a daily limit. A purchase carries an operation id chosen by the
 keychain: the same id never spends twice, even after a timeout and a retry, and
 two purchases at once cannot spend the last coins twice.
 
-Items only recolour the flat (keychain: home_shop.h), so the catalogue here is
-numbers and prices; the keychain knows what each one looks like. Item numbers
-are stored: add new ones at the end, never renumber.
+Item numbers are stored: add new ones at the end, never renumber.
+The firmware uses the same ordered catalogue for the pixel-art previews.
 """
 
 import time
@@ -20,17 +19,38 @@ REWARDS = {               # reason: (coins, most a day)
     "box": (2, 6),
     "daily": (2, 2),
 }
-# item: (slot, price). Slots: 0 hall walls, 1 kitchen walls, 2 bathroom tiles,
-# 3 Sofa's sweater, 4 Igor's cardigan, 5 the blanket, 6 the sofa, 7 the mugs.
+# Each item has a slot, price, Russian name and mobile preview colour.
 ITEMS = [
-    (0, 15), (0, 15), (0, 15),
-    (1, 15), (1, 15), (1, 15),
-    (2, 15), (2, 15), (2, 15),
-    (3, 20), (3, 20), (3, 20),
-    (4, 20), (4, 20), (4, 20),
-    (5, 40), (5, 40), (5, 40),
-    (6, 30), (6, 30),
-    (7, 10), (7, 10),
+    (0, 15, "Мятные стены", "#5e8f84"),
+    (0, 15, "Персиковые стены", "#c98b73"),
+    (0, 15, "Стены ночное небо", "#3e4a7a"),
+    (1, 15, "Лимонная кухня", "#c9b45e"),
+    (1, 15, "Розовая кухня", "#c97e8e"),
+    (1, 15, "Сливочная кухня", "#d9c7a6"),
+    (2, 15, "Сиреневая плитка", "#c3b4e0"),
+    (2, 15, "Мятная плитка", "#b2e3c8"),
+    (2, 15, "Персиковая плитка", "#f2c9b0"),
+    (3, 20, "Лавандовый свитер Софы", "#b79be0"),
+    (3, 20, "Жёлтый свитер Софы", "#f6d365"),
+    (3, 20, "Мятный свитер Софы", "#8fd6b4"),
+    (4, 20, "Синий кардиган Игоря", "#5b83c9"),
+    (4, 20, "Бордовый кардиган Игоря", "#a8465c"),
+    (4, 20, "Горчичный кардиган Игоря", "#c99a3e"),
+    (5, 40, "Одеяло-небо", "#7fa7d9"),
+    (5, 40, "Розовое одеяло", "#f2a0b5"),
+    (5, 40, "Мятное одеяло", "#8fd1b0"),
+    (6, 30, "Синий диван", "#5f7fc4"),
+    (6, 30, "Зелёный диван", "#5fa37a"),
+    (7, 10, "Мятные кружки", "#8fd6b4"),
+    (7, 10, "Жёлтые кружки", "#f6d365"),
+    (6, 30, "Черничный диван", "#795c9d"),
+    (5, 40, "Плед «Какао»", "#a96b53"),
+    (1, 15, "Лавандовая кухня", "#aa90c8"),
+    (2, 15, "Плитка «Море»", "#80c7d1"),
+    (3, 20, "Свитер «Клубника»", "#ee819f"),
+    (3, 20, "Свитер «Черника»", "#777edf"),
+    (4, 20, "Кардиган «Лес»", "#3f7972"),
+    (4, 20, "Кардиган «Космос»", "#554a81"),
 ]
 SLOTS = 8
 
@@ -79,11 +99,31 @@ def state(db, couple_id, day):
     """GET pet/home for the keychain: WALLET <coins>, OWN <items...>, WORN <slot>:<item>...
     The day's look at the keychain counts once."""
     reward(db, couple_id, "daily", day)
-    coins = _wallet(db, couple_id)
-    owned = [r[0] for r in db.execute("SELECT item FROM home_owned WHERE couple_id=? ORDER BY item", (couple_id,))]
-    worn = [f"{s}:{i}" for s, i in db.execute("SELECT slot, item FROM home_worn WHERE couple_id=? ORDER BY slot",
-                                              (couple_id,))]
-    return f"WALLET {coins}\nOWN {' '.join(map(str, owned)) or '-'}\nWORN {' '.join(worn) or '-'}\n"
+    wallet = snapshot(db, couple_id)
+    owned = " ".join(map(str, wallet["owned"])) or "-"
+    active = " ".join(f"{slot}:{item}" for slot, item in enumerate(wallet["worn"]) if item >= 0) or "-"
+    return f"WALLET {wallet['coins']}\nOWN {owned}\nWORN {active}\n"
+
+
+def worn_items(db, couple_id):
+    worn = [-1] * SLOTS
+    for slot, item in db.execute("SELECT slot, item FROM home_worn WHERE couple_id=?", (couple_id,)):
+        worn[slot] = item
+    return worn
+
+
+def snapshot(db, couple_id):
+    return {
+        "coins": _wallet(db, couple_id),
+        "owned": [row[0] for row in db.execute(
+            "SELECT item FROM home_owned WHERE couple_id=? ORDER BY item", (couple_id,))],
+        "worn": worn_items(db, couple_id),
+    }
+
+
+def catalogue():
+    return [{"id": item, "slot": slot, "price": price, "name": name, "color": color}
+            for item, (slot, price, name, color) in enumerate(ITEMS)]
 
 
 def buy(db, couple_id, item, op):
@@ -121,12 +161,13 @@ def buy(db, couple_id, item, op):
     return reply
 
 
-def wear(db, couple_id, item, slot=None):
+def wear(db, couple_id, item, slot=None, expected=None):
     """POST pet/wear/<item> puts on an owned item; pet/wear/off/<slot> takes the slot back to the start."""
     if slot is not None:
         if not 0 <= slot < SLOTS:
             return None
-        db.execute("DELETE FROM home_worn WHERE couple_id=? AND slot=?", (couple_id, slot))
+        db.execute("DELETE FROM home_worn WHERE couple_id=? AND slot=? AND (? IS NULL OR item=?)",
+                   (couple_id, slot, expected, expected))
         return "OK\n"
     if not 0 <= item < len(ITEMS):
         return None
