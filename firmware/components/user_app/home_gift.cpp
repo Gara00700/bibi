@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "user_app.h"
 
 namespace {
 
@@ -77,6 +78,10 @@ void handle(char *line) {
             if (!end) break;
             line_start = end + 1;
         }
+    } else if (std::strcmp(p, "battery test") == 0) {
+        bibi_battery_test_request(true);
+    } else if (std::strcmp(p, "battery status") == 0) {
+        bibi_battery_test_request(false);
     } else if (std::strcmp(p, "motion") == 0) {
         bmi160_motion_log();
     } else if (std::strcmp(p, "perf") == 0 && perf_reporter) {

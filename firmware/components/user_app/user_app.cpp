@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <sys/time.h>
 
+#include "battery_trial.h"
 #include "bibi_ota.h"
 #include "bmi160_motion.h"
 #include "bibi_server.h"
@@ -305,6 +306,25 @@ static uint32_t step_at;
 static bool low_warned, critical_warned, full_confirmed, pending_full;
 static uint32_t full_since;
 static int pending_low = -1;
+static BatteryTrial battery_trial;
+static std::atomic_uint battery_command{0};
+
+void bibi_battery_test_request(bool start) {
+    battery_command.fetch_or(start ? 2u : 1u);
+}
+
+static void report_battery_test(bool usb, int mv, int percent) {
+    const auto &result = battery_trial.result();
+    ESP_LOGI("BIBI_BATTERY", "test=%s elapsed_s=%u awake_s=%u start_mv=%u last_mv=%u last_percent=%u usb=%d mv=%d percent=%d",
+             BatteryTrial::name(result.stage), static_cast<unsigned>(result.elapsed_ms / 1000),
+             static_cast<unsigned>(result.awake_ms / 1000), result.start_mv, result.last_mv,
+             result.last_percent, usb, mv, percent);
+}
+
+static void save_battery_test() {
+    const auto &result = battery_trial.result();
+    save_blob("battery_test", &result, sizeof(result));
+}
 
 static bool fx_allowed() {
     return !home_view_prologue_active() && !covered();
@@ -383,6 +403,17 @@ static void power_tick(lv_timer_t *) {
             ESP_LOGI("BIBI_POWER", "Full charge confirmed at %d mV", mv);
         }
     }
+    const unsigned battery_request = battery_command.exchange(0);
+    if ((battery_request & 2u) && usb) {
+        battery_trial.arm();
+        save_battery_test();
+    }
+    const auto old_stage = battery_trial.result().stage;
+    if (battery_trial.sample(now, usb, full_confirmed, mv, percent, !screen_asleep))
+        save_battery_test();
+    if (battery_request || old_stage != battery_trial.result().stage)
+        report_battery_test(usb, mv, percent);
+
     if (pending_full && !manual_sleep && fx_allowed() && !power_fx_showing()) {
         pending_full = false;
         wake_for(now);
@@ -1697,6 +1728,10 @@ void user_ui_init(void) {
     ui::build_panels(screen, BIBI_WEB_URL);
     power_fx_init(screen);
     update_fx_init(ui::update_panel);
+    BatteryTrial::Result saved_battery_test;
+    if (load_blob("battery_test", &saved_battery_test, sizeof(saved_battery_test)) &&
+        battery_trial.restore(saved_battery_test))
+        save_battery_test();
     lv_timer_create(power_tick, 1000, nullptr);
     lv_obj_add_event_cb(ui::settings_list, [](lv_event_t *) { last_activity = lv_tick_get(); },
                         LV_EVENT_SCROLL, nullptr);

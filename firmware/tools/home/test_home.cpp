@@ -7,6 +7,7 @@
 #include <cstring>
 #include <string>
 
+#include "battery_trial.h"
 #include "home_gfx.h"
 #include "home_life.h"
 #include "home_prologue.h"
@@ -460,7 +461,33 @@ static void test_apartment_controls() {
           "brushing plays in front of the sink");
 }
 
+static void test_battery_trial() {
+    using Stage = BatteryTrial::Stage;
+    BatteryTrial trial;
+    trial.arm();
+    CHECK(!trial.sample(1000, true, false, 3940, 70, false), "wait for full charge");
+    CHECK(trial.sample(2000, true, true, 4200, 100, false), "store the full-charge starting point");
+    CHECK(!trial.sample(3000, false, false, 4150, 95, true), "ignore a brief interruption of USB");
+    CHECK(!trial.sample(4000, true, true, 4200, 100, false), "USB returns before measurement");
+    CHECK(!trial.sample(5000, false, false, 4150, 95, true), "start unplug debounce");
+    CHECK(trial.sample(8000, false, false, 4150, 95, true), "confirmed unplug saves test start");
+    CHECK(trial.result().stage == Stage::measuring && trial.result().elapsed_ms == 3000, "unplug starts elapsed time");
+    CHECK(!trial.sample(9000, false, false, 3520, 3, false), "a brief low voltage does not finish the test");
+    CHECK(!trial.sample(10000, false, false, 3890, 64, false), "recovery clears the low-voltage timer");
+    CHECK(trial.result().awake_ms == 1000, "count the time the screen was awake");
+    CHECK(trial.sample(308000, false, false, 3730, 20, false), "store a five-minute checkpoint");
+    BatteryTrial restarted;
+    CHECK(restarted.restore(trial.result()) && restarted.result().stage == Stage::interrupted &&
+          restarted.result().elapsed_ms == trial.result().elapsed_ms, "retain the checkpoint after a reset");
+    CHECK(!trial.sample(309000, false, false, 3610, 5, false), "first sustained low sample");
+    CHECK(trial.sample(334000, false, false, 3610, 5, false) && trial.result().stage == Stage::complete,
+          "finish only after the low-charge reading holds");
+    CHECK(!trial.sample(335000, true, false, 3790, 35, false) && trial.result().last_percent == 5,
+          "plugging in later does not overwrite the result");
+}
+
 int main() {
+    test_battery_trial();
     test_shake();
     test_apartment_controls();
     test_commands();
