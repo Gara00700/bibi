@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "home_view.h"
+#include "home_life.h"
 #include "lvgl.h"
 #include "photo_reactions.h"
 #include "power_fx.h"
@@ -113,6 +114,27 @@ void flat_scene(const char *name, int64_t at, int frames, int every = 1, const c
     std::printf("cost %s: %.1f%% of the screen redrawn per frame\n", name, 100.0 * drawn_pixels / frames / (side * side));
 }
 
+void flat_moment_preview(const char *name, const char *doing) {
+    const int64_t monday = local_at(2026, 12, 28, 0, 0);
+    home::World world;
+    home::Config config;
+    for (int day = 0; day < 7; ++day) {
+        for (int second = 9 * 3600; second < 23 * 3600; second += 2) {
+            const auto at = monday + day * 86400 + second;
+            home::life_at(home::clock_from_local(at), config, world);
+            for (const auto &hero : world.hero) {
+                if (std::strcmp(hero.doing, doing) != 0) continue;
+                char clock[8];
+                std::snprintf(clock, sizeof(clock), "%02d:%02d", second / 3600, second / 60 % 60);
+                flat_scene(name, at, 160, 1, clock);
+                return;
+            }
+        }
+    }
+    std::fprintf(stderr, "Moment not found: %s\n", name);
+    std::exit(1);
+}
+
 struct Scene {
     const char *name;
     std::function<void()> play;
@@ -158,6 +180,12 @@ int main(int argc, char **argv) {
         {"flat-work-tea", [] { flat_scene("flat-work-tea", local_at(2026, 12, 29, 14, 56) + 50, 300, 2, "14:57"); }},
         {"flat-bath", [] { flat_scene("flat-bath", local_at(2026, 12, 30, 8, 8) + 40, 300, 2, "08:09"); }},
         {"flat-evening", [] { flat_scene("flat-evening", local_at(2026, 12, 28, 20, 10), 50, 2, "20:10"); }},
+        {"home-moments", [] {
+            flat_moment_preview("home-moment-tea", "заваривает чай");
+            flat_moment_preview("home-moment-snack", "перекусывает");
+            flat_moment_preview("home-moment-laundry", "складывает полотенце");
+            flat_moment_preview("home-moment-meme", "показывает мем");
+        }},
         {"flat-shake", [] {
             flat_base = local_at(2026, 12, 28, 20, 10);
             flat_ms0 = sim_ms;

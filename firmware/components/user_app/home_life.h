@@ -21,6 +21,7 @@ enum class Spot : uint8_t {
     h_tree,         // by the New Year tree
     out,
     b_brush_l, b_brush_r,
+    b_laundry, h_sofa_show_l, h_sofa_show_r,
     count
 };
 

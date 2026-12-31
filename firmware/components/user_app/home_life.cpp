@@ -54,6 +54,9 @@ const SpotInfo spots[] = {
     {outside, 131, 95, Face::front, "out"},
     {bath, 21, 98, Face::right, "b_brush_l"},
     {bath, 48, 98, Face::left, "b_brush_r"},
+    {bath, 76, 104, Face::right, "b_laundry"},
+    {hall, 70, 104, Face::right, "h_sofa_show_l"},
+    {hall, 101, 104, Face::left, "h_sofa_show_r"},
 };
 static_assert(sizeof(spots) / sizeof(spots[0]) == static_cast<int>(Spot::count), "spots");
 
@@ -1945,6 +1948,192 @@ void eval_activity(Act act, int who, int partner_act, uint32_t slot_hash, uint32
     }
 }
 
+enum class Chore : uint8_t { tea, snack, table, stretch, pillow, mirror, laundry, meme };
+
+struct HomeMoment {
+    Chore chore;
+    Spot place;
+    const char *doing;
+    uint8_t seconds;
+};
+
+constexpr HomeMoment home_moments[] = {
+    {Chore::tea, Spot::k_counter, "заваривает чай", 56},
+    {Chore::snack, Spot::k_chair_l, "перекусывает", 66},
+    {Chore::table, Spot::k_table, "вытирает стол", 36},
+    {Chore::stretch, Spot::h_rug_r, "разминает спину", 49},
+    {Chore::pillow, Spot::h_sofa_front, "поправляет подушку", 25},
+    {Chore::mirror, Spot::b_sink, "поправляет причёску", 35},
+    {Chore::laundry, Spot::b_laundry, "складывает полотенце", 42},
+    {Chore::meme, Spot::h_sofa_front, "показывает мем", 28},
+};
+constexpr unsigned home_moment_count = sizeof(home_moments) / sizeof(*home_moments);
+static_assert(home_moment_count == 8);  // the odd stride below gives a full permutation
+
+bool can_take_break(uint8_t act) {
+    return act == a_work || act == a_read || act == a_sofa || act == a_phone || act == a_floor || act == a_tea;
+}
+
+void play_moment(const HomeMoment &moment, int who, uint32_t since, Hero &hero) {
+    const SpotInfo &target = info(moment.place);
+    ActorDraw &draw = hero.draw;
+    draw.x = target.x;
+    draw.y = target.y;
+    draw.face = target.face;
+    draw.pose = Pose::stand;
+    draw.eyes = Eyes::open;
+    draw.mouth = Mouth::smile;
+    draw.item = Item::none;
+    draw.frame = static_cast<int>(since / 280);
+    draw.lift = 0;
+    draw.hat = 0;
+    hero.room = target.room;
+    hero.visible = true;
+    hero.doing = moment.doing;
+    hero.emote = Emote::none;
+    const uint32_t phase = since % 6400;
+    auto emote = [&](Emote effect) {
+        hero.emote = effect;
+        hero.emote_age = phase;
+    };
+    switch (moment.chore) {
+        case Chore::tea:
+            draw.pose = since < 1900 ? Pose::reach : Pose::hold;
+            draw.face = since < 1900 ? Face::left : Face::front;
+            draw.item = who == 0 ? Item::mug_s : Item::mug_i;
+            if (phase >= 1900 && phase < 3800) emote(Emote::steam);
+            if (phase > 3800) draw.eyes = Eyes::closed;
+            break;
+        case Chore::snack:
+            draw.pose = Pose::sit_eat;
+            draw.item = Item::toast;
+            draw.eyes = phase < 2000 ? Eyes::happy : Eyes::open;
+            break;
+        case Chore::table:
+            draw.pose = phase < 5100 ? Pose::type : Pose::hold;
+            draw.item = Item::towel;
+            if (phase >= 5100) emote(Emote::spark);
+            break;
+        case Chore::stretch:
+            draw.face = Face::front;
+            draw.pose = phase < 3300 ? Pose::stretch : phase < 4900 ? Pose::bow : Pose::stand;
+            draw.eyes = phase < 3300 ? Eyes::closed : Eyes::open;
+            break;
+        case Chore::pillow:
+            draw.face = Face::back;
+            draw.pose = since < 2700 ? Pose::hold : since < 13500 ? Pose::pat : Pose::stand;
+            if (since < 2700) {
+                draw.face = Face::left;
+                draw.item = Item::pillow;
+            } else if (since >= 13500) {
+                draw.face = Face::front;
+                draw.eyes = Eyes::happy;
+            }
+            if (since >= 13500 && since < 15500) {
+                hero.emote = Emote::spark;
+                hero.emote_age = since - 13500;
+            }
+            break;
+        case Chore::mirror:
+            draw.pose = phase < 3650 ? Pose::scratch : Pose::think;
+            if (phase > 4500) {
+                draw.face = Face::front;
+                draw.eyes = Eyes::happy;
+            }
+            break;
+        case Chore::laundry:
+            draw.face = Face::front;
+            draw.pose = phase < 3900 ? Pose::type : Pose::hold;
+            draw.item = Item::towel;
+            if (phase > 4400) emote(Emote::spark);
+            break;
+        case Chore::meme:
+            draw.face = Face::front;
+            draw.pose = phase < 3300 ? Pose::hand_out : Pose::laugh;
+            if (phase < 3300) draw.item = Item::phone;
+            else draw.eyes = Eyes::happy;
+            break;
+    }
+}
+
+int apply_home_moment(const Slot &s, uint32_t into_ms, uint32_t settled_ms, uint32_t seed, World &world) {
+    if (world.minute < 7 * 60 || world.minute >= 23 * 60) return -1;
+    const bool can[2] = {!s.pj_start[0] && can_take_break(s.act[0]), !s.pj_start[1] && can_take_break(s.act[1])};
+    if (!can[0] && !can[1]) return -1;
+
+    constexpr uint32_t interval = 210000;
+    const uint32_t window = into_ms / interval;
+    const uint32_t luck = hash3(seed, window, 103);
+    const uint32_t start = window * interval + 24000 + luck % 37000;
+    if (start < settled_ms + 9000 || into_ms < start) return -1;
+    const uint32_t elapsed = into_ms - start;
+    constexpr uint32_t travel_budget = 36000;  // time to walk out and back through the hall
+    if (elapsed >= 84000 + travel_budget) return -1;  // longest snack plus the duration variation
+
+    const int who = can[0] && can[1] ? static_cast<int>((seed + window) % 2) : can[0] ? 0 : 1;
+    const Spot base = act_spot(static_cast<Act>(s.act[who]), who, s.act[1 - who]);
+    const Spot partner = act_spot(static_cast<Act>(s.act[1 - who]), 1 - who, s.act[who]);
+    const auto &base_pos = info(base);
+    const auto &other_pos = info(partner);
+    const bool other_on_sofa = partner == Spot::h_sofa_l || partner == Spot::h_sofa_r;
+    auto place_for = [&](const HomeMoment &moment) {
+        if (other_on_sofa && (moment.chore == Chore::meme || moment.chore == Chore::pillow))
+            return partner == Spot::h_sofa_l ? Spot::h_sofa_show_r : Spot::h_sofa_show_l;
+        return moment.place;
+    };
+    const HomeMoment *choices[home_moment_count];
+    unsigned count = 0;
+    for (unsigned i = 0; i < home_moment_count; ++i) {
+        const auto &moment = home_moments[(seed + i * ((seed >> 8) | 1u)) % home_moment_count];
+        const Spot place = place_for(moment);
+        const auto &target = info(place);
+        const int dx = target.x - other_pos.x, dy = target.y - other_pos.y;
+        if (place == base || (target.room == other_pos.room && dx * dx + dy * dy < 14 * 14)) continue;
+        if (moment.chore == Chore::meme && !other_on_sofa) continue;
+        choices[count++] = &moment;
+    }
+    if (!count) return -1;
+    HomeMoment moment = *choices[(can[0] && can[1] ? window / 2 : window) % count];
+    moment.place = place_for(moment);
+    const uint32_t hold = moment.seconds * 1000u + (luck >> 8) % 18000;
+    if (elapsed >= hold + travel_budget || start + hold + travel_budget > (s.end - s.start) * 1000u) return -1;
+
+    Hero &hero = world.hero[who];
+    Hero origin = hero;
+    origin.room = base_pos.room;
+    origin.draw.x = base_pos.x;
+    origin.draw.y = base_pos.y;
+    origin.draw.item = Item::none;
+    origin.draw.lift = 0;
+    origin.emote = Emote::none;
+    Hero target = origin;
+    play_moment(moment, who, 0, target);
+    Hero sample;
+    const uint32_t departure = sample_walk(origin, target, elapsed, sample);
+    if (elapsed < departure + hold && s.act[who] == a_work) world.props.laptop_on = false;
+    if (elapsed < departure) {
+        hero = sample;
+        hero.doing = "идёт";
+    } else if (elapsed < departure + hold) {
+        play_moment(moment, who, elapsed - departure, hero);
+        Hero &other = world.hero[1 - who];
+        if (moment.chore == Chore::meme && other.visible && other.room == hero.room && pose_seated(other.draw.pose)) {
+            if (hero.draw.pose == Pose::hand_out) {
+                hero.draw.face = other.draw.x < hero.draw.x ? Face::left : Face::right;
+            } else {
+                other.draw.eyes = Eyes::happy;
+                other.draw.mouth = Mouth::grin;
+            }
+        }
+        return who;
+    } else if (elapsed - departure - hold < sample_walk(target, origin, elapsed - departure - hold, sample)) {
+        hero = sample;
+        hero.doing = "идёт";
+        if (s.act[who] == a_work) world.props.laptop_on = false;
+    }
+    return -1;
+}
+
 uint32_t act_arrive(const Slot &s, int who) {
     const Act act = static_cast<Act>(s.act[who]);
     return path_ms(s.start_pos[who], pos_of(act_spot(act, who, s.act[1 - who])));
@@ -2042,6 +2231,7 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
 
     bool pj[2] = {s.pj_start[0] != 0, s.pj_start[1] != 0};
     bool in_story = false;
+    uint32_t settled_ms = 0;
     if (s.story >= 0) {
         StoryEval e;
         eval_story(s.story, s.swap, s.start_pos, pj, into_ms, e);
@@ -2104,6 +2294,7 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
             for (int who = 0; who < 2; ++who) {
                 Hero &h = w.hero[who];
                 const uint32_t arrive = act_arrive(after, who);
+                if (e.length + arrive > settled_ms) settled_ms = e.length + arrive;
                 h.draw.who = who ? Who::igor : Who::sofa;
                 h.draw.pyjamas = pj[who];
                 if (after_ms < arrive) {
@@ -2138,6 +2329,7 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
         for (int who = 0; who < 2; ++who) {
             Hero &h = w.hero[who];
             const uint32_t arrive = act_arrive(s, who);
+            if (arrive > settled_ms) settled_ms = arrive;
             h.draw.who = who ? Who::igor : Who::sofa;
             h.draw.pyjamas = pj[who];
             if (into_ms < arrive) {
@@ -2167,6 +2359,7 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
             }
         }
     }
+    const int moment_hero = in_story ? -1 : apply_home_moment(s, into_ms, settled_ms, slot_hash, w);
     for (int who = 0; who < 2; ++who)
         if (w.hero[who].room == outside) w.hero[who].visible = false;
     w.props.shoes_sofa = w.hero[0].room != outside;
@@ -2224,6 +2417,8 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
     // Where the interesting thing is.
     if (in_story) {
         w.focus = stories[s.story].room;
+    } else if (moment_hero >= 0) {
+        w.focus = w.hero[moment_hero].room;
     } else if (w.hero[0].room == w.hero[1].room && w.hero[0].room != outside) {
         w.focus = w.hero[0].room;
     } else {

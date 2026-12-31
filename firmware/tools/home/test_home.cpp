@@ -99,6 +99,66 @@ static void test_stories_and_days() {
             CHECK(seen[st] > 0, "story %s never happened in two weeks", life_story_name(st));
 }
 
+static void test_home_moments() {
+    const struct { const char *name; Room room; } moments[] = {
+        {"заваривает чай", kitchen}, {"перекусывает", kitchen}, {"вытирает стол", kitchen},
+        {"разминает спину", hall}, {"поправляет подушку", hall}, {"поправляет причёску", bath},
+        {"складывает полотенце", bath}, {"показывает мем", hall},
+    };
+    Config cfg;
+    cfg.igor_at_home_weekdays = true;
+    bool seen[2][8] = {};
+    bool returned_to_work = false;
+    bool replied_to_meme = false;
+    for (int day = 0; day < 7; ++day) {
+        int weekday_moments = 0;
+        World world;
+        for (int sec = 8 * 3600; sec < 23 * 3600; sec += 5) {
+            const Clock t = at(day0(day) + sec);
+            life_at(t, cfg, world);
+            int active = 0;
+            for (int who = 0; who < 2; ++who) {
+                const auto &hero = world.hero[who];
+                const auto &other = world.hero[1 - who];
+                for (unsigned i = 0; i < sizeof(moments) / sizeof(*moments); ++i) {
+                    if (std::strcmp(hero.doing, moments[i].name) != 0) continue;
+                    seen[who][i] = true;
+                    ++active;
+                    CHECK(hero.room == moments[i].room && hero.visible && world.focus == hero.room &&
+                          world.story == -1 && !hero.draw.pyjamas, "%s in a suitable room and context", hero.doing);
+                    if (i == 7) {
+                        CHECK(other.room == hall && other.visible && pose_seated(other.draw.pose) &&
+                              std::abs(hero.draw.x - other.draw.x) >= 23,
+                              "show the meme to a seated partner without hiding either face");
+                        replied_to_meme |= other.draw.eyes == Eyes::happy;
+                    }
+                    if (day == 0 && who == 1 && sec >= 10 * 3600 && sec < 12 * 3600) {
+                        World later;
+                        life_at(at(t.seconds + 120), cfg, later);
+                        returned_to_work |= std::strcmp(later.hero[1].doing, "работает") == 0;
+                        life_at(t, cfg, later);
+                        CHECK(std::strcmp(later.hero[who].doing, hero.doing) == 0 &&
+                              later.hero[who].draw.x == hero.draw.x &&
+                              later.hero[who].draw.pose == hero.draw.pose, "wake into the same moment");
+                    }
+                }
+            }
+            CHECK(active <= 1, "one household moment at a time");
+            if (day < 5 && sec >= 10 * 3600 && sec < 12 * 3600) {
+                CHECK(world.hero[0].room == outside && !world.hero[0].visible,
+                      "a break cannot bring the absent hero home");
+                weekday_moments += active;
+            }
+        }
+        if (day < 5) CHECK(weekday_moments >= 240, "weekday %d has room for breaks during work", day);
+    }
+    for (int who = 0; who < 2; ++who)
+        for (auto &chore : seen[who])
+            CHECK(chore, "hero %d sees every kind of household moment over the week", who);
+    CHECK(returned_to_work, "Igor resumes work after a break");
+    CHECK(replied_to_meme, "the other hero reacts to a meme");
+}
+
 // The dated stories come on their day and on no other.
 static void test_dated_stories() {
     Config cfg;
@@ -548,6 +608,7 @@ int main() {
     test_clock();
     test_deterministic();
     test_stories_and_days();
+    test_home_moments();
     test_dated_stories();
     test_positions();
     test_continuity();

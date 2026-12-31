@@ -628,6 +628,12 @@ void face_side(Frame &f, const Placer &p, int hy, const ActorDraw &a, bool blink
 }
 
 void draw_item(Frame &f, Item item, int hx, int hy) {
+    if (item == Item::towel) {
+        f.rect(hx - 3, hy - 3, hx + 3, hy + 1, HC_INK);
+        f.rect(hx - 2, hy - 2, hx + 2, hy, HC_CREAM);
+        f.line(hx - 2, hy, hx + 2, hy, 0, HC_DENIM);
+        return;
+    }
     const int id = item_sprite(item);
     if (id < 0) return;
     const home_sprite_t &s = home_sprites[id];
