@@ -156,14 +156,14 @@ $$('.sheet-backdrop').forEach(backdrop => backdrop.addEventListener('click', eve
 
 const houseGroups = {
   interior: { label: 'Комната', filters: [['Все комнаты', null], ['Зал', [0, 5, 6, 7]], ['Кухня', [1]], ['Ванная', [2]]] },
-  clothes: { label: 'Персонаж', filters: [['Оба персонажа', [3, 4]], ['Софа', [3]], ['Игорь', [4]]] },
+  clothes: { label: 'Персонаж', filters: [['Оба персонажа', null], ['Софа', [0]], ['Игорь', [1]]] },
 };
 let houseCategory = 'interior';
 let houseData = null;
 let houseBusy = false;
 let houseVersion = 0;
 const pendingPurchases = new Map();
-const isClothing = item => item.slot === 3 || item.slot === 4;
+const isClothing = item => item.hero !== null;
 const coinsLabel = new Intl.PluralRules('ru');
 
 function coinsText(value) {
@@ -191,7 +191,7 @@ function renderHouse() {
   $('#houseWallet').textContent = coinsText(coins);
   const slots = houseGroups[houseCategory].filters[Number($('#houseFilter').value)][1];
   const cards = items.filter(item => isClothing(item) === (houseCategory === 'clothes') &&
-    (!slots || slots.includes(item.slot))).map(item => {
+    (!slots || slots.includes(houseCategory === 'clothes' ? item.hero : item.slot))).map(item => {
     const equipped = worn[item.slot] === item.id;
     const available = owned.includes(item.id);
     const clothing = isClothing(item);
@@ -206,7 +206,8 @@ function renderHouse() {
     name.textContent = item.name;
     const detail = document.createElement('p');
     detail.className = 'muted';
-    detail.textContent = equipped ? (clothing ? 'На персонаже' : 'В комнате') :
+    detail.textContent = equipped ? (item.slot === 10 || item.slot === 11 ? 'Выбрано для сна' :
+      clothing ? 'На персонаже' : 'В комнате') :
       available ? 'Куплено' : coinsText(item.price);
     text.append(name, detail);
     const button = document.createElement('button');

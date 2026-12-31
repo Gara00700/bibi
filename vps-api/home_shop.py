@@ -51,8 +51,33 @@ ITEMS = [
     (3, 20, "Свитер «Черника»", "#777edf"),
     (4, 20, "Кардиган «Лес»", "#3f7972"),
     (4, 20, "Кардиган «Космос»", "#554a81"),
+    (3, 26, "Платье Вишня", "#b24369"),
+    (3, 26, "Платье Сирень", "#ae8de0"),
+    (8, 16, "Юбка Морская", "#3d79ad"),
+    (8, 16, "Юбка Персик", "#d58166"),
+    (8, 15, "Шорты Джинс", "#546fad"),
+    (8, 15, "Шорты Мята", "#69ab96"),
+    (10, 22, "Пижама Облака", "#90a7e5"),
+    (10, 22, "Пижама Малинка", "#d87c9e"),
+    (12, 10, "Бант Клубничка", "#ff547a"),
+    (12, 12, "Серьги Жемчуг", "#f7e5cd"),
+    (12, 12, "Кулон Сердце", "#ffbd73"),
+    (4, 18, "Футболка Океан", "#548fb8"),
+    (4, 18, "Футболка Кораллы", "#db7960"),
+    (4, 18, "Футболка Молоко", "#e7d5bb"),
+    (9, 15, "Шорты Графит", "#5b5f73"),
+    (9, 15, "Шорты Песок", "#c4a174"),
+    (11, 22, "Пижама Звёзды", "#606aa9"),
+    (11, 22, "Пижама Сосны", "#598e7c"),
+    (13, 12, "Очки Круглые", "#84533a"),
+    (13, 10, "Значок Молния", "#f7c65d"),
 ]
-SLOTS = 8
+LEGACY_SLOTS = 8
+LEGACY_ITEMS = 30
+SLOTS = 14
+DRESSES = (30, 31)
+SOFA_TOP = 3
+SOFA_BOTTOM = 8
 
 
 def initialize(db):
@@ -95,13 +120,15 @@ def reward(db, couple_id, reason, day):
     return add
 
 
-def state(db, couple_id, day):
-    """GET pet/home for the keychain: WALLET <coins>, OWN <items...>, WORN <slot>:<item>...
-    The day's look at the keychain counts once."""
+def state(db, couple_id, day, wardrobe=False):
+    """The day's look at the keychain counts once, in both protocol versions."""
     reward(db, couple_id, "daily", day)
     wallet = snapshot(db, couple_id)
-    owned = " ".join(map(str, wallet["owned"])) or "-"
-    active = " ".join(f"{slot}:{item}" for slot, item in enumerate(wallet["worn"]) if item >= 0) or "-"
+    if wardrobe:
+        return style_line(wallet)
+    owned = " ".join(str(item) for item in wallet["owned"] if item < LEGACY_ITEMS) or "-"
+    worn = legacy_worn(wallet["worn"])
+    active = " ".join(f"{slot}:{item}" for slot, item in enumerate(worn) if item >= 0) or "-"
     return f"WALLET {wallet['coins']}\nOWN {owned}\nWORN {active}\n"
 
 
@@ -112,18 +139,42 @@ def worn_items(db, couple_id):
     return worn
 
 
-def snapshot(db, couple_id):
+def legacy_worn(worn):
+    return [item if item < LEGACY_ITEMS else -1 for item in worn[:LEGACY_SLOTS]]
+
+
+def snapshot(db, couple_id, start=True):
+    coins = _wallet(db, couple_id) if start else db.execute(
+        "SELECT COALESCE((SELECT coins FROM home_wallets WHERE couple_id=?), -1)", (couple_id,)).fetchone()[0]
     return {
-        "coins": _wallet(db, couple_id),
+        "coins": coins,
         "owned": [row[0] for row in db.execute(
             "SELECT item FROM home_owned WHERE couple_id=? ORDER BY item", (couple_id,))],
         "worn": worn_items(db, couple_id),
     }
 
 
+def style_line(wallet):
+    owned = sum(1 << item for item in wallet["owned"])
+    worn = " ".join(map(str, wallet["worn"]))
+    return f"STYLE {wallet['coins']} {owned:x} {worn}\n"
+
+
 def catalogue():
-    return [{"id": item, "slot": slot, "price": price, "name": name, "color": color}
+    sofa, igor = (3, 8, 10, 12), (4, 9, 11, 13)
+    return [{"id": item, "slot": slot, "price": price, "name": name, "color": color,
+             "hero": 0 if slot in sofa else 1 if slot in igor else None}
             for item, (slot, price, name, color) in enumerate(ITEMS)]
+
+
+def _equip(db, couple_id, item):
+    slot = ITEMS[item][0]
+    if item in DRESSES:
+        db.execute("DELETE FROM home_worn WHERE couple_id=? AND slot=?", (couple_id, SOFA_BOTTOM))
+    elif slot == SOFA_BOTTOM:
+        db.execute("DELETE FROM home_worn WHERE couple_id=? AND slot=? AND item IN (?,?)",
+                   (couple_id, SOFA_TOP, *DRESSES))
+    db.execute("INSERT OR REPLACE INTO home_worn VALUES (?,?,?)", (couple_id, slot, item))
 
 
 def buy(db, couple_id, item, op):
@@ -151,7 +202,7 @@ def buy(db, couple_id, item, op):
                        (ITEMS[item][1], couple_id, ITEMS[item][1]))
             db.execute("INSERT INTO home_owned VALUES (?,?)", (couple_id, item))
             # A new thing is put on at once.
-            db.execute("INSERT OR REPLACE INTO home_worn VALUES (?,?,?)", (couple_id, ITEMS[item][0], item))
+            _equip(db, couple_id, item)
             reply = f"BOUGHT {coins - ITEMS[item][1]}\n"
         db.execute("INSERT INTO home_operations VALUES (?,?,?)", (couple_id, op, reply))
         db.execute("COMMIT")
@@ -171,7 +222,13 @@ def wear(db, couple_id, item, slot=None, expected=None):
         return "OK\n"
     if not 0 <= item < len(ITEMS):
         return None
-    if not db.execute("SELECT 1 FROM home_owned WHERE couple_id=? AND item=?", (couple_id, item)).fetchone():
-        return "NOT_OWNED\n"
-    db.execute("INSERT OR REPLACE INTO home_worn VALUES (?,?,?)", (couple_id, ITEMS[item][0], item))
-    return "OK\n"
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        owned = db.execute("SELECT 1 FROM home_owned WHERE couple_id=? AND item=?", (couple_id, item)).fetchone()
+        if owned:
+            _equip(db, couple_id, item)
+        db.execute("COMMIT")
+    except Exception:
+        db.execute("ROLLBACK")
+        raise
+    return "OK\n" if owned else "NOT_OWNED\n"

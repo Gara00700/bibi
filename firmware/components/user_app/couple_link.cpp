@@ -1,4 +1,5 @@
 #include "couple_link.h"
+#include "home_shop.h"
 
 #include <cinttypes>
 #include <cstdio>
@@ -164,15 +165,17 @@ void couple_link_run(const CoupleStatus &status) {
                 std::snprintf(path, sizeof(path), "pet/buy/%" PRIu32 "/%" PRIu32, ask_arg & 0xFF, ask_arg >> 8);
                 break;
             case CoupleRequest::wear: std::snprintf(path, sizeof(path), "pet/wear/%" PRIu32, ask_arg); break;
-            case CoupleRequest::wear_off: std::snprintf(path, sizeof(path), "pet/wear/off/%" PRIu32, ask_arg); break;
+            case CoupleRequest::wear_off:
+                std::snprintf(path, sizeof(path), "pet/wear/off/%u/%" PRIu32,
+                              static_cast<unsigned>(home::shop_item(ask_arg).slot), ask_arg);
+                break;
             default: std::snprintf(path, sizeof(path), "pet/cmd/%" PRIu32, ask_arg); break;
         }
         const bool shop = ask == CoupleRequest::shop || ask == CoupleRequest::buy || ask == CoupleRequest::wear ||
                           ask == CoupleRequest::wear_off;
         const bool ok = ask == CoupleRequest::shop || call(path, true, reply, sizeof(reply));
         if (!ok) ESP_LOGW(TAG, "%s: no answer", path);
-        const bool state = shop && call("pet/home", false, shop_page, sizeof(shop_page) - 1) &&
-                           std::strncmp(shop_page, "WALLET ", 7) == 0;
+        const bool state = shop && call("pet/home?wardrobe=2", false, shop_page, sizeof(shop_page) - 1);
         if (lvgl_lock(1000)) {
             request = CoupleRequest::none;
             if (ask != CoupleRequest::shop) bibi_couple_reply(ask, ok ? reply : nullptr);

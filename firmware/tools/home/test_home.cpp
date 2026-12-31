@@ -13,6 +13,7 @@
 #include "home_prologue.h"
 #include "home_scene.h"
 #include "home_shake.h"
+#include "home_shop.h"
 
 using namespace home;
 
@@ -486,6 +487,59 @@ static void test_battery_trial() {
           "plugging in later does not overwrite the result");
 }
 
+static void test_wardrobe() {
+    ShopStyle style;
+    CHECK(shop_parse_style("STYLE 24 2000040000001 0 -1 -1 30 -1 -1 -1 -1 -1 -1 -1 -1 -1 49\n", style),
+          "read old and high item ids and all fourteen slots");
+    CHECK(style.coins == 24 && style.worn[sofa_top] == 30 && style.worn[igor_accessory] == 49,
+          "apply the wear on the matching slots");
+    CHECK(!shop_parse_style("STYLE 24 0 0 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1", style),
+          "malformed state cannot equip an unowned item");
+    CHECK(!shop_parse_style("STYLE 24 2000040000001 0 -1 -1 49 -1 -1 -1 -1 -1 -1 -1 -1 -1 30", style),
+          "malformed state cannot swap the two heroes' items");
+    CHECK(!shop_parse_style("STYLE 24 0 -1 -1 -1 -1 -1 -1 -1 -1", style), "reject incomplete state");
+    for (auto &item : style.worn) item = -1;
+    for (int item = 30; item < shop_items; ++item) {
+        const auto &thing = shop_item(item);
+        const int owner = shop_owner(item);
+        CHECK(owner == 0 || owner == 1, "garment belongs to a hero");
+        ActorDraw actor;
+        actor.who = owner == 0 ? Who::sofa : Who::igor;
+        actor.pyjamas = thing.cut == Cut::pajama;
+        actor.x = 77;
+        actor.y = 82;
+        for (const auto face : {Face::front, Face::left, Face::right, Face::back}) {
+            actor.face = face;
+            for (const auto pose : {Pose::stand, Pose::walk, Pose::sit, Pose::sit_side, Pose::sit_floor}) {
+                actor.pose = pose;
+                for (actor.frame = 0; actor.frame < 4; ++actor.frame) {
+                    Frame before, after;
+                    before.clear(0);
+                    after.clear(0);
+                    uint16_t ordinary[256], fitted[256];
+                    shop_apply(style.worn, -1);
+                    draw_actor(before, actor, 0);
+                    relight({}, ordinary);
+                    shop_apply(style.worn, item);
+                    draw_actor(after, actor, 0);
+                    relight({}, fitted);
+                    bool changed = false;
+                    for (int y = 0; y < H; ++y)
+                        for (int x = 0; x < W; ++x) {
+                            const auto next = after.at(x, y);
+                            CHECK(!next || (x >= 57 && x <= 97 && y >= 44 && y <= 92),
+                                  "item %d: no detached pixels", item);
+                            changed |= ordinary[before.at(x, y)] != fitted[next];
+                        }
+                    if (face == Face::front && pose == Pose::stand)
+                        CHECK(changed, "item %d: visible in the front fitting", item);
+                }
+            }
+        }
+    }
+    shop_apply(style.worn, -1);
+}
+
 int main() {
     test_battery_trial();
     test_shake();
@@ -502,6 +556,7 @@ int main() {
     test_traces();
     test_prologue();
     test_render_and_diff();
+    test_wardrobe();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

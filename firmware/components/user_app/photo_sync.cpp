@@ -41,7 +41,7 @@
 static const char *TAG = "BIBI_SYNC";
 // Album format 4 adds the TOGETHER line and reaction/anniversary notifications,
 // format 5 the PET line: notifications from the partner (couple_link.cpp).
-static constexpr char ALBUM_PATH[] = "album?display=7";
+static constexpr char ALBUM_PATH[] = "album?display=8";
 static int last_http_status;
 static std::atomic_bool pairing_locked{true};
 static std::atomic_bool reset_pending{false};
@@ -471,7 +471,7 @@ struct CoupleSummary {
     bool note_heart = false;
     char note[97] = {};
     bool decor_valid = false;
-    int8_t decor[home::shop_slots] = {};
+    home::ShopStyle style{};
 };
 
 static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, CoupleSummary &summary,
@@ -480,15 +480,20 @@ static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, Cou
     size_t received;
     count = 0;
     char url[128];
-    static int supported_display = 7;
+    static int supported_display = 8;
     static TickType_t probe_at = 0;
     const TickType_t now = xTaskGetTickCount();
-    int display = now - probe_at >= pdMS_TO_TICKS(60000) ? 7 : supported_display;
+    int display = now - probe_at >= pdMS_TO_TICKS(60000) ? 8 : supported_display;
     auto fetch = [&](const char *path) {
         bibi_device_url(url, sizeof(url), path);
         return read_bytes(url, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received);
     };
-    if (!fetch(display == 7 ? ALBUM_PATH : display == 6 ? "album?display=6" : "album?display=5")) return false;
+    if (!fetch(display == 8 ? ALBUM_PATH : display == 7 ? "album?display=7" :
+               display == 6 ? "album?display=6" : "album?display=5")) return false;
+    if (display == 8 && std::strncmp(list, "APT ", 4) != 0) {
+        display = 7;
+        if (!fetch("album?display=7")) return false;
+    }
     if (display == 7 && std::strncmp(list, "APT ", 4) != 0) {
         display = 6;
         if (!fetch("album?display=6")) return false;
@@ -533,23 +538,10 @@ static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, Cou
         }
         line = end + 1;
     }
-    if (std::strncmp(line, "DECOR ", 6) == 0) {
+    if (std::strncmp(line, "STYLE ", 6) == 0 || std::strncmp(line, "DECOR ", 6) == 0) {
         char *end = std::strchr(line, '\n');
         if (!end) return false;
-        char *part = line + 5;
-        summary.decor_valid = true;
-        for (int slot = 0; slot < home::shop_slots; ++slot) {
-            char *next;
-            const long item = std::strtol(part, &next, 10);
-            if (*part != ' ' || next == part || next > end || item < -1 || item >= home::shop_items ||
-                (item >= 0 && home::shop_item(item).slot != slot)) {
-                summary.decor_valid = false;
-                break;
-            }
-            summary.decor[slot] = static_cast<int8_t>(item);
-            part = next;
-        }
-        summary.decor_valid = summary.decor_valid && part == end;
+        summary.decor_valid = home::shop_parse_style(line, summary.style);
         line = end + 1;
     }
     pet = {};
@@ -1125,7 +1117,7 @@ static void sync_task(void *) {
                             summary = update;
                             if (wall_photo_version != update.frame_version) wall_open_requested = false;
                             wall_photo_version = update.frame_version;
-                            if (update.decor_valid) bibi_shop_decor(update.decor);
+                            if (update.decor_valid) bibi_shop_style(update.style, false);
                             fridge_has_heart = update.note_heart;
                             std::memcpy(fridge_message, update.note, sizeof(fridge_message));
                             for (const auto &frame : buffers)

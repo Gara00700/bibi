@@ -34,7 +34,7 @@ def build():
         subprocess.run(CC + ["-c", str(APP / "home_art.c"), "-O1", "-o", str(obj)], check=True)
     binary = OUT / "day"
     subprocess.run(CXX + ["-std=c++17", "-O2", "-Wall", "-Wextra", f"-I{APP}", str(HERE / "day.cpp")] +
-                   [str(APP / n) for n in ("home_gfx.cpp", "home_actor.cpp", "home_life.cpp", "home_scene.cpp", "home_prologue.cpp")] +
+                   [str(APP / n) for n in ("home_gfx.cpp", "home_actor.cpp", "home_shop.cpp", "home_life.cpp", "home_scene.cpp", "home_prologue.cpp")] +
                    [str(obj), "-o", str(binary)], check=True)
     return binary
 

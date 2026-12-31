@@ -18,7 +18,7 @@ struct CoupleStatus {
 };
 
 // The shop (vps-api/home_shop.py): shop reads the wallet; buy carries item | op << 8 (op: 1..2^24-1,
-// the same op is never spent twice); wear an item; wear_off a slot. Each is followed by bibi_shop_state.
+// the same op is never spent twice); wear and wear_off carry the item. Each is followed by bibi_shop_state.
 enum class CoupleRequest : uint8_t { none, wave, mood, meet, command, invite, reply, box_leave, box_open,
                                      shop, buy, wear, wear_off };
 
@@ -57,4 +57,5 @@ void bibi_hero_lines_reset();
 void bibi_hero_line(int command, int hero, const char *line);
 // The shared wallet after a shop request: WALLET/OWN/WORN lines, or nullptr offline.
 void bibi_shop_state(const char *state);
-void bibi_shop_decor(const int8_t *worn);
+namespace home { struct ShopStyle; }
+void bibi_shop_style(const home::ShopStyle &style, bool completed);

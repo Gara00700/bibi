@@ -1,5 +1,8 @@
 #include "home_shop.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 #include "home_gfx.h"
 
 namespace home {
@@ -14,7 +17,7 @@ struct Look {
 #define WALL_HALL {HC_PLUM, HC_PLUM_D, HC_PLUM_L, HC_PLUM_LZ, HC_PLUM_DLZ, HC_PLUM_LLZ}
 #define THREE(a, b, c) {a, b, c, a, b, c}
 
-const ShopItem items[shop_items] = {
+const ShopItem items[] = {
     {"Мятные стены", 0, 1, 15}, {"Персиковые стены", 0, 1, 15}, {"Стены ночное небо", 0, 1, 15},
     {"Лимонная кухня", 1, 0, 15}, {"Розовая кухня", 1, 0, 15}, {"Сливочная кухня", 1, 0, 15},
     {"Сиреневая плитка", 2, 2, 15}, {"Мятная плитка", 2, 2, 15}, {"Персиковая плитка", 2, 2, 15},
@@ -27,9 +30,29 @@ const ShopItem items[shop_items] = {
     {"Лавандовая кухня", 1, 0, 15}, {"Плитка Море", 2, 2, 15},
     {"Свитер Клубника", 3, 1, 20}, {"Свитер Черника", 3, 1, 20},
     {"Кардиган Лес", 4, 1, 20}, {"Кардиган Космос", 4, 1, 20},
+    {"Платье Вишня", sofa_top, 1, 26, Cut::dress, HC_CREAM},
+    {"Платье Сирень", sofa_top, 1, 26, Cut::dress, HC_WHITE},
+    {"Юбка Морская", sofa_bottom, 1, 16, Cut::skirt, HC_WHITE},
+    {"Юбка Персик", sofa_bottom, 1, 16, Cut::skirt, HC_CREAM},
+    {"Шорты Джинс", sofa_bottom, 1, 15, Cut::shorts, HC_CREAM},
+    {"Шорты Мята", sofa_bottom, 1, 15, Cut::shorts, HC_WHITE},
+    {"Пижама Облака", sofa_sleepwear, 1, 22, Cut::pajama, HC_WHITE},
+    {"Пижама Малинка", sofa_sleepwear, 1, 22, Cut::pajama, HC_CREAM},
+    {"Бант Клубничка", sofa_accessory, 1, 10, Cut::bow, HC_HEART},
+    {"Серьги Жемчуг", sofa_accessory, 1, 12, Cut::earrings, HC_WHITE},
+    {"Кулон Сердце", sofa_accessory, 1, 12, Cut::necklace, HC_GOLD_L},
+    {"Футболка Океан", igor_top, 1, 18, Cut::tee, HC_WHITE},
+    {"Футболка Кораллы", igor_top, 1, 18, Cut::tee, HC_CREAM},
+    {"Футболка Молоко", igor_top, 1, 18, Cut::tee, HC_DENIM},
+    {"Шорты Графит", igor_bottom, 1, 15, Cut::shorts, HC_CREAM},
+    {"Шорты Песок", igor_bottom, 1, 15, Cut::shorts, HC_WHITE},
+    {"Пижама Звёзды", igor_sleepwear, 1, 22, Cut::pajama, HC_GOLD_L},
+    {"Пижама Сосны", igor_sleepwear, 1, 22, Cut::pajama, HC_CREAM},
+    {"Очки Круглые", igor_accessory, 1, 12, Cut::glasses, HC_BROWN_D},
+    {"Значок Молния", igor_accessory, 1, 10, Cut::pin, HC_GOLD_L},
 };
 
-const Look looks[shop_items] = {
+const Look looks[] = {
     {WALL_HALL, THREE(0x5E8F84, 0x4B7469, 0x6FA295), 6},
     {WALL_HALL, THREE(0xC98B73, 0xA9705C, 0xDB9E86), 6},
     {WALL_HALL, THREE(0x3E4A7A, 0x2F3A63, 0x4F5C8F), 6},
@@ -60,15 +83,72 @@ const Look looks[shop_items] = {
     {{HC_PINK, HC_PINK_D}, {0x777EDF, 0x484EA5}, 2},
     {{HC_GREEN, HC_GREEN_D}, {0x3F7972, 0x24534D}, 2},
     {{HC_GREEN, HC_GREEN_D}, {0x554A81, 0x372C5A}, 2},
+    {{HC_PINK, HC_PINK_D}, {0xB24369, 0x81334F}, 2},
+    {{HC_PINK, HC_PINK_D}, {0xAE8DE0, 0x7359A8}, 2},
+    {{HC_LILAC, HC_LILAC_D}, {0x3D79AD, 0x2B5277}, 2},
+    {{HC_LILAC, HC_LILAC_D}, {0xD58166, 0xA85A49}, 2},
+    {{HC_LILAC, HC_LILAC_D}, {0x546FAD, 0x3B527F}, 2},
+    {{HC_LILAC, HC_LILAC_D}, {0x69AB96, 0x407967}, 2},
+    {{HC_PJ2, HC_PJ2_D}, {0x90A7E5, 0x596EAC}, 2},
+    {{HC_PJ2, HC_PJ2_D}, {0xD87C9E, 0x994F70}, 2},
+    {},
+    {},
+    {},
+    {{HC_GREEN, HC_GREEN_D}, {0x548FB8, 0x336185}, 2},
+    {{HC_GREEN, HC_GREEN_D}, {0xDB7960, 0xA64B39}, 2},
+    {{HC_GREEN, HC_GREEN_D}, {0xE7D5BB, 0xA98E79}, 2},
+    {{HC_DENIM, HC_DENIM_D}, {0x5B5F73, 0x393D4F}, 2},
+    {{HC_DENIM, HC_DENIM_D}, {0xC4A174, 0x90704A}, 2},
+    {{HC_PJ, HC_PJ_D}, {0x606AA9, 0x414976}, 2},
+    {{HC_PJ, HC_PJ_D}, {0x598E7C, 0x376354}, 2},
+    {},
+    {},
 };
 
 }  // namespace
 
 const ShopItem &shop_item(int item) { return items[item >= 0 && item < shop_items ? item : 0]; }
 
-bool shop_is_clothing(int item) {
-    const auto slot = shop_item(item).slot;
-    return slot == 3 || slot == 4;
+int shop_owner(int item) {
+    switch (shop_item(item).slot) {
+        case sofa_top: case sofa_bottom: case sofa_sleepwear: case sofa_accessory: return 0;
+        case igor_top: case igor_bottom: case igor_sleepwear: case igor_accessory: return 1;
+        default: return -1;
+    }
+}
+
+bool shop_is_clothing(int item) { return shop_owner(item) >= 0; }
+
+namespace {
+
+static_assert(sizeof(items) / sizeof(*items) == shop_items);
+static_assert(sizeof(looks) / sizeof(*looks) == shop_items);
+const ShopItem *active[shop_slots];
+
+}  // namespace
+
+const ShopItem *shop_active(ShopSlot slot) { return active[slot]; }
+
+bool shop_parse_style(const char *line, ShopStyle &style) {
+    ShopStyle parsed;
+    unsigned long long owned;
+    int used = 0;
+    if (std::sscanf(line, "STYLE %d %16llx%n", &parsed.coins, &owned, &used) != 2 ||
+        parsed.coins < -1 || (owned >> shop_items) != 0) return false;
+    parsed.owned = owned;
+    const char *part = line + used;
+    for (int slot = 0; slot < shop_slots; ++slot) {
+        if (*part != ' ' || part[1] == '\n' || part[1] == '\0') return false;
+        char *end;
+        const long item = std::strtol(part + 1, &end, 10);
+        if (end == part + 1 || item < -1 || item >= shop_items ||
+            (item >= 0 && (items[item].slot != slot || !(parsed.owned & (UINT64_C(1) << item))))) return false;
+        parsed.worn[slot] = static_cast<int8_t>(item);
+        part = end;
+    }
+    if (*part != '\n' && *part != '\0') return false;
+    style = parsed;
+    return true;
 }
 
 void shop_apply(const int8_t worn[shop_slots], int preview) {
@@ -76,7 +156,9 @@ void shop_apply(const int8_t worn[shop_slots], int preview) {
     for (int slot = 0; slot < shop_slots; ++slot) {
         int item = worn[slot];
         if (preview >= 0 && preview < shop_items && items[preview].slot == slot) item = preview;
+        active[slot] = nullptr;
         if (item < 0 || item >= shop_items || items[item].slot != slot) continue;
+        active[slot] = &items[item];
         const Look &look = looks[item];
         for (int i = 0; i < look.count; ++i) set_palette_override(look.index[i], look.rgb[i]);
     }

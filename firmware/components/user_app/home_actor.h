@@ -72,6 +72,7 @@ struct ActorDraw {
     Eyes eyes = Eyes::open;
     Mouth mouth = Mouth::smile;
     bool pyjamas = false;
+    bool fit_bottom = false;  // fitting-room preview reveals the skirt or shorts under a dress
     bool blush = false;
     Item item = Item::none;
     int braid_lag = 0;  // Sofa's braid trails behind fast moves

@@ -526,6 +526,42 @@ class PetTests(CoupleTests):
         self.assertEqual(self.json("POST", path, {"action": "remove", "item": 26}, self.her)["worn"][3], -1)
         self.assertEqual(self.json("POST", path, {"action": "wear", "item": 26}, self.me)["worn"][3], 26)
 
+    def test_wardrobe_reconnect_updates_both_keychains_and_handles_outfit_slots(self):
+        with app.ACCOUNTS.connect() as db:
+            db.execute("INSERT INTO home_wallets VALUES (?,?,?)", (1, 250, 0))
+
+        def shared_style(code, key):
+            line = self.line(self.album_lines(code, key, 8), "STYLE")
+            coins, mask, *worn = line.split()[1:]
+            return int(coins), int(mask, 16), list(map(int, worn))
+
+        start = shared_style(CODE_B, KEY_B)
+        self.assertEqual(start, (250, 0, [-1] * 14))
+        photo = self.upload(self.her)
+        path = "/app-api/couple/home-shop"
+        for item in (0, 32, 30, 38, 36, 41, 44, 46, 49):
+            self.assertEqual(self.json("POST", path, {"action": "buy", "item": item, "op": f"{item:032x}"},
+                                       self.me)["reply"], "BOUGHT")
+        # The second keychain was idle while all the changes happened.
+        new = shared_style(CODE_B, KEY_B)
+        self.assertEqual(new, shared_style(CODE_A, KEY_A))
+        coins, mask, worn = new
+        self.assertEqual(mask, sum(1 << item for item in (0, 32, 30, 38, 36, 41, 44, 46, 49)))
+        self.assertEqual(worn, [0, -1, -1, 30, 41, -1, -1, -1, -1, 44, 36, 46, 38, 49])
+        self.assertIn(photo, self.album_lines(CODE_A, KEY_A, 8))
+        self.assertEqual(self.line(self.album_lines(CODE_B, KEY_B, 7), "DECOR"), "DECOR 0 -1 -1 -1 -1 -1 -1 -1")
+        device_home = f"/api/devices/{CODE_B}/pet/home"
+        self.assertIn(b"WORN 0:0\n", self.call("GET", device_home, device=KEY_B)[1])
+        self.assertIn(b"STYLE ", self.call("GET", device_home + "?wardrobe=2", device=KEY_B)[1])
+        self.assertEqual(self.pet(CODE_B, KEY_B, "wear/32"), "OK\n")
+        updated = self.json("GET", path, cookie=self.me)
+        self.assertEqual((updated["worn"][3], updated["worn"][8], updated["worn"][12]), (-1, 32, 38))
+        self.assertEqual(self.pet(CODE_A, KEY_A, "wear/off/13/48"), "OK\n")
+        self.assertEqual(shared_style(CODE_B, KEY_B)[2][13], 49)
+        self.assertEqual(self.pet(CODE_A, KEY_A, "wear/off/13/49"), "OK\n")
+        self.assertEqual(shared_style(CODE_B, KEY_B)[2][13], -1)
+        self.assertEqual(self.json("POST", path, {"action": "wear", "item": 49}, self.her)["coins"], coins + 2)
+
     def test_moods_travel_to_the_partner(self):
         self.assertEqual(self.pet(CODE_A, KEY_A, "mood/3"), "OK\n")
         self.assertEqual(self.pet_line(CODE_B, KEY_B)[8:], ["mood", "3"])

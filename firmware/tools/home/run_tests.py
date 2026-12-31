@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as folder:
     subprocess.run([*CC, "-O1", "-c", str(APP / "home_art.c"), "-o", str(art)], check=True)
     binary = Path(folder) / "test_home"
     subprocess.run([*CXX, "-std=c++17", "-O1", "-Wall", "-Wextra", f"-I{APP}", str(HERE / "test_home.cpp"),
-                    *(str(APP / n) for n in ("home_gfx.cpp", "home_actor.cpp", "home_life.cpp", "home_scene.cpp",
+                    *(str(APP / n) for n in ("home_gfx.cpp", "home_actor.cpp", "home_shop.cpp", "home_life.cpp", "home_scene.cpp",
                                              "home_prologue.cpp")),
                     str(art), "-o", str(binary)], check=True)
     sys.exit(subprocess.run([str(binary)]).returncode)

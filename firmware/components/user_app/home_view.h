@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include "lvgl.h"
+#include "home_shop.h"
 
 // Moments the keychain can be felt for: a sound and a rhythm of vibration.
 enum class Feel : unsigned char { kiss, hug, laugh, tune, surprise, knock, light, sparkle, hello, heartbeat, tap };
@@ -36,7 +37,7 @@ struct HomeHooks {
     int64_t shower_until[2] = {};
     void (*save_shower)(const int64_t *until) = nullptr;
     // The shop (home_shop.h): false when a request already waits. The answer comes back
-    // through home_view_shop_reply and home_view_shop_state.
+    // through home_view_shop_reply and home_view_shop_sync.
     bool (*shop_buy)(int item) = nullptr;
     bool (*shop_wear)(int item, bool on) = nullptr;
     void (*shop_open)() = nullptr;           // ask the server for the wallet
@@ -93,13 +94,12 @@ int home_view_plan_text(char *out, int capacity);
 int home_view_perf_text(char *out, int capacity);
 
 // The shop: swipe up on the flat. The shared wallet (coins < 0: not known yet),
-// owned items as bits and the item worn in each of the 8 slots (-1 none).
+// owned items as bits and the item worn in each slot (-1 none).
 void home_view_open_shop();
 bool home_view_shop_open();
 void home_view_close_shop();
-void home_view_shop_state(int coins, uint32_t owned, const int8_t worn[8]);
+bool home_view_shop_sync(const home::ShopStyle &style, bool completed);
 // The server's answer to a purchase or a change: BOUGHT/POOR/OWNED/OK/NOT_OWNED, nullptr offline.
-bool home_view_shop_decor(const int8_t worn[8]);
 void home_view_shop_reply(const char *reply);
 void home_view_shop_step_for_preview(int step);
-void home_view_shop_clothing_for_preview();   // the next item, as a swipe does (previews)
+void home_view_shop_category_for_preview(int category);

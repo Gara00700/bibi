@@ -851,36 +851,38 @@ void bibi_couple_reply(CoupleRequest request, const char *reply) {
     }
 }
 
-void bibi_shop_decor(const int8_t *worn) {
-    if (home_view_shop_decor(worn)) save_blob("worn", worn, home::shop_slots);
+void bibi_shop_style(const home::ShopStyle &style, bool completed) {
+    if (home_view_shop_sync(style, completed)) save_blob("home_style", style.worn, sizeof(style.worn));
 }
 
-// WALLET <coins>\nOWN <item> ...|-\nWORN <slot>:<item> ...|-
 void bibi_shop_state(const char *state) {
-    if (!state) {
+    home::ShopStyle style;
+    if (state && home::shop_parse_style(state, style)) {
+        bibi_shop_style(style, true);
+        return;
+    }
+    if (!state || std::strncmp(state, "WALLET ", 7) != 0) {
         home_view_shop_reply(nullptr);
         return;
     }
-    int coins = -1;
-    uint32_t owned = 0;
-    int8_t worn[home::shop_slots];
-    for (auto &w : worn) w = -1;
+
+    // Older servers send only the original wallet and slots.
+    for (auto &item : style.worn) item = -1;
     for (const char *line = state; line && *line;) {
         int used = 0, a = 0, b = 0;
-        if (std::sscanf(line, "WALLET %d", &a) == 1) coins = a;
+        if (std::sscanf(line, "WALLET %d", &a) == 1) style.coins = a;
         else if (std::strncmp(line, "OWN ", 4) == 0) {
             for (const char *p = line + 4; std::sscanf(p, "%d%n", &a, &used) == 1; p += used)
-                if (a >= 0 && a < home::shop_items) owned |= 1u << a;
+                if (a >= 0 && a < home::shop_items) style.owned |= UINT64_C(1) << a;
         } else if (std::strncmp(line, "WORN ", 5) == 0) {
             for (const char *p = line + 5; std::sscanf(p, " %d:%d%n", &a, &b, &used) == 2; p += used)
-                if (a >= 0 && a < home::shop_slots && b >= 0 && b < home::shop_items) worn[a] = static_cast<int8_t>(b);
+                if (a >= 0 && a < home::legacy_shop_slots && b >= 0 && b < home::shop_items &&
+                    home::shop_item(b).slot == a) style.worn[a] = static_cast<int8_t>(b);
         }
         line = std::strchr(line, '\n');
         if (line) ++line;
     }
-    if (coins < 0) return;
-    bibi_shop_decor(worn);
-    home_view_shop_state(coins, owned, worn);
+    bibi_shop_style(style, true);
 }
 
 // ------------------------------------------------------------- startup
@@ -1678,7 +1680,7 @@ void user_ui_init(void) {
     };
     hooks.shop_wear = [](int item, bool on) {
         const bool sent = on ? couple_link_request(CoupleRequest::wear, static_cast<uint32_t>(item))
-                             : couple_link_request(CoupleRequest::wear_off, home::shop_item(item).slot);
+                             : couple_link_request(CoupleRequest::wear_off, item);
         if (!sent) say("Подожди секунду");
         return sent;
     };
@@ -1689,9 +1691,11 @@ void user_ui_init(void) {
     home_view_init(screen, hooks);
     bmi160_motion_init(i2c_dev.Get_I2cBusHandle());
     // What the flat wore last time, until the server tells.
-    int8_t worn[home::shop_slots];
-    for (auto &w : worn) w = -1;
-    if (load_blob("worn", worn, sizeof(worn))) home_view_shop_state(-1, 0, worn);
+    home::ShopStyle saved_style;
+    for (auto &item : saved_style.worn) item = -1;
+    if (load_blob("home_style", saved_style.worn, sizeof(saved_style.worn)) ||
+        load_blob("worn", saved_style.worn, home::legacy_shop_slots))
+        home_view_shop_sync(saved_style, false);
     gift_init();
     gift_set_reporters(home_view_plan_text, home_view_perf_text);
     lv_timer_create([](lv_timer_t *) { home_view_service(); }, 200, nullptr);

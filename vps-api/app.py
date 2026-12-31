@@ -351,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.device_album(code, couple_id, holder)
         elif action == "pet/home":
             with ACCOUNTS.connect() as db:
-                self.text(home_shop.state(db, couple_id, today()))
+                self.text(home_shop.state(db, couple_id, today(), urlparse(self.path).query == "wardrobe=2"))
         elif action == "pet/lines":
             with ACCOUNTS.connect() as db:
                 self.text(link.lines(db, couple_id, today()))
@@ -377,7 +377,7 @@ class Handler(BaseHTTPRequestHandler):
         DEVICE_SEEN[code] = (time.monotonic(),
                              int(build) if build.isascii() and build.isdecimal() and len(build) <= 9 else None)
         query = urlparse(self.path).query
-        display = int(query[8:]) if re.fullmatch(r"display=[1-7]", query) else 0
+        display = int(query[8:]) if re.fullmatch(r"display=[1-8]", query) else 0
         album = couple_album(couple_id)
         available = {str(version) for version in album}
         present = {str(version) for version in album_versions()}
@@ -403,8 +403,10 @@ class Handler(BaseHTTPRequestHandler):
             with ACCOUNTS.connect() as db:
                 note = self.fridge_note(db, couple_id, holder)
                 if display == 7:
-                    decor = " ".join(map(str, home_shop.worn_items(db, couple_id)))
+                    decor = " ".join(map(str, home_shop.legacy_worn(home_shop.worn_items(db, couple_id))))
                     lines.insert(0, f"DECOR {decor}\n")
+                elif display == 8:
+                    lines.insert(0, home_shop.style_line(home_shop.snapshot(db, couple_id, start=False)))
             frame = str(album[-1]) if album else "0"
             message = note["message"].encode().hex() if note is not None else ""
             heart = note["heart"] if note is not None else 0
@@ -518,6 +520,9 @@ class Handler(BaseHTTPRequestHandler):
                 reply = home_shop.wear(db, couple_id, numbers[0])
             elif name == "wear" and len(args) == 2 and args[0] == "off" and numbers[0] < home_shop.SLOTS:
                 reply = home_shop.wear(db, couple_id, 0, numbers[0])
+            elif (name == "wear" and len(args) == 3 and args[0] == "off" and numbers[1] < len(home_shop.ITEMS)
+                  and home_shop.ITEMS[numbers[1]][0] == numbers[0]):
+                reply = home_shop.wear(db, couple_id, numbers[1], numbers[0], expected=numbers[1])
             elif name == "seen" and len(args) == 1:
                 link.seen(db, code, numbers[0])
                 reply = "OK\n"

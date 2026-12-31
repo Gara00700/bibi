@@ -40,7 +40,7 @@ log = logging.getLogger("bibi")
 crash_log = open(LOG / f"crash{log_suffix}.log", "a", encoding="utf-8")
 faulthandler.enable(crash_log)
 lib = BUILD / "home.dylib"
-sources = [APP / x for x in ("home_gfx.cpp", "home_actor.cpp", "home_life.cpp", "home_scene.cpp", "home_prologue.cpp")]
+sources = [APP / x for x in ("home_gfx.cpp", "home_actor.cpp", "home_shop.cpp", "home_life.cpp", "home_scene.cpp", "home_prologue.cpp")]
 sources += [HERE / "bridge.cpp", APP / "home_art.c"]
 stamp = max(p.stat().st_mtime for p in sources + list(APP.glob("*.h")))
 if not lib.exists() or lib.stat().st_mtime < stamp:

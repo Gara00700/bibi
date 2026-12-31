@@ -1,4 +1,5 @@
 #include "home_actor.h"
+#include "home_shop.h"
 
 namespace home {
 namespace {
@@ -57,14 +58,91 @@ void shoe(Frame &f, int x0, int y, int w) {
     f.rect(x0, y - 1, x0 + w - 1, y - 1, HC_SHOE);
 }
 
-void arm(Frame &f, int sx, int sy, int ex, int ey, int hx, int hy, uint8_t sleeve, bool far = false) {
+void arm(Frame &f, int sx, int sy, int ex, int ey, int hx, int hy, uint8_t sleeve, bool far = false, bool short_sleeves = false) {
     f.line(sx, sy, ex, ey, 1, HC_INK);
     f.line(ex, ey, hx, hy, 1, HC_INK);
     f.rect(hx - 1, hy - 1, hx + 2, hy + 2, HC_INK);
     const uint8_t fill = far ? home_shade[sleeve] : sleeve;
-    f.line(sx, sy, ex, ey, 0, fill);
-    f.line(ex, ey, hx, hy, 0, fill);
+    const uint8_t skin = far ? HC_SKIN_D : HC_SKIN;
+    f.line(sx, sy, ex, ey, 0, short_sleeves ? skin : fill);
+    f.line(ex, ey, hx, hy, 0, short_sleeves ? skin : fill);
+    if (short_sleeves) f.line(sx, sy, (sx + ex) / 2, (sy + ey) / 2, 0, fill);
     f.rect(hx, hy, hx + 1, hy + 1, far ? HC_SKIN_D : HC_SKIN);
+}
+
+void short_top(Frame &f, int x, int y, bool side, bool back, uint8_t color, uint8_t accent, bool dress) {
+    const int half = side ? 4 : 6;
+    for (int row = 1; row <= 10; ++row) {
+        const int width = half - (row == 1 || row == 10 || (dress && row >= 6) ? 1 : 0);
+        f.rect(x - width - 1, y + row, x + width + 1, y + row, HC_INK);
+        if (row > 1 && row < 10) f.rect(x - width, y + row, x + width, y + row, color);
+    }
+    if (!back) {
+        f.rect(x - 1, y + 1, x + 1, y + 2, HC_SKIN);
+        if (dress) f.rect(x - half + 1, y + 8, x + half - 1, y + 8, accent);
+        else {
+            f.rect(x - 2, y + 5, x + 2, y + 5, accent);
+            f.rect(x - 1, y + 6, x + 1, y + 6, accent);
+        }
+    }
+}
+
+void skirt_layer(Frame &f, int x, int hem, bool side, bool seated, uint8_t color, uint8_t accent) {
+    const int rows = seated ? 5 : 6;
+    for (int row = 0; row < rows; ++row) {
+        const int half = (side ? 3 : 5) + row / 2;
+        const int y = hem - 2 + row;
+        f.rect(x - half - 1, y, x + half + 1, y, HC_INK);
+        if (row + 1 < rows) f.rect(x - half, y, x + half, y, row == rows - 2 ? accent : color);
+    }
+}
+
+void accessory_layer(Frame &f, const Placer &p, const ActorDraw &a, int head_y, int torso_y, const ShopItem &item) {
+    const bool side = a.face == Face::right || a.face == Face::left;
+    const auto c = item.accent;
+    if (a.face == Face::back && item.cut != Cut::bow) return;
+    switch (item.cut) {
+        case Cut::bow: {
+            const int x = side ? p.px(-5) : p.x - 6;
+            f.rect(x - 3, head_y + 4, x + 3, head_y + 6, HC_INK);
+            f.rect(x - 3, head_y + 5, x + 3, head_y + 5, c);
+            f.put(x, head_y + 4, HC_WHITE);
+            break;
+        }
+        case Cut::earrings:
+            if (side) f.rect(p.px(-4), head_y + 14, p.px(-4), head_y + 16, c);
+            else {
+                f.rect(p.x - 8, head_y + 14, p.x - 8, head_y + 16, c);
+                f.rect(p.x + 7, head_y + 14, p.x + 7, head_y + 16, c);
+            }
+            break;
+        case Cut::necklace:
+            f.rect(p.x - 1, torso_y + 3, p.x, torso_y + 4, c);
+            break;
+        case Cut::pin: {
+            const int x = side ? p.px(2) : p.x + 3;
+            f.put(x + 1, torso_y + 3, c);
+            f.rect(x, torso_y + 4, x + 1, torso_y + 4, c);
+            f.put(x, torso_y + 5, c);
+            break;
+        }
+        case Cut::glasses: {
+            auto lens = [&](int cx) {
+                f.rect(cx - 1, head_y + 9, cx + 1, head_y + 9, c);
+                f.rect(cx - 1, head_y + 14, cx + 1, head_y + 14, c);
+                f.rect(cx - 2, head_y + 10, cx - 2, head_y + 13, c);
+                f.rect(cx + 2, head_y + 10, cx + 2, head_y + 13, c);
+            };
+            if (side) lens(p.px(6));
+            else {
+                lens(p.x - 4);
+                lens(p.x + 3);
+                f.rect(p.x - 1, head_y + 10, p.x, head_y + 10, c);
+            }
+            break;
+        }
+        default: break;
+    }
 }
 
 struct ArmPose { int ex, ey, hx, hy; };
@@ -636,7 +714,17 @@ void draw_actor(Frame &f, const ActorDraw &in, uint32_t t) {
     const Look &look = looks[static_cast<int>(a.who)];
     const bool blink = blinking(a.who, t + (a.who == Who::igor ? 1700 : 0));
     const bool sofa = a.who == Who::sofa;
+    const auto *top = shop_active(sofa ? sofa_top : igor_top);
+    const auto *bottom = shop_active(sofa ? sofa_bottom : igor_bottom);
+    const auto *pajama = shop_active(sofa ? sofa_sleepwear : igor_sleepwear);
+    const auto *accessory = shop_active(sofa ? sofa_accessory : igor_accessory);
+    const bool dress = !a.pyjamas && !a.fit_bottom && top && top->cut == Cut::dress;
+    const bool tee = !a.pyjamas && top && top->cut == Cut::tee;
+    const bool skirt = !a.pyjamas && !dress && bottom && bottom->cut == Cut::skirt;
+    const bool shorts = !a.pyjamas && !dress && bottom && bottom->cut == Cut::shorts;
     const uint8_t sleeve = a.pyjamas ? look.sleeve_pj : look.sleeve;
+    const uint8_t pants = a.pyjamas && pajama ? look.sleeve_pj : look.pants;
+    const uint8_t pants_d = a.pyjamas && pajama ? home_shade[pants] : look.pants_d;
     // Breathing: the head rises a pixel for part of a slow cycle.
     const uint32_t breath_period = sofa ? 2600 : 3000;
     const int breath = (t % breath_period) < breath_period * 45 / 100 ? 1 : 0;
@@ -685,11 +773,15 @@ void draw_actor(Frame &f, const ActorDraw &in, uint32_t t) {
 
     Placer p{f, x, 0, flip};
 
+    auto lower_leg = [&](int x0, int y0, int x1, int y1, uint8_t color) {
+        leg(f, x0, y0, x1, y1, dress || skirt || shorts ? HC_SKIN : color);
+        if (shorts && y1 - y0 >= 2) f.rect(x0, y0, x1, y0 + (y1 - y0) / 2, color);
+    };
     // Legs.
     if (floor) {
         // Cross-legged: the knees out to the sides, the feet tucked in.
-        leg(f, x - 7, y - 3, x + 6, y - 1, look.pants);
-        f.rect(x - 1, y - 2, x, y - 1, look.pants_d);
+        lower_leg(x - 7, y - 3, x + 6, y - 1, pants);
+        if (!dress && !skirt) f.rect(x - 1, y - 2, x, y - 1, pants_d);
         shoe(f, x - 4, y, 3);
         shoe(f, x + 1, y, 3);
     } else if (!seated) {
@@ -697,46 +789,62 @@ void draw_actor(Frame &f, const ActorDraw &in, uint32_t t) {
             static const int8_t stride[4] = {0, 2, 0, -2};
             const int s = a.pose == Pose::walk ? stride[a.frame & 3] : 0;
             const int back = p.px(-1 - s), front = p.px(-1 + s);
-            leg(f, back - 1, y - 6, back + 1, y - 1, look.pants_d);
+            lower_leg(back - 1, y - 6, back + 1, y - 1, pants_d);
             shoe(f, flip ? back - 2 : back - 1, y, 4);
-            leg(f, front - 1, y - 6, front + 1, y - 1, look.pants);
+            lower_leg(front - 1, y - 6, front + 1, y - 1, pants);
             shoe(f, flip ? front - 2 : front - 1, y, 4);
         } else {
             const bool stepping = a.pose == Pose::dance || a.pose == Pose::walk;
             const int phase = a.pose == Pose::walk ? (a.frame >> 1) & 1 : a.frame & 1;
             const int lift_l = stepping && phase ? 1 : 0;
             const int lift_r = stepping && !phase ? 1 : 0;
-            leg(f, x - 4, y - 6 - lift_l, x - 2, y - 1 - lift_l, look.pants);
-            leg(f, x + 1, y - 6 - lift_r, x + 3, y - 1 - lift_r, look.pants);
+            lower_leg(x - 4, y - 6 - lift_l, x - 2, y - 1 - lift_l, pants);
+            lower_leg(x + 1, y - 6 - lift_r, x + 3, y - 1 - lift_r, pants);
             shoe(f, x - 5, y - lift_l, 4);
             shoe(f, x + 1, y - lift_r, 4);
         }
     } else if (side_seat) {
         const int hip = p.px(-1), knee = p.px(6);
-        leg(f, hip < knee ? hip : knee, y - 3, hip < knee ? knee : hip, y, look.pants);
+        leg(f, hip < knee ? hip : knee, y - 3, hip < knee ? knee : hip, y, dress || skirt ? HC_SKIN : pants);
         const int shin = p.px(5);
-        leg(f, shin - 1, y, shin + 1, y + 5, look.pants);
+        lower_leg(shin - 1, y, shin + 1, y + 5, pants);
         shoe(f, flip ? shin - 3 : shin - 1, y + 7, 4);
     } else {
-        leg(f, x - 4, y, x - 2, y + 3, look.pants);
-        leg(f, x + 1, y, x + 3, y + 3, look.pants);
+        lower_leg(x - 4, y, x - 2, y + 3, pants);
+        lower_leg(x + 1, y, x + 3, y + 3, pants);
         shoe(f, x - 5, y + 5, 4);
         shoe(f, x + 1, y + 5, 4);
     }
 
+    if (dress || skirt)
+        skirt_layer(f, x, hem, side, seated, dress ? sleeve : pants, dress ? top->accent : bottom->accent);
+
+    auto torso = [&] {
+        if (tee || dress) short_top(f, x, torso_y, side, a.face == Face::back, sleeve, top->accent, dress);
+        else if (side) p.sprite(a.pyjamas ? look.pj_side : look.torso_side, -7, torso_y);
+        else f.blit(a.pyjamas ? look.pj_front : a.face == Face::back ? look.torso_back : look.torso_front,
+                    x - 8, torso_y);
+        if (a.pyjamas && pajama && a.face != Face::back)
+            f.put(side ? p.px(3) : x + 3, torso_y + 5, pajama->accent);
+    };
+    auto dress_details = [&] {
+        if (accessory && (!a.pyjamas || accessory->cut == Cut::bow))
+            accessory_layer(f, p, a, head_y, torso_y, *accessory);
+    };
     const int sh_y = torso_y + 2;
     if (side) {
         ArmPose near, far;
         side_arms(a.pose, a.frame, near, far);
         // Far arm behind the body.
         const int fsx = p.px(1);
-        arm(f, fsx, sh_y, p.px(1 + far.ex), sh_y + far.ey, p.px(1 + far.hx), sh_y + far.hy, sleeve, true);
+        arm(f, fsx, sh_y, p.px(1 + far.ex), sh_y + far.ey, p.px(1 + far.hx), sh_y + far.hy, sleeve, true, tee || dress);
         if (sofa) p.sprite(HS_SOFA_HAIR_SIDE, -12 + a.braid_lag - sway, head_y + 13 + sway);
-        p.sprite(a.pyjamas ? look.pj_side : look.torso_side, -7, torso_y);
+        torso();
         p.sprite(look.head_side, -10, head_y);
         face_side(f, p, head_y, a, blink);
+        dress_details();
         const int nsx = p.px(0);
-        arm(f, nsx, sh_y, p.px(near.ex), sh_y + near.ey, p.px(near.hx), sh_y + near.hy, sleeve);
+        arm(f, nsx, sh_y, p.px(near.ex), sh_y + near.ey, p.px(near.hx), sh_y + near.hy, sleeve, false, tee || dress);
         if (a.item != Item::none) draw_item(f, a.item, p.px(near.hx), sh_y + near.hy);
         hat();
         return;
@@ -745,11 +853,12 @@ void draw_actor(Frame &f, const ActorDraw &in, uint32_t t) {
     if (a.face == Face::back) {
         ArmPose l, r;
         front_arms(a.pose, a.frame, l, r);
-        f.blit(a.pyjamas ? look.pj_front : look.torso_back, x - 8, torso_y);
-        arm(f, x - 6, sh_y, x - 6 + l.ex, sh_y + l.ey, x - 6 + l.hx, sh_y + l.hy, sleeve);
-        arm(f, x + 5, sh_y, x + 5 + r.ex, sh_y + r.ey, x + 5 + r.hx, sh_y + r.hy, sleeve);
+        torso();
+        arm(f, x - 6, sh_y, x - 6 + l.ex, sh_y + l.ey, x - 6 + l.hx, sh_y + l.hy, sleeve, false, tee || dress);
+        arm(f, x + 5, sh_y, x + 5 + r.ex, sh_y + r.ey, x + 5 + r.hx, sh_y + r.hy, sleeve, false, tee || dress);
         f.blit(look.head_back, x - 11, head_y);
         if (sofa) f.blit(HS_SOFA_HAIR_BACK, x - 9 + a.braid_lag, head_y + 15);
+        dress_details();
         hat();
         return;
     }
@@ -757,12 +866,13 @@ void draw_actor(Frame &f, const ActorDraw &in, uint32_t t) {
     ArmPose l, r;
     front_arms(a.pose, a.frame, l, r);
     if (sofa) f.blit(HS_SOFA_HAIR_FRONT, x - 11 + a.braid_lag, head_y + 13 + sway);
-    f.blit(a.pyjamas ? look.pj_front : look.torso_front, x - 8, torso_y);
+    torso();
     const int hx = x - 11;  // Keep the head, hair and neck aligned while seated.
     f.blit(look.head_front, hx, head_y);
     face_front(f, hx, head_y, a, blink, t);
-    arm(f, x - 6, sh_y, x - 6 + l.ex, sh_y + l.ey, x - 6 + l.hx, sh_y + l.hy, sleeve);
-    arm(f, x + 5, sh_y, x + 5 + r.ex, sh_y + r.ey, x + 5 + r.hx, sh_y + r.hy, sleeve);
+    dress_details();
+    arm(f, x - 6, sh_y, x - 6 + l.ex, sh_y + l.ey, x - 6 + l.hx, sh_y + l.hy, sleeve, false, tee || dress);
+    arm(f, x + 5, sh_y, x + 5 + r.ex, sh_y + r.ey, x + 5 + r.hx, sh_y + r.hy, sleeve, false, tee || dress);
     if (a.item != Item::none) {
         if (a.pose == Pose::hold || a.pose == Pose::type || a.pose == Pose::sit_read || a.pose == Pose::sit_type)
             draw_item(f, a.item, x, sh_y + 6);
