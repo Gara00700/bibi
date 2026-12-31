@@ -165,6 +165,7 @@ let houseVersion = 0;
 const pendingPurchases = new Map();
 const isClothing = item => item.hero !== null;
 const coinsLabel = new Intl.PluralRules('ru');
+const houseAtlasColumns = 8;
 
 function coinsText(value) {
   return `${value} ${{ one: 'монета', few: 'монеты', many: 'монет' }[coinsLabel.select(value)]}`;
@@ -197,10 +198,14 @@ function renderHouse() {
     const clothing = isClothing(item);
     const card = document.createElement('article');
     card.className = 'house-item';
-    const swatch = document.createElement('span');
-    swatch.className = 'house-swatch';
-    swatch.style.setProperty('--item-color', item.color);
-    swatch.setAttribute('aria-hidden', 'true');
+    const preview = document.createElement('span');
+    preview.className = 'house-preview';
+    preview.style.setProperty('--item-color', item.color);
+    const column = item.id % houseAtlasColumns;
+    const row = Math.floor(item.id / houseAtlasColumns);
+    const step = 100 / (houseAtlasColumns - 1);
+    preview.style.backgroundPosition = `${column * step}% ${row * step}%`;
+    preview.setAttribute('aria-hidden', 'true');
     const text = document.createElement('div');
     const name = document.createElement('h2');
     name.textContent = item.name;
@@ -218,7 +223,7 @@ function renderHouse() {
     button.setAttribute('aria-label', button.textContent + ' ' + item.name);
     button.disabled = houseBusy || (!available && coins < item.price && !pendingPurchases.has(item.id));
     button.addEventListener('click', () => changeHouse(item.id, equipped ? 'remove' : available ? 'wear' : 'buy'));
-    card.append(swatch, text, button);
+    card.append(preview, text, button);
     return card;
   });
   list.replaceChildren(...cards);

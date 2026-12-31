@@ -292,12 +292,15 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 }
 .house-list { display: grid; gap: 8px; margin-top: 14px; }
 .house-item {
-  display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  display: grid; grid-template-columns: 60px minmax(0, 1fr) auto; align-items: center; gap: 10px;
   margin: 0; padding: 10px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line);
 }
-.house-swatch {
-  width: 34px; height: 34px; border-radius: 10px; background: var(--item-color);
+.house-preview {
+  width: 60px; height: 60px; border-radius: 10px;
+  background: var(--item-color) url("house-items.webp?v=1") no-repeat;
+  background-size: 800% 800%;
   box-shadow: inset 0 0 0 1px #fff4;
+  image-rendering: pixelated;
 }
 .house-item h2 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
 .house-item p { margin: 2px 0 0; font-size: 12px; }
