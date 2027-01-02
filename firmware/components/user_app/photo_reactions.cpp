@@ -8,7 +8,7 @@
 #include <cstdlib>
 
 namespace {
-// Shaded 116 px icons from tools/pet/make_reaction_art.py. The animation
+// Shaded 116 px icons from tools/reactions/make_reaction_art.py. The animation
 // below was tuned for 13 px icons, where the chosen reaction sat at scale
 // 2300. icon_scale() maps that to 256, so the resting icon is a plain blit
 // without the cost of scaling.

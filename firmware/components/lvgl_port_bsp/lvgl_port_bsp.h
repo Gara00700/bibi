@@ -3,7 +3,7 @@
 
 void Lvgl_PortInit(void);
 
-void Lcd_SetBacklight(uint8_t brig);
+bool Lcd_SetBacklight(uint8_t brightness);
 
 bool lvgl_lock(int timeout_ms);
 void lvgl_unlock(void);

@@ -109,14 +109,16 @@ async function photoToRgb565(dataUrl) {
   return out;
 }
 
-function pet(mood, duration = 2600) {
-  const image = $('#petImage');
+// The home picture: Sofa and Igor; a short cheer after sending something.
+function cheer(duration = 2600) {
+  const image = $('#heroImage');
   const disc = $('.hero .disc');
-  image.src = `pet-${mood}.webp`;
-  disc.classList.toggle('bounce', mood !== 'idle');
-  clearTimeout(pet.timer);
-  pet.timer = setTimeout(() => {
-    image.src = 'pet-idle.webp';
+  if (!image) return;
+  image.src = 'heroes-love.webp';
+  disc.classList.add('bounce');
+  clearTimeout(cheer.timer);
+  cheer.timer = setTimeout(() => {
+    image.src = 'heroes-home.webp';
     disc.classList.remove('bounce');
   }, duration);
 }
@@ -131,10 +133,16 @@ function setScreen(name) {
 }
 $$('[data-tab]').forEach(button => button.addEventListener('click', () => setScreen(button.dataset.tab)));
 
+const refreshPending = new Map();
 function refresh(name = $('.screen.active')?.dataset.screen) {
-  if (name === 'home' || name === 'dates') { loadTogether(); loadMoments(); }
-  if (name === 'album') loadMoments();
-  if (name === 'devices') loadDevices();
+  if (!name || refreshPending.has(name)) return;
+  const jobs = name === 'home' || name === 'dates' ? [loadTogether(), loadMoments(), ...(name === 'home' ? [loadFridgeNote()] : [])]
+    : name === 'album' ? [loadMoments()]
+    : name === 'devices' ? [loadDevices()]
+    : name === 'together' ? [loadMoods()]
+    : name === 'house' ? [loadHouse()] : [];
+  const pending = Promise.allSettled(jobs).finally(() => refreshPending.delete(name));
+  refreshPending.set(name, pending);
 }
 
 function openSheet(sheet) { sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); }
@@ -144,9 +152,142 @@ $$('.sheet-backdrop').forEach(backdrop => backdrop.addEventListener('click', eve
   if (event.target === backdrop) closeSheet(backdrop);
 }));
 
+// ------------------------------------------------------------- shared home
+
+const houseGroups = {
+  interior: { label: 'Комната', filters: [['Все комнаты', null], ['Зал', [0, 5, 6, 7]], ['Кухня', [1]], ['Ванная', [2]]] },
+  clothes: { label: 'Персонаж', filters: [['Оба персонажа', null], ['Софа', [0]], ['Игорь', [1]]] },
+};
+let houseCategory = 'interior';
+let houseData = null;
+let houseBusy = false;
+let houseVersion = 0;
+const pendingPurchases = new Map();
+const isClothing = item => item.hero !== null;
+const coinsLabel = new Intl.PluralRules('ru');
+const houseAtlasColumns = 8;
+
+function coinsText(value) {
+  return `${value} ${{ one: 'монета', few: 'монеты', many: 'монет' }[coinsLabel.select(value)]}`;
+}
+
+function setHouseCategory(category) {
+  houseCategory = category;
+  const group = houseGroups[category];
+  $('#houseFilterLabel').textContent = group.label;
+  $('#houseFilter').replaceChildren(...group.filters.map(([name], index) => new Option(name, index)));
+  $$('[data-house-category]').forEach(button =>
+    button.setAttribute('aria-pressed', String(button.dataset.houseCategory === category)));
+  renderHouse();
+}
+
+function renderHouse() {
+  const list = $('#houseItems');
+  if (!houseData) {
+    list.replaceChildren();
+    $('#houseWallet').textContent = '';
+    return;
+  }
+  const { coins, items, owned, worn } = houseData;
+  $('#houseWallet').textContent = coinsText(coins);
+  const slots = houseGroups[houseCategory].filters[Number($('#houseFilter').value)][1];
+  const cards = items.filter(item => isClothing(item) === (houseCategory === 'clothes') &&
+    (!slots || slots.includes(houseCategory === 'clothes' ? item.hero : item.slot))).map(item => {
+    const equipped = worn[item.slot] === item.id;
+    const available = owned.includes(item.id);
+    const clothing = isClothing(item);
+    const card = document.createElement('article');
+    card.className = 'house-item';
+    const preview = document.createElement('span');
+    preview.className = 'house-preview';
+    preview.style.setProperty('--item-color', item.color);
+    const column = item.id % houseAtlasColumns;
+    const row = Math.floor(item.id / houseAtlasColumns);
+    const step = 100 / (houseAtlasColumns - 1);
+    preview.style.backgroundPosition = `${column * step}% ${row * step}%`;
+    preview.setAttribute('aria-hidden', 'true');
+    const text = document.createElement('div');
+    const name = document.createElement('h2');
+    name.textContent = item.name;
+    const detail = document.createElement('p');
+    detail.className = 'muted';
+    detail.textContent = equipped ? (item.slot === 10 || item.slot === 11 ? 'Выбрано для сна' :
+      clothing ? 'На персонаже' : 'В комнате') :
+      available ? 'Куплено' : coinsText(item.price);
+    text.append(name, detail);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'secondary';
+    button.textContent = equipped ? (clothing ? 'Снять' : 'Вернуть') :
+      available ? (clothing ? 'Надеть' : 'Применить') : 'Купить';
+    button.setAttribute('aria-label', button.textContent + ' ' + item.name);
+    button.disabled = houseBusy || (!available && coins < item.price && !pendingPurchases.has(item.id));
+    button.addEventListener('click', () => changeHouse(item.id, equipped ? 'remove' : available ? 'wear' : 'buy'));
+    card.append(preview, text, button);
+    return card;
+  });
+  list.replaceChildren(...cards);
+}
+
+async function loadHouse() {
+  if (houseBusy) return;
+  const version = houseVersion;
+  if (!houseData) $('#houseStatus').textContent = 'Загружаем магазин…';
+  try {
+    const data = await request('couple/home-shop');
+    if (version !== houseVersion) return;
+    houseData = data;
+    for (const id of houseData.owned) pendingPurchases.delete(id);
+    $('#houseStatus').textContent = '';
+    $('#houseRetry').hidden = true;
+    renderHouse();
+  } catch (_) {
+    if (version !== houseVersion) return;
+    $('#houseStatus').textContent = 'Магазин пока недоступен';
+    $('#houseRetry').hidden = false;
+  }
+}
+
+async function changeHouse(item, action) {
+  if (houseBusy) return;
+  const version = ++houseVersion;
+  houseBusy = true;
+  const data = { item, action };
+  if (action === 'buy') {
+    const op = pendingPurchases.get(item) || crypto.randomUUID().replace(/-/g, '');
+    pendingPurchases.set(item, op);
+    data.op = op;
+  }
+  renderHouse();
+  try {
+    const updated = await request('couple/home-shop', data);
+    if (version !== houseVersion) return;
+    houseData = { ...houseData, ...updated };
+    pendingPurchases.delete(item);
+    $('#houseStatus').textContent = updated.reply === 'POOR' ? 'Монет пока не хватает' :
+      updated.reply === 'NOT_OWNED' ? 'Этой вещи пока нет в покупках' :
+      updated.reply === 'BOUGHT' ? 'Куплено и применено' : 'Сохранено';
+  } catch (_) {
+    if (version !== houseVersion) return;
+    $('#houseStatus').textContent = 'Связь прервалась. Попробуй ещё раз';
+    $('#houseRetry').hidden = false;
+  } finally {
+    if (version === houseVersion) {
+      houseBusy = false;
+      renderHouse();
+    }
+  }
+}
+
+$$('[data-house-category]').forEach(button => button.addEventListener('click', () =>
+  setHouseCategory(button.dataset.houseCategory)));
+$('#houseFilter').addEventListener('change', renderHouse);
+$('#houseRetry').addEventListener('click', loadHouse);
+setHouseCategory(houseCategory);
+
 // ------------------------------------------------------------------- home
 
-let togetherData = { care: { people: 0, feed: 0, play: 0 }, dates: [], togetherSince: null, togetherDays: -1 };
+let togetherData = { dates: [], togetherSince: null, togetherDays: -1 };
 async function loadTogether() {
   try {
     togetherData = await request('couple/together');
@@ -169,12 +310,42 @@ async function loadTogether() {
   } else {
     $('#nextDate').textContent = '';
   }
-  const care = togetherData.care;
-  $('#careLine').textContent = care.people >= 2 ? 'Сегодня вы оба позаботились о псе. Он счастлив!'
-    : care.people === 1 ? 'Сегодня о псе позаботился один из вас. Ждём второго!'
-    : 'Пёс ждёт, что о нём сегодня позаботятся.';
   renderDates();
 }
+
+async function loadFridgeNote() {
+  const panel = $('#receivedFridgeNote');
+  try {
+    const { note } = await request('couple/fridge-note');
+    panel.hidden = !note;
+    panel.textContent = note ? [note.message, note.heart ? '♥' : ''].filter(Boolean).join(' ') : '';
+  } catch (_) {
+    panel.hidden = true;
+  }
+}
+
+$('#fridgeNoteForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const field = $('#fridgeMessage');
+  const heart = $('#fridgeHeart');
+  const message = field.value.trim();
+  if ((!message && !heart.checked) || new TextEncoder().encode(message).length > 96) {
+    toast('Добавь сердечко или напиши короткую записку');
+    return;
+  }
+  const button = event.currentTarget.querySelector('button');
+  button.disabled = true;
+  try {
+    await request('couple/fridge-note', { message, heart: heart.checked });
+    field.value = '';
+    heart.checked = false;
+    toast('Записка отправлена');
+  } catch (error) {
+    toast(error.message === 'no_partner' ? 'Сначала пригласи половинку' : 'Записка не отправилась');
+  } finally {
+    button.disabled = false;
+  }
+});
 
 $('#setTogether').addEventListener('click', () => { setScreen('dates'); $('#sinceDate').focus(); });
 $('#openPhoto').addEventListener('click', () => openPhoto());
@@ -184,25 +355,196 @@ $('#latestCard').addEventListener('click', () => {
   if (latest) openViewer(latest);
 });
 
-$$('[data-care], #thinkingOfYou').forEach(button => button.addEventListener('click', async () => {
-  const action = button.dataset.care || 'heart';
+$('#thinkingOfYou').addEventListener('click', async () => {
+  const button = $('#thinkingOfYou');
   button.disabled = true;
   try {
-    const result = await request('couple/together', { action });
-    if (action === 'heart') {
-      pet('love');
-      toast(state.partnerName ? `Сердечко летит: ${state.partnerName}` : 'Сердечко отправлено');
-    } else {
-      pet('happy');
-      togetherData.care = result.care;
-      loadTogether();
-    }
+    await request('couple/together', { action: 'heart' });
+    cheer();
+    toast(state.partnerName ? `Сердечко летит: ${state.partnerName}` : 'Сердечко отправлено');
   } catch (_) {
     toast('Не получилось. Попробуй ещё раз.');
   } finally {
     button.disabled = false;
   }
+});
+
+$('#missYou').addEventListener('click', async () => {
+  const button = $('#missYou');
+  button.disabled = true;
+  try {
+    const result = await request('couple/wave', {});
+    if (result.ok) {
+      cheer();
+      toast('«Скучаю» летит на брелок половинки');
+    } else {
+      toast(`Только что отправляли. Ещё через ${result.wait} с`);
+    }
+  } catch (_) {
+    toast('Не получилось. Нужен брелок половинки и связь.');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// ------------------------------------------------------------------ moods
+
+const INVITES = { 1: ['тянется тебя обнять', 'Прилипай'], 2: ['зовёт гулять на 15 минут', 'Уже в кроссах'],
+  3: ['зовёт на чай и созвон', 'Ставлю чайник'] };
+
+async function loadMoods() {
+  try {
+    const data = await request('couple/moods');
+    renderMoods(data.moods);
+    const invite = data.invite && INVITES[data.invite.kind];
+    $('#inviteCard').hidden = !invite;
+    if (invite) {
+      $('#inviteTitle').textContent = `${state.partnerName || 'Половинка'} ${invite[0]}`;
+      $('#inviteYes').textContent = invite[1];
+    }
+  } catch (_) {
+    // keep what is shown
+  }
+}
+
+async function answerInvite(answer) {
+  try {
+    const result = await request('couple/invite/reply', { answer });
+    toast(result.reply === 'OK' ? (answer === 1 ? 'Герои уже вместе!' : 'Обнимашка летит') : 'Приглашение уже устарело');
+  } catch (_) {
+    toast('Не получилось. Попробуй ещё раз.');
+  }
+  loadMoods();
+}
+$('#inviteYes').addEventListener('click', () => answerInvite(1));
+$('#inviteLater').addEventListener('click', () => answerInvite(2));
+
+$$('[data-invite]').forEach(button => button.addEventListener('click', async () => {
+  button.disabled = true;
+  try {
+    const result = await request('couple/invite', { kind: Number(button.dataset.invite) });
+    toast(result.ok ? 'Позвали! Ждём ответа на брелоке' : `Уже позвали. Ещё через ${result.wait} с`);
+  } catch (_) {
+    toast('Не получилось. Нужен брелок половинки и связь.');
+  } finally {
+    button.disabled = false;
+  }
 }));
+
+$('#leaveBox').addEventListener('click', async () => {
+  try {
+    await request('couple/box', {});
+    toast('Сюрприз ждёт в зале на брелоке половинки');
+  } catch (_) {
+    toast('Не получилось. Нужен брелок половинки и связь.');
+  }
+});
+
+// together.cpp on the keychain: mood_word(), in this order, 1..8.
+const MOODS = [['Радуюсь', '😊'], ['Люблю', '😍'], ['Скучаю', '🥺'], ['Нет сил', '😴'],
+  ['Грущу', '😢'], ['Злюсь', '😠'], ['Много дел', '💼'], ['Болею', '🤒']];
+const moodText = mood => mood ? `${MOODS[mood.mood - 1][1]} ${MOODS[mood.mood - 1][0]}` : '—';
+
+function renderMoods(moods) {
+  $('#moodMine').textContent = moodText(moods?.me);
+  $('#moodPartner').textContent = moodText(moods?.partner);
+  $('#moodPartnerLabel').textContent = state.partnerName || 'вторая половинка';
+  $('#moodChoice').replaceChildren(...MOODS.map(([word, emoji], i) => {
+    const button = document.createElement('button');
+    const face = document.createElement('span');
+    face.textContent = emoji;
+    button.append(face, word);
+    button.classList.toggle('chosen', moods?.me?.mood === i + 1);
+    button.addEventListener('click', async () => {
+      try {
+        const result = await request('couple/mood', { mood: i + 1 });
+        toast(result.delivered ? `Половинка узнает: «${word}»` : 'Сохранили. Брелока половинки пока нет');
+        loadMoods();
+      } catch (_) {
+        toast('Не получилось. Попробуй ещё раз.');
+      }
+    });
+    return button;
+  }));
+}
+
+// ---------------------------------------------------------------- drawing
+
+// The keychain's palette (together.cpp), so a drawing looks the same on both.
+const DRAW_COLORS = ['#FFF4EA', '#FF8A5B', '#FF5E87', '#FFD95A', '#7DDBA3', '#8FB8FF'];
+const drawSheet = $('#drawSheet');
+const drawCanvas = $('#drawCanvas');
+const drawContext = drawCanvas.getContext('2d');
+let drawColor = DRAW_COLORS[1], drawLast = null, drawDirty = false;
+
+function clearDrawing() {
+  drawContext.fillStyle = '#000';
+  drawContext.fillRect(0, 0, SIDE, SIDE);
+  drawDirty = false;
+}
+
+function drawPoint(event) {
+  const box = drawCanvas.getBoundingClientRect();
+  return [(event.clientX - box.left) * SIDE / box.width, (event.clientY - box.top) * SIDE / box.height];
+}
+
+function drawTo(point) {
+  drawContext.strokeStyle = drawColor;
+  drawContext.lineWidth = 8;
+  drawContext.lineCap = drawContext.lineJoin = 'round';
+  drawContext.beginPath();
+  drawContext.moveTo(...(drawLast || point));
+  drawContext.lineTo(point[0] + (drawLast ? 0 : 0.1), point[1]);
+  drawContext.stroke();
+  drawLast = point;
+  drawDirty = true;
+}
+
+drawCanvas.addEventListener('pointerdown', event => {
+  drawCanvas.setPointerCapture(event.pointerId);
+  drawLast = null;
+  drawTo(drawPoint(event));
+});
+drawCanvas.addEventListener('pointermove', event => { if (drawLast) drawTo(drawPoint(event)); });
+['pointerup', 'pointercancel'].forEach(name => drawCanvas.addEventListener(name, () => { drawLast = null; }));
+
+$('#drawPalette').replaceChildren(...DRAW_COLORS.map(color => {
+  const button = document.createElement('button');
+  button.style.background = color;
+  button.setAttribute('aria-label', 'Цвет');
+  button.classList.toggle('chosen', color === drawColor);
+  button.addEventListener('click', () => {
+    drawColor = color;
+    $$('#drawPalette button').forEach(other => other.classList.toggle('chosen', other === button));
+  });
+  return button;
+}));
+
+$('#openDrawing').addEventListener('click', () => { clearDrawing(); openSheet(drawSheet); });
+$('#drawClear').addEventListener('click', clearDrawing);
+$('#drawSend').addEventListener('click', async () => {
+  if (!drawDirty) {
+    toast('Сначала нарисуй что-нибудь');
+    return;
+  }
+  const button = $('#drawSend');
+  button.disabled = true;
+  try {
+    // The same path as a photo: the drawing arrives on the partner's keychain.
+    const response = await fetch('/app-api/couple/photo', {
+      method: 'POST', headers: { 'content-type': 'application/x-bibi-rgb565' },
+      body: await photoToRgb565(drawCanvas.toDataURL('image/png')),
+    });
+    if (!response.ok) throw new Error(String(response.status));
+    closeSheet(drawSheet);
+    toast('Рисунок летит на брелок');
+    setScreen('album');
+  } catch (_) {
+    toast('Не удалось отправить рисунок');
+  } finally {
+    button.disabled = false;
+  }
+});
 
 // ------------------------------------------------------------------ album
 
@@ -451,7 +793,7 @@ $('#sinceForm').addEventListener('submit', async event => {
   try {
     const result = await request('couple/together', { action: 'since', date: $('#sinceDate').value });
     toast(`${result.togetherDays} ${daysWord(result.togetherDays)} вместе!`);
-    pet('love');
+    cheer();
     loadTogether();
   } catch (_) {
     toast('Проверь дату: она должна быть не позже сегодняшней');
@@ -647,7 +989,14 @@ $('#wifiForm').addEventListener('submit', async event => {
     try {
       await ble.ssid.writeValueWithResponse(encoder.encode(ssid));
       await ble.password.writeValueWithResponse(encoder.encode($('#wifiPassword').value));
-      await ble.command.writeValueWithResponse(Uint8Array.of(1));
+      // 1: the keychain decides, 2: the phone's hotspot, 3: home. Builds before 16 know only 1.
+      const kind = Number($('#wifiKind').value) || 1;
+      try {
+        await ble.command.writeValueWithResponse(Uint8Array.of(kind));
+      } catch (error) {
+        if (kind === 1) throw error;
+        await ble.command.writeValueWithResponse(Uint8Array.of(1));
+      }
     } catch (_) {
       bleState('Брелок не принял сеть', 'Открой на брелоке PWR → Wi‑Fi', true);
       return;
@@ -691,6 +1040,9 @@ function showStep(step) {
   app.inert = true;
   registration.classList.add('open');
   registration.setAttribute('aria-hidden', 'false');
+  registration.classList.toggle('landing', step === 'welcome');
+  if (registration.dataset.step && registration.dataset.step !== step) registration.scrollTop = 0;
+  registration.dataset.step = step;
   $$('.step').forEach(item => item.classList.toggle('active', item.dataset.registerStep === step));
 }
 
@@ -774,6 +1126,8 @@ async function joinInvite() {
 }
 
 $('#startRegistration').addEventListener('click', () => showAccount('register'));
+$('[data-create-account]').addEventListener('click', () => showAccount('register'));
+$('[data-login-link]').addEventListener('click', event => { event.preventDefault(); showAccount('login'); });
 $('#existingAccount').addEventListener('click', () => showAccount('login'));
 $('#switchAccountMode').addEventListener('click', () => showAccount(accountMode === 'register' ? 'login' : 'register'));
 $('#accountBack').addEventListener('click', () => showStep('welcome'));
@@ -819,6 +1173,13 @@ async function signOut() {
   } finally {
     location.reload();
   }
+  ++houseVersion;
+  houseBusy = false;
+  houseData = null;
+  pendingPurchases.clear();
+  $('#houseStatus').textContent = '';
+  $('#houseRetry').hidden = true;
+  setHouseCategory('interior');
 }
 ['#pairLogout', '#inviteLogout', '#signOutButton'].forEach(selector => $(selector).addEventListener('click', signOut));
 $('#profileButton').addEventListener('click', () => toast(state.name ? `Аккаунт: ${state.name}` : 'Биби'));
@@ -828,5 +1189,5 @@ request('session').then(useSession).catch(() => showStep('welcome'));
 // Keep the open screen fresh while the page is visible.
 setInterval(() => {
   if (!app.inert && !document.hidden) refresh();
-}, 8000);
+}, 3500);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !app.inert) refresh(); });

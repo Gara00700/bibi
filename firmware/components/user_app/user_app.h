@@ -7,5 +7,6 @@ LcdTouchPanel Custom_GetLcdTouchPanel(void);
 
 void user_app_init(void);
 void user_ui_init(void);
+void bibi_battery_test_request(bool start);
 
 #endif

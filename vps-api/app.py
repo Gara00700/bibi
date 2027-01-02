@@ -14,6 +14,9 @@ from datetime import date as Date, datetime
 from zoneinfo import ZoneInfo
 from accounts import Accounts, COOKIE_NAME, SESSION_TTL
 import couple
+import drawing
+import together as link
+import home_shop
 
 
 # The first BIBI was built with one shared key. It keeps working until it is
@@ -41,6 +44,7 @@ DEVICE_SEEN = {}
 ONLINE_WINDOW = 45
 DEVICE_PATH = re.compile(r"/api/devices/([^/]+)/(.+)")
 VERSION = re.compile(r"[1-9][0-9]{0,19}")
+SMALL = re.compile(r"0|[1-9][0-9]{0,9}")
 THUMB_SIDE = 116  # every 4th pixel of the 466 px photo
 THUMBS = {}       # version -> RGB565 bytes, a small cache for the album grid
 
@@ -242,6 +246,15 @@ class Handler(BaseHTTPRequestHandler):
                            delivered=details["delivered"] if details else None)
         self.json_response(200, payload)
 
+    @staticmethod
+    def fridge_note(db, couple_id, recipient):
+        return db.execute(
+            "SELECT message, heart FROM fridge_notes "
+            "WHERE couple_id=? AND recipient=? AND sender IN "
+            "(SELECT user_id FROM couple_members WHERE couple_id=?)",
+            (couple_id, recipient, couple_id),
+        ).fetchone()
+
     def web_get(self, path):
         user, info = self.web_user()
         if not info or not ACCOUNTS.devices_of(info["id"]):
@@ -249,6 +262,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "status":
             self.status(user, info)
+        elif path == "fridge-note":
+            with ACCOUNTS.connect() as db:
+                note = self.fridge_note(db, info["id"], user["id"])
+            self.json_response(200, {"note": dict(note) if note is not None else None})
+        elif path == "home-shop":
+            with ACCOUNTS.connect() as db:
+                state = home_shop.snapshot(db, info["id"])
+            self.json_response(200, {**state, "items": home_shop.catalogue()})
         elif path == "partner":
             self.json_response(200, {"name": info["partner_name"]})
         elif path == "moments":
@@ -275,9 +296,13 @@ class Handler(BaseHTTPRequestHandler):
             day = today()
             with ACCOUNTS.connect() as db:
                 self.json_response(200, {
-                    "care": couple.care_summary(db, info["id"], day), "dates": couple.dates(db, info["id"]),
+                    "dates": couple.dates(db, info["id"]),
                     "togetherSince": info["together_since"],
                     "togetherDays": couple.together_days(info["together_since"], day)})
+        elif path in ("moods", "pets"):
+            with ACCOUNTS.connect() as db:
+                self.json_response(200, {"moods": link.web_moods(db, user["id"], info["partner"]),
+                                         **link.web_together(db, info["id"], user["id"])})
         elif path.startswith(("photo/", "thumb/")):
             kind, _, version = path.partition("/")
             if not self.photo_visible(info["id"], version):
@@ -324,6 +349,15 @@ class Handler(BaseHTTPRequestHandler):
         if action == "album":
             with ALBUM_LOCK:
                 self.device_album(code, couple_id, holder)
+        elif action == "pet/home":
+            with ACCOUNTS.connect() as db:
+                self.text(home_shop.state(db, couple_id, today(), urlparse(self.path).query == "wardrobe=2"))
+        elif action == "pet/lines":
+            with ACCOUNTS.connect() as db:
+                self.text(link.lines(db, couple_id, today()))
+        elif action == "pet/near":
+            with ACCOUNTS.connect() as db:
+                self.text(link.near(db, couple_id, code, today()))
         elif action == "photo" or action.startswith("photo/"):
             with ALBUM_LOCK:
                 version = action.removeprefix("photo").removeprefix("/")
@@ -343,7 +377,7 @@ class Handler(BaseHTTPRequestHandler):
         DEVICE_SEEN[code] = (time.monotonic(),
                              int(build) if build.isascii() and build.isdecimal() and len(build) <= 9 else None)
         query = urlparse(self.path).query
-        display = int(query[8:]) if re.fullmatch(r"display=[1-4]", query) else 0
+        display = int(query[8:]) if re.fullmatch(r"display=[1-8]", query) else 0
         album = couple_album(couple_id)
         available = {str(version) for version in album}
         present = {str(version) for version in album_versions()}
@@ -362,6 +396,21 @@ class Handler(BaseHTTPRequestHandler):
             lines.insert(0, f"PAIR {count} {days} {event}\n")
             if display >= 4:
                 lines.insert(0, f"TOGETHER {together}\n")
+            if display >= 5:
+                with ACCOUNTS.connect() as db:
+                    lines.insert(0, link.status_line(db, couple_id, code))
+        if display >= 6:
+            with ACCOUNTS.connect() as db:
+                note = self.fridge_note(db, couple_id, holder)
+                if display == 7:
+                    decor = " ".join(map(str, home_shop.legacy_worn(home_shop.worn_items(db, couple_id))))
+                    lines.insert(0, f"DECOR {decor}\n")
+                elif display == 8:
+                    lines.insert(0, home_shop.style_line(home_shop.snapshot(db, couple_id, start=False)))
+            frame = str(album[-1]) if album else "0"
+            message = note["message"].encode().hex() if note is not None else ""
+            heart = note["heart"] if note is not None else 0
+            lines.insert(0, f"APT {frame} {heart} {message or '-'}\n")
         self.text("".join(lines))
 
     def device_post(self, code, action):
@@ -392,6 +441,10 @@ class Handler(BaseHTTPRequestHandler):
                     owner = db.execute("SELECT owner FROM couples WHERE id=?", (couple_id,)).fetchone()[0]
                     couple.react(db, couple_id, version, holder if holder is not None else owner, reaction)
                 self.text("SENT\n")
+            elif kind == "pet" and value == "drawing":
+                self.drawing(couple_id, holder)
+            elif kind == "pet":
+                self.pet_post(code, couple_id, value.split("/"))
             elif kind in ("delivered", "seen"):
                 if not VERSION.fullmatch(value):
                     self.error(400, "invalid_ack")
@@ -404,6 +457,79 @@ class Handler(BaseHTTPRequestHandler):
                 self.text("OK\n")
             else:
                 self.error(404, "not_found")
+
+    def drawing(self, couple_id, holder):
+        """A drawing from the keychain: its strokes become a photo for the partner."""
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            length = -1
+        if not 0 < length <= drawing.MOST_BYTES:
+            self.error(400, "invalid_drawing")
+            return
+        strokes = drawing.parse(self.rfile.read(length))
+        if strokes is None:
+            self.error(400, "invalid_drawing")
+            return
+        with ACCOUNTS.connect() as db:
+            sender = holder if holder is not None else db.execute(
+                "SELECT owner FROM couples WHERE id=?", (couple_id,)).fetchone()[0]
+        try:
+            save_photo(drawing.render(strokes), couple_id, sender)
+        except (OSError, sqlite3.Error) as error:
+            self.log_error("Could not store a drawing (%s)", type(error).__name__)
+            self.error(503, "storage_error")
+            return
+        self.text("OK\n")
+
+    def pet_post(self, code, couple_id, parts):
+        """pet/seen/<event>, pet/wave, pet/mood/<1..8>, pet/hand/<0|1>[/<seq>/<gap>...], pet/near/meet.
+        The old pets' addresses (me, visit, propose, ...) answer 400 now."""
+        name, args = parts[0], parts[1:]
+        words = {"near": ("meet",), "box": ("leave", "open"), "wear": ("off",)}
+        if not all(SMALL.fullmatch(arg) for arg in args if not (arg is args[0] and arg in words.get(name, ()))):
+            self.error(400, "invalid_pet")
+            return
+        numbers = [int(arg) for arg in args if arg.isdecimal()]
+        reply = None
+        with ACCOUNTS.connect() as db:
+            if name == "near" and args == ["meet"]:
+                reply = link.meet(db, couple_id, code, today())
+            elif name == "wave" and not args:
+                reply = link.wave(db, couple_id, code)
+            elif name == "mood" and len(args) == 1 and numbers[0] <= link.MOODS:
+                reply = link.mood(db, couple_id, code, numbers[0])
+            elif name == "hand" and args in (["0"], ["1"]):
+                reply = link.hand(db, couple_id, code, args == ["1"])
+            elif (name == "hand" and 3 <= len(args) <= 2 + link.TAP_BATCH and args[0] in ("0", "1")
+                  and numbers[1] <= 65535 and all(gap <= link.TAP_GAP_MAX for gap in numbers[2:])):
+                reply = link.hand(db, couple_id, code, args[0] == "1", numbers[1], numbers[2:])
+            elif name == "cmd" and len(args) == 1 and numbers[0] // 2 in link.RING:
+                hour = datetime.now(ZoneInfo("Europe/Moscow")).hour
+                reply = link.command(db, couple_id, code, numbers[0], hour, today())
+            elif name == "invite" and len(args) == 1 and 1 <= numbers[0] <= link.INVITES:
+                reply = link.invite(db, couple_id, code, numbers[0])
+            elif name == "reply" and len(args) == 1 and 1 <= numbers[0] <= link.ANSWERS:
+                reply = link.answer_invite(db, couple_id, code, numbers[0], today())
+            elif name == "box" and args in (["leave"], ["open"]):
+                reply = (link.leave_box(db, couple_id, code) if args == ["leave"]
+                         else link.open_box(db, couple_id, code, today()))
+            elif name == "buy" and len(args) == 2 and numbers[0] < len(home_shop.ITEMS):
+                reply = home_shop.buy(db, couple_id, numbers[0], args[1])
+            elif name == "wear" and len(args) == 1 and numbers[0] < len(home_shop.ITEMS):
+                reply = home_shop.wear(db, couple_id, numbers[0])
+            elif name == "wear" and len(args) == 2 and args[0] == "off" and numbers[0] < home_shop.SLOTS:
+                reply = home_shop.wear(db, couple_id, 0, numbers[0])
+            elif (name == "wear" and len(args) == 3 and args[0] == "off" and numbers[1] < len(home_shop.ITEMS)
+                  and home_shop.ITEMS[numbers[1]][0] == numbers[0]):
+                reply = home_shop.wear(db, couple_id, numbers[1], numbers[0], expected=numbers[1])
+            elif name == "seen" and len(args) == 1:
+                link.seen(db, code, numbers[0])
+                reply = "OK\n"
+        if reply is None:
+            self.error(400, "invalid_pet")
+        else:
+            self.text(reply)
 
     def firmware(self, binary):
         release = firmware_release()
@@ -508,7 +634,28 @@ class Handler(BaseHTTPRequestHandler):
             self.error(400, "invalid_fields")
             return
         with ALBUM_LOCK:
-            if path == "display":
+            if path == "home-shop":
+                self.web_home_shop(info["id"], data)
+            elif path == "fridge-note":
+                message = data.get("message", "")
+                heart = data.get("heart", False)
+                if (not isinstance(message, str) or type(heart) is not bool
+                    or any(not ch.isprintable() for ch in message)
+                    or len(message.encode("utf-8")) > 96 or not (message.strip() or heart)):
+                    self.error(400, "invalid_fridge_note")
+                    return
+                if info["partner"] is None:
+                    self.error(400, "no_partner")
+                    return
+                with ACCOUNTS.connect() as db:
+                    db.execute(
+                        "INSERT INTO fridge_notes (couple_id, recipient, sender, message, heart) VALUES (?, ?, ?, ?, ?) "
+                        "ON CONFLICT(couple_id, recipient) DO UPDATE SET sender=excluded.sender, "
+                        "message=excluded.message, heart=excluded.heart",
+                        (info["id"], info["partner"], user["id"], message.strip(), int(heart)),
+                    )
+                self.json_response(200, {"ok": True})
+            elif path == "display":
                 seconds = data.get("photoDisplaySeconds")
                 if type(seconds) is not int or seconds not in (5, 10, 30, 60):
                     self.error(400, "invalid_duration")
@@ -517,6 +664,42 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response(200, {"ok": True, "photoDisplaySeconds": seconds})
             elif path == "together":
                 self.together(user, info, data)
+            elif path in ("wave", "pets/wave"):
+                with ACCOUNTS.connect() as db:
+                    refused = link.web_wave(db, info["id"], user["id"])
+                if refused is None:
+                    self.json_response(200, {"ok": True})
+                elif refused == "no_partner":
+                    self.error(400, "no_partner")
+                else:
+                    self.json_response(200, {"ok": False, "wait": refused})
+            elif path in ("invite", "invite/reply", "box"):
+                me = f"user:{user['id']}"
+                value = data.get("kind") if path == "invite" else data.get("answer")
+                with ACCOUNTS.connect() as db:
+                    if path == "box":
+                        reply = link.leave_box(db, info["id"], me)
+                    elif path == "invite" and type(value) is int and 1 <= value <= link.INVITES:
+                        reply = link.invite(db, info["id"], me, value)
+                    elif path == "invite/reply" and type(value) is int and 1 <= value <= link.ANSWERS:
+                        reply = link.answer_invite(db, info["id"], me, value, today())
+                    else:
+                        self.error(400, "invalid_invite")
+                        return
+                word = reply.split()[0]
+                if word == "NO":
+                    self.error(400, "no_partner")
+                else:
+                    self.json_response(200, {"ok": word in ("OK", "INVITED"), "reply": word,
+                                             "wait": int(reply.split()[1]) if word == "WAIT" else 0})
+            elif path in ("mood", "pets/mood"):
+                value = data.get("mood")
+                if type(value) is not int or not 0 <= value <= link.MOODS:
+                    self.error(400, "invalid_mood")
+                    return
+                with ACCOUNTS.connect() as db:
+                    refused = link.web_mood(db, info["id"], user["id"], value)
+                self.json_response(200, {"ok": True, "delivered": refused is None})
             elif path.startswith("devices/"):
                 code = path.removeprefix("devices/")
                 if data.get("remove") is True:
@@ -533,13 +716,33 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.error(404, "not_found")
 
+    def web_home_shop(self, couple_id, data):
+        if not ACCOUNTS.devices_of(couple_id):
+            self.error(403, "pairing_required")
+            return
+        item = data.get("item")
+        action = data.get("action")
+        op = data.get("op")
+        if (type(item) is not int or not 0 <= item < len(home_shop.ITEMS) or
+            action not in ("buy", "wear", "remove") or
+            (action == "buy" and (not isinstance(op, str) or not re.fullmatch(r"[a-f0-9]{32}", op)))):
+            self.error(400, "invalid_item")
+            return
+        with ACCOUNTS.connect() as db:
+            if action == "buy":
+                reply = home_shop.buy(db, couple_id, item, "web:" + op)
+            elif action == "wear":
+                reply = home_shop.wear(db, couple_id, item)
+            else:
+                reply = home_shop.wear(db, couple_id, item, home_shop.ITEMS[item][0], expected=item)
+            state = home_shop.snapshot(db, couple_id)
+        self.json_response(200, {**state, "reply": reply.split()[0]})
+
     def together(self, user, info, data):
         couple_id = info["id"]
         action = data.get("action")
         with ACCOUNTS.connect() as db:
-            if action in ("feed", "play"):
-                result = {"care": couple.care(db, couple_id, user["id"], action, today())}
-            elif action == "heart":
+            if action == "heart":
                 targets = couple.recipients(db, couple_id, user["id"])
                 busy = db.execute("SELECT COUNT(*) FROM device_events WHERE seen=0 AND device IN (%s)"
                                   % ",".join("?" * len(targets)), targets).fetchone()[0] if targets else 0

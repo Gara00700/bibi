@@ -21,6 +21,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import couple
+import together as link
+import home_shop
 
 
 SESSION_TTL = 30 * 24 * 60 * 60
@@ -101,6 +103,14 @@ class Accounts:
                     user_id INTEGER PRIMARY KEY REFERENCES users(id),
                     couple_id INTEGER NOT NULL REFERENCES couples(id)
                 );
+                CREATE TABLE IF NOT EXISTS fridge_notes (
+                    couple_id INTEGER NOT NULL REFERENCES couples(id) ON DELETE CASCADE,
+                    recipient INTEGER NOT NULL REFERENCES users(id),
+                    sender INTEGER NOT NULL REFERENCES users(id),
+                    message TEXT NOT NULL,
+                    heart INTEGER NOT NULL,
+                    PRIMARY KEY (couple_id, recipient)
+                );
                 CREATE TABLE IF NOT EXISTS couple_invites (
                     couple_id INTEGER PRIMARY KEY REFERENCES couples(id),
                     digest TEXT NOT NULL,
@@ -114,6 +124,8 @@ class Accounts:
                 if name not in columns:
                     db.execute(f"ALTER TABLE devices ADD COLUMN {name} {kind}")
             couple.initialize(db)
+            link.initialize(db)
+            home_shop.initialize(db)
             if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
                 self.migrate_single_device(db)
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

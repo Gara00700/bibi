@@ -1,10 +1,15 @@
 #include "bibi_fonts.h"
 #include "photo_sync.h"
+#include "near.h"
 #include "bibi_ota.h"
 #include "bibi_server.h"
 #include "bibi_wifi.h"
 #include "haptics.h"
+#include "speaker.h"
 #include "photo_reactions.h"
+#include "couple_link.h"
+#include "home_scene.h"
+#include "home_shop.h"
 
 #include <cstring>
 #include <cstdlib>
@@ -34,8 +39,9 @@
 #include "services/gatt/ble_svc_gatt.h"
 
 static const char *TAG = "BIBI_SYNC";
-// Album format 4 adds the TOGETHER line and reaction/anniversary notifications.
-static constexpr char ALBUM_PATH[] = "album?display=4";
+// Album format 4 adds the TOGETHER line and reaction/anniversary notifications,
+// format 5 the PET line: notifications from the partner (couple_link.cpp).
+static constexpr char ALBUM_PATH[] = "album?display=8";
 static int last_http_status;
 static std::atomic_bool pairing_locked{true};
 static std::atomic_bool reset_pending{false};
@@ -53,6 +59,36 @@ struct PhotoFrame {
 };
 static PhotoFrame buffers[3];
 static PhotoFrame *latest_photo = nullptr;
+static uint64_t wall_photo_version;
+static uint64_t wall_thumb_version;
+static uint8_t wall_thumb[home::frame_photo_w * home::frame_photo_h];
+static bool wall_open_requested;
+static bool fridge_has_heart;
+static char fridge_message[97];
+
+const uint8_t *photo_sync_wall_thumb() {
+    return wall_photo_version && wall_thumb_version == wall_photo_version ? wall_thumb : nullptr;
+}
+
+const char *photo_sync_fridge_note(bool &heart) {
+    heart = fridge_has_heart;
+    return fridge_message;
+}
+
+static void cache_wall_thumb(const PhotoFrame &frame) {
+    if (!wall_photo_version || frame.version != wall_photo_version || wall_thumb_version == frame.version)
+        return;
+    for (int y = 0; y < home::frame_photo_h; ++y)
+        for (int x = 0; x < home::frame_photo_w; ++x) {
+            const int sx = (2 * x + 1) * photo_full_side / (2 * home::frame_photo_w);
+            const int sy = (2 * y + 1) * photo_full_side / (2 * home::frame_photo_h);
+            const size_t offset = 2 * (sy * photo_full_side + sx);
+            const uint16_t color = frame.pixels[offset] | (frame.pixels[offset + 1] << 8);
+            wall_thumb[y * home::frame_photo_w + x] = home::photo_palette_index(color);
+        }
+    wall_thumb_version = frame.version;
+}
+
 static PhotoFrame *current_photo = nullptr;
 static uint64_t album[ALBUM_CAPACITY];
 static size_t album_count = 0;
@@ -64,8 +100,8 @@ enum class ServerStatus { waiting, ready, retrying };
 static std::atomic<ServerStatus> album_connection{ServerStatus::waiting};
 static lv_image_dsc_t photo_dsc = {};
 static constexpr int32_t photo_closed_side = 2;
-static constexpr int32_t photo_border_only_side = 418;
-static constexpr int32_t photo_settle_start_side = 358;
+static constexpr int32_t photo_border_only_side = 318;
+static constexpr int32_t photo_settle_start_side = 214;
 static int32_t photo_side = photo_closed_side;
 static int32_t photo_render_side = photo_closed_side;
 static uint16_t *photo_preview_pixels = nullptr;
@@ -92,8 +128,9 @@ static uint32_t reaction_sequence;
 static uint32_t pending_reaction;
 static int32_t photo_start_side;
 static int32_t photo_target_side;
-static int32_t photo_transition_step;
-static int32_t photo_transition_steps;
+static int32_t photo_elapsed_ms;
+static int32_t photo_duration_ms;
+static uint32_t photo_last_tick;
 static unsigned photo_frames;
 static int64_t photo_transition_started;
 static int64_t photo_resample_us;
@@ -120,6 +157,7 @@ static const ble_uuid128_t status_uuid = BLE_UUID128_INIT(
 
 static std::atomic_bool ble_synced{false};
 static std::atomic<uint16_t> ble_connection{BLE_HS_CONN_HANDLE_NONE};
+static std::atomic_bool setup_advertising{false};  // the Wi-Fi setup's advertising, not «Рядом» (near.cpp)
 
 static bool copy_mbuf(struct os_mbuf *om, char *dst, size_t capacity) {
     const uint16_t length = OS_MBUF_PKTLEN(om);
@@ -152,8 +190,10 @@ static int gatt_access(uint16_t, uint16_t, ble_gatt_access_ctxt *ctxt, void *) {
         uint8_t command = 0;
         uint16_t copied = 0;
         if (ble_hs_mbuf_to_flat(ctxt->om, &command, 1, &copied) != 0 || copied != 1) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-        if (command != 1) return BLE_ATT_ERR_UNLIKELY;
-        const auto result = bibi_wifi_submit(pending_ssid, pending_password, -1, true);
+        // 1: let BIBI tell what the network is, 2: the phone's hotspot, 3: the home Wi-Fi.
+        if (command < 1 || command > 3) return BLE_ATT_ERR_UNLIKELY;
+        const WifiKind kind = command == 2 ? WifiKind::hotspot : command == 3 ? WifiKind::home : WifiKind::automatic;
+        const auto result = bibi_wifi_submit(pending_ssid, pending_password, kind, true);
         std::memset(pending_password, 0, sizeof(pending_password));
         return result == BibiWifiSubmit::queued ? 0 : BLE_ATT_ERR_UNLIKELY;
     }
@@ -206,9 +246,11 @@ static void ble_advertise() {
     rc = ble_gap_adv_start(own_addr_type, nullptr, BLE_HS_FOREVER, &params, gap_event, nullptr);
     if (rc != 0) ESP_LOGE(TAG, "BLE advertising start failed: %d", rc);
     else ESP_LOGI(TAG, "Bluetooth Wi-Fi setup open as %s", bibi_device_code());
+    setup_advertising = rc == 0;
 }
 
 static int gap_event(ble_gap_event *event, void *) {
+    if (event->type == BLE_GAP_EVENT_CONNECT || event->type == BLE_GAP_EVENT_ADV_COMPLETE) setup_advertising = false;
     if (event->type == BLE_GAP_EVENT_CONNECT) {
         ble_connection = event->connect.status == 0 ? event->connect.conn_handle : BLE_HS_CONN_HANDLE_NONE;
     } else if (event->type == BLE_GAP_EVENT_DISCONNECT) {
@@ -225,10 +267,12 @@ static void ble_update() {
     const bool wanted = bibi_wifi_setup_active();
     const uint16_t connection = ble_connection;
     if (wanted) {
+        // «Рядом» stops its own advertising within a second of the setup opening.
         if (connection == BLE_HS_CONN_HANDLE_NONE && !ble_gap_adv_active()) ble_advertise();
         return;
     }
-    if (ble_gap_adv_active()) {
+    if (setup_advertising) {
+        setup_advertising = false;
         ble_gap_adv_stop();
         ESP_LOGI(TAG, "Bluetooth Wi-Fi setup closed");
     }
@@ -244,6 +288,7 @@ static void ble_update() {
 static void ble_synced_cb() {
     ble_hs_util_ensure_addr(0);
     if (ble_hs_id_infer_auto(0, &own_addr_type) == 0) ble_synced = true;
+    near_ble_start();
 }
 
 static void ble_host_task(void *) {
@@ -298,6 +343,50 @@ static bool read_bytes(const char *url, uint8_t *dest, size_t capacity, size_t &
                  esp_err_to_name(opened), esp_http_client_get_status_code(client), tls_error, tls_flags);
     }
     esp_http_client_cleanup(client);
+    return ok;
+}
+
+bool bibi_device_call(const char *path, bool post, char *reply, size_t capacity, size_t &received) {
+    if (capacity < 2) return false;
+    char url[192];
+    bibi_device_url(url, sizeof(url), path);
+    return read_bytes(url, reinterpret_cast<uint8_t *>(reply), capacity - 1, received, nullptr, post);
+}
+
+bool bibi_device_send(const char *path, const uint8_t *body, size_t size, char *reply, size_t capacity,
+                      size_t &received) {
+    received = 0;
+    if (capacity < 2) return false;
+    char url[192];
+    bibi_device_url(url, sizeof(url), path);
+    auto client = bibi_http_client(url);
+    if (!client) return false;
+    esp_http_client_set_method(client, HTTP_METHOD_POST);
+    esp_http_client_set_header(client, "Content-Type", "application/octet-stream");
+    bool ok = false;
+    if (esp_http_client_open(client, static_cast<int>(size)) == ESP_OK) {
+        size_t sent = 0;
+        while (sent < size) {
+            const int count = esp_http_client_write(client, reinterpret_cast<const char *>(body + sent),
+                                                    static_cast<int>(size - sent));
+            if (count <= 0) break;
+            sent += count;
+        }
+        const int64_t length = sent == size ? esp_http_client_fetch_headers(client) : -1;
+        if (length >= 0 && esp_http_client_get_status_code(client) == 200 &&
+            static_cast<uint64_t>(length) < capacity) {
+            while (received < static_cast<size_t>(length)) {
+                const int count = esp_http_client_read(client, reply + received, length - received);
+                if (count <= 0) break;
+                received += count;
+            }
+            ok = received == static_cast<size_t>(length);
+        }
+        esp_http_client_close(client);
+    }
+    if (!ok) ESP_LOGW(TAG, "Upload failed: %s (HTTP %d)", url, esp_http_client_get_status_code(client));
+    esp_http_client_cleanup(client);
+    reply[received] = '\0';
     return ok;
 }
 
@@ -378,18 +467,95 @@ struct CoupleSummary {
     unsigned long long photo = 0;
     uint64_t next = 0;
     char kind[12] = {};
+    uint64_t frame_version = 0;
+    bool note_heart = false;
+    char note[97] = {};
+    bool decor_valid = false;
+    home::ShopStyle style{};
 };
 
-static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, CoupleSummary &summary) {
-    char list[ALBUM_CAPACITY * 21 + 160] = {};
+static bool read_album(uint64_t *versions, size_t &count, uint32_t &seconds, CoupleSummary &summary,
+                       CoupleStatus &pet) {
+    char list[ALBUM_CAPACITY * 21 + 480] = {};
     size_t received;
     count = 0;
     char url[128];
-    bibi_device_url(url, sizeof(url), ALBUM_PATH);
-    if (!read_bytes(url, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received)) {
-        return false;
+    static int supported_display = 8;
+    static TickType_t probe_at = 0;
+    const TickType_t now = xTaskGetTickCount();
+    int display = now - probe_at >= pdMS_TO_TICKS(60000) ? 8 : supported_display;
+    auto fetch = [&](const char *path) {
+        bibi_device_url(url, sizeof(url), path);
+        return read_bytes(url, reinterpret_cast<uint8_t *>(list), sizeof(list) - 1, received);
+    };
+    if (!fetch(display == 8 ? ALBUM_PATH : display == 7 ? "album?display=7" :
+               display == 6 ? "album?display=6" : "album?display=5")) return false;
+    if (display == 8 && std::strncmp(list, "APT ", 4) != 0) {
+        display = 7;
+        if (!fetch("album?display=7")) return false;
     }
+    if (display == 7 && std::strncmp(list, "APT ", 4) != 0) {
+        display = 6;
+        if (!fetch("album?display=6")) return false;
+    }
+    if (display == 6 && std::strncmp(list, "APT ", 4) != 0) {
+        display = 5;
+        if (!fetch("album?display=5")) return false;
+    }
+    if (display != supported_display || now - probe_at >= pdMS_TO_TICKS(60000)) probe_at = now;
+    supported_display = display;
+    list[received] = '\0';
     char *line = list;
+    if (std::strncmp(line, "APT ", 4) == 0) {
+        char *end = std::strchr(line, '\n');
+        if (!end) return false;
+        *end = '\0';
+        unsigned long long version = 0;
+        unsigned heart = 0;
+        char encoded[193] = {};
+        if (std::sscanf(line + 4, "%llu %u %192s", &version, &heart, encoded) == 3 && heart <= 1) {
+            size_t length = std::strlen(encoded);
+            bool valid = std::strcmp(encoded, "-") == 0;
+            if (!valid && length > 0 && length % 2 == 0) {
+                valid = true;
+                for (size_t i = 0; i < length; i += 2) {
+                    const char *digits = "0123456789abcdef";
+                    const char *hi = std::strchr(digits, encoded[i]);
+                    const char *lo = std::strchr(digits, encoded[i + 1]);
+                    if (!hi || !lo || (hi == digits && lo == digits)) {
+                        valid = false;
+                        break;
+                    }
+                    summary.note[i / 2] = static_cast<char>((hi - digits) * 16 + (lo - digits));
+                }
+            }
+            if (valid) {
+                summary.frame_version = version;
+                summary.note_heart = heart != 0;
+            } else {
+                summary.note[0] = '\0';
+            }
+        }
+        line = end + 1;
+    }
+    if (std::strncmp(line, "STYLE ", 6) == 0 || std::strncmp(line, "DECOR ", 6) == 0) {
+        char *end = std::strchr(line, '\n');
+        if (!end) return false;
+        summary.decor_valid = home::shop_parse_style(line, summary.style);
+        line = end + 1;
+    }
+    pet = {};
+    if (std::strncmp(line, "PET ", 4) == 0) {
+        // A PET line this firmware cannot read must not stop the photos.
+        char *end = std::strchr(line, '\n');
+        if (!end) return false;
+        *end = '\0';
+        if (!couple_link_parse(line, pet)) ESP_LOGW(TAG, "Unknown PET line: %s", line);
+        line = end + 1;
+        if (std::strncmp(line, "PARTNER ", 8) == 0 && (end = std::strchr(line, '\n'))) {
+            line = end + 1;  // the partner's old pet name: not used any more
+        }
+    }
     if (std::strncmp(line, "TOGETHER ", 9) == 0) {
         char *end;
         const long days = std::strtol(line + 9, &end, 10);
@@ -438,6 +604,17 @@ static lv_area_t photo_area(lv_obj_t *object, int32_t side) {
             bounds.x1 + offset + side - 1, bounds.y1 + offset + side - 1};
 }
 
+// RGB565 is opaque. Never redraw the flat underneath a covered tile.
+// Outside the current square, keep the real background visible.
+static void photo_cover(lv_event_t *event) {
+    if (!current_photo) return;
+    const auto area = photo_area(photo_image, photo_render_side);
+    const auto *tile = lv_event_get_cover_area(event);
+    if (tile && tile->x1 >= area.x1 && tile->x2 <= area.x2 &&
+        tile->y1 >= area.y1 && tile->y2 <= area.y2)
+        lv_event_set_cover_res(event, LV_COVER_RES_COVER);
+}
+
 static void draw_photo(lv_event_t *event) {
     if (!current_photo) return;
     const auto area = photo_area(photo_image, photo_render_side);
@@ -450,7 +627,7 @@ static void draw_photo(lv_event_t *event) {
         return;
     }
 
-    // The final few percent reveal the edge of the correctly positioned
+    // The last part reveals the edge of the correctly positioned
     // full-size photo. Pixels already on screen do not have to move again.
     const auto previous_clip = layer->_clip_area;
     layer->_clip_area = {LV_MAX(area.x1, previous_clip.x1), LV_MAX(area.y1, previous_clip.y1),
@@ -518,13 +695,16 @@ static void render_photo_at(int32_t side, bool new_image = false) {
     if (!new_image && previous_side >= photo_border_only_side && side >= photo_border_only_side) {
         invalidate_photo_border(previous_side, side);
     } else {
-        const auto dirty = photo_area(photo_image, LV_MAX(previous_side, side));
+        // Keep the exposed border separate on close, so the still-covered
+        // centre also takes the fast path. All edges align to the LCD grid.
+        if (!new_image && previous_side > side) invalidate_photo_border(previous_side, side);
+        const auto dirty = photo_area(photo_image, new_image ? LV_MAX(previous_side, side) : side);
         lv_obj_invalidate_area(photo_image, &dirty);
     }
 }
 
 static bool set_photo_side(int32_t side) {
-    const int32_t even_side = side >= photo_border_only_side ? ((side - 2) & ~3) + 2 : side & ~1;
+    const int32_t even_side = (side & ~3) + 2;
     if (even_side == photo_side) return false;
     photo_side = even_side;
     render_photo_at(photo_side);
@@ -565,6 +745,7 @@ static void submit_reaction(PhotoReaction kind) {
     if (++reaction_sequence == 0) ++reaction_sequence;
     const ReactionJob job{current_photo->version, reaction_sequence, kind};
     if (reactions && xQueueSend(reactions, &job, 0) == pdPASS) {
+        speaker_play(Cue::reaction);
         pending_reaction = job.id;
         photo_reactions_pending();
     } else {
@@ -608,7 +789,11 @@ static void finish_photo_transition() {
 }
 
 static void photo_transition_tick(lv_timer_t *timer) {
-    const int32_t t = (++photo_transition_step * 1024) / photo_transition_steps;
+    // Pace by elapsed time, bounding jumps after a long LCD transfer.
+    const uint32_t now = lv_tick_get();
+    photo_elapsed_ms += LV_MIN(now - photo_last_tick, 48u);
+    photo_last_tick = now;
+    const int32_t t = LV_MIN(1024, photo_elapsed_ms * 1024 / photo_duration_ms);
     const int32_t eased = ease_smooth(t);
     const int32_t side = photo_start_side + (photo_target_side - photo_start_side) * eased / 1024;
     const auto frame_started = esp_timer_get_time();
@@ -618,7 +803,7 @@ static void photo_transition_tick(lv_timer_t *timer) {
         ++photo_reveal_frames;
     }
     photo_resample_us += esp_timer_get_time() - frame_started;
-    const bool done = photo_transition_step >= photo_transition_steps;
+    const bool done = t == 1024;
     const bool closing = photo_folding;
     if (done) {
         lv_timer_pause(timer);
@@ -659,8 +844,9 @@ static void animate_photo(bool fold) {
         return;
     }
     photo_start_side = photo_side;
-    photo_transition_step = 0;
-    photo_transition_steps = LV_MAX(5, 32 * std::abs(photo_target_side - photo_side) /
+    photo_last_tick = lv_tick_get();
+    photo_elapsed_ms = 0;
+    photo_duration_ms = LV_MAX(140, (fold ? 480 : 560) * std::abs(photo_target_side - photo_side) /
                                        (photo_full_side - photo_closed_side));
     photo_frames = 0;
     photo_resample_us = 0;
@@ -712,9 +898,24 @@ void photo_sync_toggle(void) {
     }
 }
 
+bool photo_sync_open_wall() {
+    if (photo_pairing_locked() || !wall_photo_version) return false;
+    for (auto &frame : buffers) {
+        if (frame.version == wall_photo_version && frame.pixels) {
+            show_photo(&frame);
+            return true;
+        }
+    }
+    wall_open_requested = true;
+    return true;
+}
+
 // Drops the album and closes the photo. Called with the LVGL lock held.
 static void forget_album() {
     latest_photo = nullptr;
+    wall_photo_version = wall_thumb_version = 0;
+    wall_open_requested = fridge_has_heart = false;
+    fridge_message[0] = '\0';
     current_photo = nullptr;
     album_count = 0;
     requested_photo = 0;
@@ -852,6 +1053,7 @@ static void sync_task(void *) {
     CoupleSummary summary;
     uint64_t seen = 0;
     uint64_t to_deliver = 0;
+    bool was_resting = false;
     while (true) {
         ble_update();
         if (bibi_wifi_ready() && !bibi_identity_ensure_key()) {
@@ -878,11 +1080,13 @@ static void sync_task(void *) {
         }
         if (bibi_wifi_ready()) {
             const TickType_t now = xTaskGetTickCount();
-            // Each poll is a TLS handshake. Poll every 5 s while someone may be
-            // looking at BIBI and every 15 s while the screen sleeps; touching
-            // BIBI brings the next poll forward at once.
-            const TickType_t interval = pdMS_TO_TICKS(bibi_ui_resting() ? 15000 : 5000);
-            if (now - last_poll >= interval) {
+            // Closing each TLS connection costs radio and CPU time. Keep the
+            // normal cadence when awake, and fetch promptly after a long sleep.
+            const bool resting = bibi_ui_resting();
+            const TickType_t interval = pdMS_TO_TICKS(resting ? 60000 : 2500);
+            const bool woke_up = was_resting && !resting;
+            was_resting = resting;
+            if (now - last_poll >= interval || (woke_up && now - last_poll >= pdMS_TO_TICKS(1000))) {
                 last_poll = now;
                 auto ack = [](const char *action, uint64_t id) {
                     if (!id) return false;
@@ -904,12 +1108,21 @@ static void sync_task(void *) {
                 size_t count;
                 uint32_t seconds = 0;
                 CoupleSummary update;
-                if (read_album(versions, count, seconds, update)) {
+                CoupleStatus pet;
+                if (read_album(versions, count, seconds, update, pet)) {
                     album_connection = ServerStatus::ready;
                     album_failures = 0;
                     if (lvgl_lock(1000)) {
                         if (!photo_pairing_locked()) {
                             summary = update;
+                            if (wall_photo_version != update.frame_version) wall_open_requested = false;
+                            wall_photo_version = update.frame_version;
+                            if (update.decor_valid) bibi_shop_style(update.style, false);
+                            fridge_has_heart = update.note_heart;
+                            std::memcpy(fridge_message, update.note, sizeof(fridge_message));
+                            for (const auto &frame : buffers)
+                                if (frame.pixels && frame.version == wall_photo_version)
+                                    cache_wall_thumb(frame);
                             bibi_couple_status(summary.surprises, summary.days, summary.together);
                             if (seconds) photo_display_seconds = seconds;
                             album_count = count;
@@ -917,6 +1130,7 @@ static void sync_task(void *) {
                         }
                         lvgl_unlock();
                     }
+                    couple_link_run(pet);
                 } else if (last_http_status == 401 || last_http_status == 403) {
                     lose_pairing();
                     continue;
@@ -931,7 +1145,7 @@ static void sync_task(void *) {
 
             PhotoFrame *spare = nullptr;
             uint64_t version = 0;
-            enum class Download { cache, incoming, event, manual };
+            enum class Download { cache, incoming, event, manual, wall };
             Download purpose = Download::cache;
             if (lvgl_lock(1000)) {
                 const bool pending_event = summary.event && summary.event != seen;
@@ -947,7 +1161,12 @@ static void sync_task(void *) {
                 } else if (may_show && summary.next) {
                     version = summary.next;
                     purpose = Download::incoming;
-                } else if (album_count && (!latest_photo || album[album_count - 1] != latest_photo->version)) {
+                } else if (!resting && wall_photo_version &&
+                           (wall_open_requested || wall_thumb_version != wall_photo_version)) {
+                    version = wall_photo_version;
+                    purpose = Download::wall;
+                } else if (!resting && album_count &&
+                           (!latest_photo || album[album_count - 1] != latest_photo->version)) {
                     const uint64_t newest = album[album_count - 1];
                     if (newest != summary.next && (!pending_event || newest != summary.photo)) version = newest;
                 }
@@ -977,12 +1196,18 @@ static void sync_task(void *) {
                 if (lvgl_lock(1000)) {
                     if (ok && !photo_pairing_locked()) {
                         spare->version = version;
+                        cache_wall_thumb(*spare);
+                        if (purpose == Download::wall && wall_open_requested && version == wall_photo_version) {
+                            wall_open_requested = false;
+                            if (bibi_photo_auto_ready()) show_photo(spare);
+                        }
                         if (album_count && album[album_count - 1] == version) latest_photo = spare;
                         if ((purpose == Download::event || purpose == Download::incoming) &&
                             bibi_photo_auto_ready()) {
                             show_photo(spare, true);
                             to_deliver = version;
                             if (purpose == Download::event) seen = summary.event;
+                            speaker_play(Cue::photo);
                             haptics_pulse();
                         } else if (purpose == Download::manual && photo_sync_is_open() &&
                                    !photo_folding && requested_photo == version) {
@@ -1000,7 +1225,7 @@ static void sync_task(void *) {
         } else {
             album_connection = ServerStatus::waiting;
         }
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(bibi_ui_resting() ? 200 : 100));
     }
 }
 
@@ -1043,9 +1268,10 @@ void photo_sync_ui_init(void) {
     lv_obj_set_clickable(photo_image, false);
     lv_obj_set_scrollable(photo_image, false);
     lv_obj_center(photo_image);
+    lv_obj_add_event_cb(photo_image, photo_cover, LV_EVENT_COVER_CHECK, nullptr);
     lv_obj_add_event_cb(photo_image, draw_photo, LV_EVENT_DRAW_MAIN, nullptr);
     lv_obj_set_hidden(photo_panel, true);
-    photo_transition_timer = lv_timer_create(photo_transition_tick, 22, nullptr);
+    photo_transition_timer = lv_timer_create(photo_transition_tick, 16, nullptr);
     if (photo_transition_timer) lv_timer_pause(photo_transition_timer);
     photo_dismiss_timer = lv_timer_create([](lv_timer_t *) {
         if (photo_sync_is_open()) animate_photo(true);

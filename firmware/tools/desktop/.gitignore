@@ -1,0 +1,4 @@
+.apartment/
+.build/
+logs/
+__pycache__/
