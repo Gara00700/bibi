@@ -135,6 +135,26 @@ void flat_moment_preview(const char *name, const char *doing) {
     std::exit(1);
 }
 
+void flat_dialogue_preview(const char *scene) {
+    const int64_t first_evening = local_at(2026, 12, 28, 18, 0);
+    home::World world;
+    home::Config config;
+    for (int day = 0; day < 7; ++day) {
+        for (int second = 0; second < 5 * 3600; ++second) {
+            const auto at = first_evening + day * 86400 + second;
+            home::life_at(home::clock_from_local(at), config, world);
+            if (std::strcmp(home::life_story_name(world.story), scene) != 0 || world.bubble.who < 0) continue;
+            char clock[8];
+            std::snprintf(clock, sizeof(clock), "%02d:%02d", 18 + second / 3600, second / 60 % 60);
+            const std::string file = std::string("evening-") + scene;
+            flat_scene(file.c_str(), at, 250, 1, clock);
+            return;
+        }
+    }
+    std::fprintf(stderr, "Dialogue not found: %s\n", scene);
+    std::exit(1);
+}
+
 struct Scene {
     const char *name;
     std::function<void()> play;
@@ -185,6 +205,10 @@ int main(int argc, char **argv) {
             flat_moment_preview("home-moment-snack", "перекусывает");
             flat_moment_preview("home-moment-laundry", "складывает полотенце");
             flat_moment_preview("home-moment-meme", "показывает мем");
+        }},
+        {"evening-dialogues", [] {
+            for (const char *scene : {"toast_thief", "lost_phone", "floor_picnic", "rain_window", "missing_dessert"})
+                flat_dialogue_preview(scene);
         }},
         {"flat-shake", [] {
             flat_base = local_at(2026, 12, 28, 20, 10);

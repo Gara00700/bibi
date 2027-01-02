@@ -452,7 +452,7 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
         }
     }
     // Snow behind the glass, inside the window frames.
-    if (p.snow && room != bath) {
+    if (p.snow && room != bath && !(p.rain && room == hall)) {
         const int x0 = room == hall ? 74 : 62, x1 = room == hall ? 94 : 92;
         const int y0 = room == hall ? 23 : 21, y1 = room == hall ? 49 : 45;
         for (int i = 0; i < 12; ++i) {
@@ -462,6 +462,14 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
             const int sway = static_cast<int>((t / 500 + static_cast<uint32_t>(i)) % 4) == 0 ? 1 : 0;
             const int x = x0 + (i * 13 + 5) % (x1 - x0) + sway;
             f.put(x, y, HC_WHITE);
+        }
+    }
+    if (p.rain && room == hall) {
+        for (int i = 0; i < 10; ++i) {
+            const int x = 76 + (i * 11) % 17;
+            const int y = 24 + static_cast<int>((t / 55 + i * 7) % 21);
+            f.put(x, y, HC_WATER);
+            f.put(x - 1, y + 1, HC_SKY2);
         }
     }
     // The New Year's salute: bursts of light in the hall window.
@@ -568,6 +576,17 @@ void render_room(Frame &f, const World &w, Room room, uint32_t t) {
                 f.blit(HS_TOAST_HALF, 86, 100);
             }
         }
+    }
+
+    if (room == hall && p.picnic_cups) {
+        f.blit(HS_MUG_S, 82, 124);
+        f.blit(HS_MUG_I, 90, 126);
+    }
+    if (room == hall && p.sofa_throw) {
+        f.rect(69, 87, 101, 94, HC_INK);
+        f.rect(70, 87, 100, 93, HC_BLANKET);
+        f.rect(71, 87, 99, 88, HC_BLANKET_L);
+        f.rect(70, 91, 100, 93, HC_BLANKET_D);
     }
 
     // Props in front of the heroes.

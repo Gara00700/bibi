@@ -61,7 +61,7 @@ enum class Eyes : uint8_t { open, blink, happy, closed, wide, side_left, side_ri
 enum class Mouth : uint8_t { smile, open, flat, o, grin, pout, tongue, cat, wobble, kiss, yawn };
 
 enum class Item : uint8_t { none, plate, pancake, pan, mug_s, mug_i, book, bag, brush, pillow, key, toast, pizza, phone,
-                            gift, flowers, towel };
+                            gift, flowers, towel, toast_half, folded_blanket };
 
 struct ActorDraw {
     Who who = Who::sofa;
@@ -78,7 +78,7 @@ struct ActorDraw {
     int braid_lag = 0;  // Sofa's braid trails behind fast moves
     int lift = 0;       // jump or bob, pixels up
     bool shadow = true;
-    uint8_t hat = 0;    // 1: a pancake on the head, 2: a foam moustache
+    uint8_t hat = 0;    // 1: a pancake on the head, 2: a foam moustache, 3: a crumb
 };
 
 // Seated poses (on a seat or the floor): no legs standing, a lower head.

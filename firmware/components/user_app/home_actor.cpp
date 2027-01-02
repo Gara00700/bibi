@@ -628,10 +628,11 @@ void face_side(Frame &f, const Placer &p, int hy, const ActorDraw &a, bool blink
 }
 
 void draw_item(Frame &f, Item item, int hx, int hy) {
-    if (item == Item::towel) {
+    if (item == Item::towel || item == Item::folded_blanket) {
         f.rect(hx - 3, hy - 3, hx + 3, hy + 1, HC_INK);
-        f.rect(hx - 2, hy - 2, hx + 2, hy, HC_CREAM);
-        f.line(hx - 2, hy, hx + 2, hy, 0, HC_DENIM);
+        const bool blanket = item == Item::folded_blanket;
+        f.rect(hx - 2, hy - 2, hx + 2, hy, blanket ? HC_BLANKET : HC_CREAM);
+        f.line(hx - 2, hy, hx + 2, hy, 0, blanket ? HC_BLANKET_L : HC_DENIM);
         return;
     }
     const int id = item_sprite(item);
@@ -655,6 +656,7 @@ int item_sprite(Item item) {
         case Item::pillow: return HS_PILLOW_I;
         case Item::key: return HS_KEY;
         case Item::toast: return HS_TOAST;
+        case Item::toast_half: return HS_TOAST_HALF;
         case Item::pizza: return HS_PIZZA;
         case Item::phone: return HS_PHONE;
         case Item::gift: return HS_GIFT_BOX;
@@ -773,6 +775,10 @@ void draw_actor(Frame &f, const ActorDraw &in, uint32_t t) {
 
     if (a.shadow && !seated) f.shadow(a.x, a.y, a.pose == Pose::jump ? 7 - bob / 3 : 7);
     auto hat = [&] {
+        if (a.hat == 3 && a.face == Face::front) {
+            f.rect(x + 4, head_y + 14, x + 5, head_y + 14, HC_TOAST);
+            f.put(x + 4, head_y + 15, HC_BROWN);
+        }
         if (a.hat == 1) f.blit(HS_PANCAKE_HEAD, x - 3, head_y - 1);
         if (a.hat == 2 && a.face != Face::back) f.blit(HS_FOAM, (a.face == Face::right ? x + 3 : a.face == Face::left ? x - 7 : x - 2), head_y + 13);
     };

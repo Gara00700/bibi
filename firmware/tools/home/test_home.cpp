@@ -159,6 +159,50 @@ static void test_home_moments() {
     CHECK(replied_to_meme, "the other hero reacts to a meme");
 }
 
+static void test_evening_dialogue() {
+    const char *scenes[] = {"toast_thief", "lost_phone", "floor_picnic", "rain_window", "missing_dessert"};
+    unsigned speakers[5] = {};
+    unsigned turns[5] = {};
+    bool saw_rain_and_throw = false, saw_picnic_cups = false;
+    bool heard_ambient_reply = false;
+    Config cfg;
+    World world;
+    for (int day = 0; day < 10; ++day) {
+        int earlier_ambient_speaker = -1;
+        int earlier_ambient_second = 0;
+        for (int sec = 18 * 3600; sec < 23 * 3600; ++sec) {
+            life_at(at(day0(day) + sec), cfg, world);
+            const char *name = life_story_name(world.story);
+            for (unsigned i = 0; i < 5; ++i) {
+                if (std::strcmp(name, scenes[i]) != 0) continue;
+                if (i == 2) saw_picnic_cups |= world.props.picnic_cups;
+                if (i == 3) saw_rain_and_throw |= world.props.rain && world.props.sofa_throw;
+                if (world.bubble.who < 0) continue;
+                const int who = world.bubble.who;
+                const auto &hero = world.hero[who];
+                const auto &other = world.hero[1 - who];
+                CHECK(hero.visible && other.visible && hero.room == other.room && world.focus == hero.room,
+                      "%s dialogue stays in the room with both heroes", name);
+                speakers[i] |= 1u << who;
+                if (world.bubble.age < 1000) ++turns[i];
+            }
+            if (world.story >= 0 || world.bubble.who < 0) continue;
+            const int speaker = world.bubble.who;
+            CHECK(world.hero[speaker].room == world.hero[1 - speaker].room &&
+                  world.hero[speaker].visible && world.hero[1 - speaker].visible,
+                  "ambient dialogue stays with both visible heroes");
+            heard_ambient_reply |= earlier_ambient_speaker >= 0 && earlier_ambient_speaker != speaker &&
+                                   sec - earlier_ambient_second <= 2;
+            earlier_ambient_second = sec;
+            earlier_ambient_speaker = speaker;
+        }
+    }
+    for (unsigned i = 0; i < 5; ++i)
+        CHECK(speakers[i] == 3 && turns[i] >= 3, "%s has replies from both heroes", scenes[i]);
+    CHECK(saw_rain_and_throw && saw_picnic_cups, "evening props appear with their matching scenes");
+    CHECK(heard_ambient_reply, "a conversation also happens outside a scripted story");
+}
+
 // The dated stories come on their day and on no other.
 static void test_dated_stories() {
     Config cfg;
@@ -609,6 +653,7 @@ int main() {
     test_deterministic();
     test_stories_and_days();
     test_home_moments();
+    test_evening_dialogue();
     test_dated_stories();
     test_positions();
     test_continuity();

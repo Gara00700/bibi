@@ -57,6 +57,7 @@ const SpotInfo spots[] = {
     {bath, 76, 104, Face::right, "b_laundry"},
     {hall, 70, 104, Face::right, "h_sofa_show_l"},
     {hall, 101, 104, Face::left, "h_sofa_show_r"},
+    {hall, 81, 119, Face::front, "h_picnic_near"},
 };
 static_assert(sizeof(spots) / sizeof(spots[0]) == static_cast<int>(Spot::count), "spots");
 
@@ -214,7 +215,7 @@ enum Op : uint8_t { GO, DO, FACE, EMOTE, SAY, PROP, SYNC, WAIT, EXPR, HOLD, TOSS
 };
 constexpr uint8_t keep_pose = 255;  // DO: hold the pose the hero already has
 enum PropId : uint8_t { P_PLATES, P_PANCAKE_LEFT, P_PANCAKE_PAN, P_MUG_DESK, P_LAPTOP, P_BLANKET, P_TOILET, P_CURTAIN,
-                        P_BAG, P_BOOK, P_FOAM, P_PIZZA, P_DIM, P_FRIDGE, P_FIREWORKS };
+                        P_BAG, P_BOOK, P_FOAM, P_PIZZA, P_DIM, P_FRIDGE, P_FIREWORKS, P_RAIN, P_PICNIC, P_SOFA_THROW };
 constexpr uint8_t own_bed = 250;     // spot: this role's side of the bed
 constexpr uint8_t mug_of_0 = 250;    // item: role 0's mug
 constexpr uint8_t mug_of_1 = 251;    // item: role 1's mug
@@ -718,6 +719,67 @@ const Step march8[] = {
 };
 const char *const march8_lines[] = {"С 8 Марта, родная!", "Какие красивые!"};
 
+// Sofa catches Igor with the toast and decides to split it with him.
+const Step toast_thief[] = {
+    S_GO(0, k_stove), S_FACE(0, right), S_HOLD(0, pan), S_DO(0, reach, 24, 1800),
+    S_GO(1, k_table), S_FACE(1, right), S_HOLD(1, toast), S_DO(1, hold, 0, 1800), S_SYNC,
+    S_HOLD(0, none), S_FACE(0, left), S_EXPR(0, wide, o),
+    S_SAY(0, 0, 2200), S_DO(0, point, 0, 2200), S_DO(1, hold, 0, 2200), S_SYNC,
+    S_EXPR(1, wink, grin), S_SAY(1, 1, 2400), S_DO(1, hand_out, 0, 2400), S_WAIT(0, 2400), S_SYNC,
+    S_HOLD(0, toast_half), S_HOLD(1, toast_half), S_EXPR(0, happy, smile),
+    S_SAY(0, 2, 2400), S_DO(0, hold, 0, 2400), S_DO(1, hold, 0, 2400), S_SYNC,
+    S_EMO(0, heart, 1600), S_DO(0, laugh, 22, 1800), S_DO(1, laugh, 20, 1800),
+};
+const char *const toast_thief_lines[] = {"Это мой тост?", "Я его спас!", "Тогда пополам."};
+
+const Step lost_phone[] = {
+    S_GO(0, h_sofa_show_l), S_FACE(0, right), S_DO(0, reach, 20, 1500),
+    S_GO(1, h_sofa_show_r), S_FACE(1, left), S_HOLD(1, phone), S_DO(1, think, 0, 1500), S_SYNC,
+    S_SAY(1, 0, 2600), S_DO(1, hold, 0, 2600), S_DO(0, think, 0, 2600), S_SYNC,
+    S_SAY(0, 1, 2300), S_DO(0, point, 0, 2300), S_EXPR(1, wide, o), S_DO(1, hold, 0, 2300), S_SYNC,
+    S_FACE(1, front), S_DO(1, phone_call, 20, 900), S_WAIT(0, 900), S_SYNC,
+    S_EXPR(1, happy, grin), S_SAY(1, 2, 2300), S_DO(1, hold, 0, 2300), S_DO(0, laugh, 20, 2300), S_SYNC,
+    S_HOLD(1, none), S_FACE(0, front), S_DO(0, laugh, 20, 1800), S_DO(1, laugh, 24, 1800),
+};
+const char *const lost_phone_lines[] = {"Где мой телефон?", "А в руке что?", "А. Нашёлся."};
+
+const Step floor_picnic[] = {
+    S_GO(0, k_counter), {0, HOLD, mug_of_0, 0, 0}, S_GO(0, h_rug_l),
+    S_GO(1, k_table), {1, HOLD, mug_of_1, 0, 0}, S_GO(1, h_rug_r), S_SYNC,
+    S_FACE(0, front), S_FACE(1, front), S_HOLD(0, none), S_HOLD(1, none),
+    S_PROP(0, P_PICNIC, 1), S_SAY(0, 0, 2200), S_DO(0, sit_floor, 0, 2200), S_DO(1, sit_floor, 0, 2200), S_SYNC,
+    S_HOLD(1, book), S_SAY(1, 1, 2400), S_DO(1, sit_floor, 0, 2400), S_DO(0, sit_floor, 0, 2400), S_SYNC,
+    S_GO(0, h_picnic_near), S_FACE(0, front), S_EXPR(0, side_right, smile), S_SAY(0, 2, 2400),
+    S_DO(0, sit_floor, 0, 2400), S_WAIT(1, 3200), S_SYNC,
+    S_EMO(1, heart, 1600), S_DO(1, sit_floor, 0, 6500), S_DO(0, sit_floor, 0, 6500),
+};
+const char *const floor_picnic_lines[] = {"Ужин на ковре?", "Почитаем вместе?", "Только вслух."};
+
+const Step rain_window[] = {
+    S_PROP(0, P_RAIN, 1), S_GO(0, h_window), S_FACE(0, back), S_DO(0, stand, 0, 1700),
+    S_GO(1, h_bed_edge), S_HOLD(1, folded_blanket), S_GO(1, h_sofa_show_r), S_SYNC,
+    S_FACE(0, right), S_FACE(1, left), S_SAY(0, 0, 2300), S_DO(0, stand, 0, 2300), S_DO(1, hold, 0, 2300), S_SYNC,
+    S_SAY(1, 1, 2500), S_DO(1, hold, 0, 2500), S_DO(0, stand, 0, 2500), S_SYNC,
+    S_GO(0, h_sofa_l), S_GO(1, h_sofa_r), S_SYNC, S_FACE(0, front), S_FACE(1, front),
+    S_HOLD(1, none), S_PROP(1, P_SOFA_THROW, 1), S_SAY(0, 2, 2400),
+    S_DO(0, sit_lean, 0, 2400), S_DO(1, sit_lean, 0, 2400), S_SYNC,
+    S_EMO(1, heart, 1800), S_DO(0, sit_lean, 0, 8500), S_DO(1, sit_lean, 0, 8500),
+};
+const char *const rain_window_lines[] = {"Слышишь дождь?", "Я принёс плед.", "Так уютно."};
+const char *const rain_window_sofa_lines[] = {"Слышишь дождь?", "Я принесла плед.", "Так уютно."};
+
+const Step missing_dessert[] = {
+    S_GO(0, k_fridge), S_PROP(0, P_FRIDGE, 1), S_FACE(0, left), S_DO(0, reach, 0, 2000),
+    S_GO(1, k_table), S_FACE(1, front), S_HAT(1, 3), S_DO(1, stand, 0, 2000), S_SYNC,
+    S_PROP(0, P_FRIDGE, 0), S_HOLD(0, plate), S_FACE(0, right), S_SAY(0, 0, 2400),
+    S_DO(0, hold, 0, 2400), S_DO(1, stand, 0, 2400), S_SYNC,
+    S_EXPR(1, wide, o), S_SAY(1, 1, 2200), S_DO(1, shrug, 0, 2200), S_WAIT(0, 2200), S_SYNC,
+    S_SAY(0, 2, 2500), S_DO(0, hold, 0, 2500), S_DO(1, facepalm, 0, 2500), S_SYNC,
+    S_HAT(1, 0), S_FACE(0, front), S_SAY(1, 3, 2400),
+    S_DO(1, laugh, 18, 2400), S_DO(0, laugh, 20, 2400),
+};
+const char *const missing_dessert_lines[] = {"Где десерт?", "Сам исчез.", "А крошка на щеке?", "Улика!"};
+
 struct Story {
     Room room;
     const char *name;
@@ -753,6 +815,11 @@ const Story stories[] = {
     STORY(hall, "new_year", new_year, new_year_lines, "встречает Новый год", "встречает Новый год"),
     STORY(hall, "valentine", valentine, valentine_lines, "дарит валентинку", "получает подарок"),
     STORY(hall, "march8", march8, march8_lines, "дарит цветы", "получает цветы"),
+    STORY(kitchen, "toast_thief", toast_thief, toast_thief_lines, "делит тост", "утащил тост"),
+    STORY(hall, "lost_phone", lost_phone, lost_phone_lines, "ищет телефон", "держит телефон"),
+    STORY(hall, "floor_picnic", floor_picnic, floor_picnic_lines, "устроились на ковре", "читает вслух"),
+    STORY(hall, "rain_window", rain_window, rain_window_lines, "смотрит на дождь", "несёт плед"),
+    STORY(kitchen, "missing_dessert", missing_dessert, missing_dessert_lines, "ищет десерт", "прячет крошку"),
 };
 
 // --------------------------------------------------------------------------
@@ -890,7 +957,9 @@ const char *const laugh_lines[] = {"Ха-ха!", "Ну ты даёшь", "Хи-�
 enum StoryId { st_breakfast, st_work_tea, st_busy_bath, st_blanket, st_welcome, st_night_fridge, st_last_slice,
                st_foam, st_movie, st_brushes, st_shower_song, st_forgot_keys, st_exercise, st_boo, st_pillow_fight,
                st_tickle, st_kitchen_dance, st_sofa_nap, st_coffee_bed, st_quarrel, st_decorate_tree, st_new_year,
-               st_valentine, st_march8, st_count };
+               st_valentine, st_march8, st_toast_thief, st_lost_phone, st_floor_picnic, st_rain_window,
+               st_missing_dessert, st_count };
+static_assert(sizeof(stories) / sizeof(*stories) == st_count);
 
 // --------------------------------------------------------------------------
 // Activities: long stretches with small moves chosen per 6 seconds.
@@ -1161,10 +1230,20 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
         t = cursor;
     }
 
-    // Evening: dinner, the sofa together, the bathroom, bed.
-    const bool cook_igor = pl.rnd(2);
-    pl.add(t, t + 2700, pl.rnd(4) == 0 && pl.fresh(st_kitchen_dance) ? st_kitchen_dance : -1, cook_igor,
-           cook_igor ? a_read : a_cook, cook_igor ? a_cook : a_read);
+    // A rotating selection keeps the same evening from always leaving one hero at the stove.
+    constexpr int dinner_stories[] = {st_toast_thief, st_lost_phone, st_floor_picnic, st_rain_window, st_missing_dessert};
+    const unsigned evening_hash = hash3(c.seed, static_cast<uint32_t>(day), 215);
+    const unsigned dinner_pick = (static_cast<uint32_t>(day) + c.seed % 5) % 5;
+    auto swapped = [&](int story) { return story != st_toast_thief && (evening_hash & 1); };
+    const bool cook_igor = ((static_cast<uint32_t>(day) + c.seed) & 1) != 0;
+    const int scene_at = t + 540 + static_cast<int>(evening_hash % 540);
+    const Act kitchen_help = (evening_hash & 2) ? a_tea : a_tidy;
+    pl.add(t, scene_at, pl.rnd(4) == 0 && pl.fresh(st_kitchen_dance) ? st_kitchen_dance : -1, cook_igor,
+           cook_igor ? kitchen_help : a_cook, cook_igor ? a_cook : kitchen_help);
+    const int dinner_story = dinner_stories[dinner_pick];
+    pl.add(scene_at, t + 2700, dinner_story, swapped(dinner_story),
+           dinner_story == st_floor_picnic ? a_floor : a_tea,
+           dinner_story == st_floor_picnic ? a_floor : a_read);
     t += 2700;
     // Dinner: sometimes a fight for the last slice, sometimes foam at the sink.
     const int dinner = static_cast<int>(pl.rnd(3));
@@ -1192,7 +1271,10 @@ void build_plan(Plan &p, int64_t day, int weekday, const Config &c) {
         t += 1500;
     }
     const int sofa_evening = static_cast<int>(pl.rnd(5));
-    if (sofa_evening <= 1) {
+    if (evening_hash % 3 == 0) {
+        const int story = dinner_stories[(dinner_pick + 2 + (evening_hash >> 5) % 3) % 5];
+        pl.add(t, bed - 2400, story, swapped(story), a_read, a_floor);
+    } else if (sofa_evening <= 1) {
         pl.add(t, bed - 2400, st_movie, pl.rnd(2), a_sofa, a_sofa);
     } else if (sofa_evening == 2 && pl.fresh(st_tickle)) {
         pl.add(t, bed - 2400, st_tickle, pl.rnd(2), a_sofa, a_sofa);
@@ -1301,6 +1383,9 @@ void set_prop(Props &p, uint8_t id, uint8_t v, int sofa_role) {
         case P_DIM: p.dim = v; break;
         case P_FRIDGE: p.fridge_open = v; break;
         case P_FIREWORKS: p.fireworks = v; break;
+        case P_RAIN: p.rain = v; break;
+        case P_PICNIC: p.picnic_cups = v; break;
+        case P_SOFA_THROW: p.sofa_throw = v; break;
     }
 }
 
@@ -1545,7 +1630,8 @@ void eval_steps(const Script &st, bool swap, const Pos start[2], const bool pj[2
 
 void eval_story(int id, bool swap, const Pos start[2], const bool pj[2], uint32_t t, StoryEval &e) {
     const Story &st = stories[id];
-    eval_steps(Script{st.steps, st.count, st.lines}, swap, start, pj, nullptr, t, e);
+    const char *const *lines = id == st_rain_window && swap ? rain_window_sofa_lines : st.lines;
+    eval_steps(Script{st.steps, st.count, lines}, swap, start, pj, nullptr, t, e);
 }
 
 // --------------------------------------------------------------------------
@@ -1967,6 +2053,7 @@ constexpr HomeMoment home_moments[] = {
     {Chore::laundry, Spot::b_laundry, "складывает полотенце", 42},
     {Chore::meme, Spot::h_sofa_front, "показывает мем", 28},
 };
+constexpr uint32_t home_moment_interval = 210000;
 constexpr unsigned home_moment_count = sizeof(home_moments) / sizeof(*home_moments);
 static_assert(home_moment_count == 8);  // the odd stride below gives a full permutation
 
@@ -2061,10 +2148,9 @@ int apply_home_moment(const Slot &s, uint32_t into_ms, uint32_t settled_ms, uint
     const bool can[2] = {!s.pj_start[0] && can_take_break(s.act[0]), !s.pj_start[1] && can_take_break(s.act[1])};
     if (!can[0] && !can[1]) return -1;
 
-    constexpr uint32_t interval = 210000;
-    const uint32_t window = into_ms / interval;
+    const uint32_t window = into_ms / home_moment_interval;
     const uint32_t luck = hash3(seed, window, 103);
-    const uint32_t start = window * interval + 24000 + luck % 37000;
+    const uint32_t start = window * home_moment_interval + 24000 + luck % 37000;
     if (start < settled_ms + 9000 || into_ms < start) return -1;
     const uint32_t elapsed = into_ms - start;
     constexpr uint32_t travel_budget = 36000;  // time to walk out and back through the hall
@@ -2150,6 +2236,45 @@ void ensure_plan(const Clock &clock, const Config &config) {
 
 // Daylight in Moscow by the day of the year: sunrise about 9:00 in December
 // and 3:45 in June, sunset 16:00 to 21:15.
+// A few conversational turns while both are in the same room and settled.
+void ambient_dialogue(World &world, uint32_t since, uint32_t seed) {
+    constexpr uint32_t first = 1400, turn = 2400;
+    if (since < first || since >= first + 3 * turn || seed % 3 == 0) return;
+    Hero &sofa = world.hero[0];
+    Hero &igor = world.hero[1];
+    if (!sofa.visible || !igor.visible || sofa.room != igor.room ||
+        (sofa.room != kitchen && sofa.room != hall)) return;
+    for (const auto &hero : world.hero) {
+        const auto pose = hero.draw.pose;
+        if (pose == Pose::walk || pose == Pose::lie || pose == Pose::sit_doze || hero.busy) return;
+    }
+    static const char *const hall_lines[][3] = {
+        {"Как прошёл день?", "Скучаю по тебе.", "Я тоже."},
+        {"Побудешь со мной?", "Конечно.", "Вот и хорошо."},
+        {"Чего улыбаешься?", "Да так, любуюсь.", "Понятно всё с тобой."},
+    };
+    static const char *const kitchen_lines[][3] = {
+        {"По кружке чая?", "Мне без сахара.", "Договорились."},
+        {"Чем помочь?", "Достань две тарелки.", "Сейчас."},
+        {"Пахнет вкусно.", "Оставлю тебе кусочек.", "Я запомню!"},
+    };
+    const auto &lines = (sofa.room == hall ? hall_lines : kitchen_lines)[(seed >> 3) % 3];
+    const uint32_t elapsed = since - first;
+    const int speaker = static_cast<int>(((seed >> 7) + elapsed / turn) % 2);
+    world.bubble = {speaker, lines[elapsed / turn], elapsed % turn, turn};
+}
+
+void show_exchange(World &world) {
+    const int speaker = world.bubble.who;
+    if (speaker < 0) return;
+    auto &hero = world.hero[speaker];
+    auto &other = world.hero[1 - speaker];
+    if (!hero.visible || !other.visible || hero.room != other.room) return;
+    if ((world.bubble.age / 180) % 2 == 0) hero.draw.mouth = Mouth::open;
+    if (other.draw.face == Face::front && other.draw.eyes == Eyes::open)
+        other.draw.eyes = hero.draw.x < other.draw.x ? Eyes::side_left : Eyes::side_right;
+}
+
 void daylight(int doy, int minute, int &day, int &dusk) {
     // cos approximation around the summer solstice (day 172).
     int k = doy - 172;
@@ -2255,6 +2380,9 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
             pr.dim = sp.dim;
             pr.fridge_open = sp.fridge_open;
             pr.fireworks = sp.fireworks;
+            pr.rain = sp.rain;
+            pr.picnic_cups = sp.picnic_cups;
+            pr.sofa_throw = sp.sofa_throw;
             if (s.story == st_pillow_fight && sp.blanket) pr.blanket = sp.blanket;
             pr.bag_kitchen = pr.bag_kitchen || sp.bag_kitchen;
             pr.front_open = sp.front_open;
@@ -2389,6 +2517,15 @@ static void life_base(const Clock &clock, const Config &config, World &w) {
             }
         }
     }
+
+    if (!in_story && moment_hero < 0 && into_ms >= settled_ms && w.minute >= 7 * 60 && w.minute < 23 * 60) {
+        const uint32_t window = into_ms / home_moment_interval;
+        const uint32_t at = into_ms - settled_ms < 9000
+                                ? settled_ms : window * home_moment_interval + 184000;
+        if (into_ms >= at && at + 9000 <= (s.end - s.start) * 1000u)
+            ambient_dialogue(w, into_ms - at, hash3(slot_hash, window, 117));
+    }
+    if (!in_story || s.story >= st_toast_thief) show_exchange(w);
 
     // Light: daylight through the windows, a lamp where someone is awake.
     int day, dusk;

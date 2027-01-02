@@ -21,7 +21,7 @@ enum class Spot : uint8_t {
     h_tree,         // by the New Year tree
     out,
     b_brush_l, b_brush_r,
-    b_laundry, h_sofa_show_l, h_sofa_show_r,
+    b_laundry, h_sofa_show_l, h_sofa_show_r, h_picnic_near,
     count
 };
 
@@ -54,6 +54,9 @@ struct Props {
     bool fridge_open = false;  // the night fridge glows
     bool tree = false;         // the New Year tree in the hall (Dec 20 .. Jan 14)
     bool snow = false;         // snow outside the windows (December .. February)
+    bool rain = false;
+    bool picnic_cups = false;
+    bool sofa_throw = false;
     bool fireworks = false;    // the New Year's salute in the window
     // A thrown item in flight (the pancake).
     bool flying = false;
